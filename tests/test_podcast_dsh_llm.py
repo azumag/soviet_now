@@ -314,5 +314,18 @@ class LlmGenerateTest(unittest.TestCase):
             self.assertEqual(podcast.llm_generate("プロンプト"), "素の本文")
 
 
+class WritePromptToneTest(unittest.TestCase):
+    def test_write_prompt_requires_polite_form(self) -> None:
+        # dsh は素材が敬体でも常体で書くことがあるため、文体を明示する。
+        self.assertIn("「です・ます」調", podcast.WRITE_PROMPT)
+        self.assertIn("常体", podcast.WRITE_PROMPT)
+
+    def test_polite_rule_survives_format(self) -> None:
+        text = podcast.WRITE_PROMPT.format(
+            heading="見出し", target=1800, exclude="", sources="素材"
+        )
+        self.assertIn("「です・ます」調", text)
+
+
 if __name__ == "__main__":
     unittest.main()
