@@ -317,7 +317,7 @@ const loopSource = extract('gameLoop', '/**\n * HOLD').replaceAll('import.meta.u
 async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDrops = 2, pieces = [],
   observation = null, diagnosticsEnabled = false, env = null, calibration: cal = calibration,
   blockedReason = 'unknown-current', blockedState = 'DROP', source = loopSource,
-  connectionErrorAt = null } = {}) {
+  blockedLossOverlay = false, connectionErrorAt = null } = {}) {
   let now = 0, shots = 0, drops = 0, holds = 0, decisions = 0, recoveries = 0;
   const dropTimes = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
   const context = {
@@ -349,7 +349,10 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
       detectRankingScreen: async () => null,
       analyzeScreenshot: async () => ({ state: shots <= blocked
         ? (typeof blockedState === 'function' ? blockedState(shots) : blockedState) : 'MOVE',
-        pieces, confidence: 1, perception: { reason: shots <= blocked
+        pieces, confidence: 1,
+        lossOverlay: shots <= blocked
+          && (typeof blockedLossOverlay === 'function' ? blockedLossOverlay(shots) : Boolean(blockedLossOverlay)),
+        perception: { reason: shots <= blocked
           ? (typeof blockedReason === 'function' ? blockedReason(shots) : blockedReason) : 'stable' } }),
     }),
     loadStrategy: async () => ({ decide: () => ({ x: 0, reason: 'test', hold: hold && decisions++ === 0 }) }),
@@ -452,6 +455,22 @@ test('every other rejection reason still waits, never a blind drop', async () =>
     assert.equal(s.drops, 0, reason);
     assert.equal(s.logs.some(line => line.includes('Recognition hold escape')), false, reason);
   }
+});
+test('a round-over overlay withholds the real loop escape and logs it once', async () => {
+  // 2026-11-27: 5 of 12 fallback drops landed on a board whose round had
+  // already ended (the loss overlay was visible, the result screen was not).
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, blockedLossOverlay: true,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.drops, 0);
+  assert.equal(s.logs.some(line => line.includes('Recognition hold escape')), false);
+  assert.equal(s.logs.filter(line => line.includes('Round-over overlay detected')).length, 1);
+});
+test('clearing the round-over overlay allows the bounded escape again', async () => {
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+    blockedLossOverlay: shot => shot <= 4,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.drops, 1);
+  assert.ok(s.logs.some(line => line.includes('Recognition hold escape')));
 });
 test('intervening settling observations break the real loop escape streak', async () => {
   for (const reason of ['board-moving', 'preview-changed', 'invalid-board']) {
