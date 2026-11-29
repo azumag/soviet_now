@@ -129,14 +129,72 @@ class DshCommandTest(unittest.TestCase):
 
         self.assertEqual(cmd[0], "/usr/bin/node")
 
-    def test_missing_bin_js_raises_clearly(self) -> None:
+    def test_missing_bin_js_and_dsh_raises_clearly(self) -> None:
         with (
             mock.patch.object(podcast, "DSH_NODE", "/opt/node/bin/node"),
             mock.patch.object(podcast, "DSH_JS", "/missing/bin.js"),
             mock.patch.object(podcast.os.path, "isfile", return_value=False),
-            mock.patch.object(podcast.shutil, "which", return_value="/usr/bin/node"),
+            mock.patch.object(
+                podcast.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/node" if name == "node" else None,
+            ),
         ):
             with self.assertRaisesRegex(RuntimeError, "bin.js が見つかりません"):
+                podcast._dsh_command()
+
+    def test_falls_back_to_dsh_on_path_when_bin_js_is_missing(self) -> None:
+        # VM など DSH_JS が無い環境では PATH 上の dsh をそのまま起動する。
+        with (
+            mock.patch.object(podcast, "DSH_NODE", ""),
+            mock.patch.object(podcast, "DSH_JS", "/missing/bin.js"),
+            mock.patch.object(podcast.os.path, "isfile", return_value=False),
+            mock.patch.object(
+                podcast.shutil,
+                "which",
+                side_effect=lambda name: "/usr/local/bin/dsh" if name == "dsh" else None,
+            ),
+        ):
+            cmd = podcast._dsh_command()
+
+        self.assertEqual(cmd[0], "/usr/local/bin/dsh")
+        self.assertEqual(cmd[1:3], ["--profile", "headless"])
+        self.assertEqual(cmd[-1], "-")
+        self.assertNotIn("/missing/bin.js", cmd)
+
+    def test_node_falls_back_to_latest_nvm_when_not_on_path(self) -> None:
+        with (
+            mock.patch.object(podcast, "DSH_NODE", ""),
+            mock.patch.object(podcast, "DSH_JS", "/opt/dsh/lib/bin.js"),
+            mock.patch.object(
+                podcast.os.path,
+                "isfile",
+                side_effect=lambda path: path == "/opt/dsh/lib/bin.js",
+            ),
+            mock.patch.object(podcast.shutil, "which", return_value=None),
+            mock.patch.object(
+                podcast.glob,
+                "glob",
+                return_value=["/n/v22/bin/node", "/n/v24/bin/node"],
+            ),
+        ):
+            cmd = podcast._dsh_command()
+
+        self.assertEqual(cmd[0], "/n/v24/bin/node")
+
+    def test_bin_js_without_any_node_raises_clearly(self) -> None:
+        with (
+            mock.patch.object(podcast, "DSH_NODE", ""),
+            mock.patch.object(podcast, "DSH_JS", "/opt/dsh/lib/bin.js"),
+            mock.patch.object(
+                podcast.os.path,
+                "isfile",
+                side_effect=lambda path: path == "/opt/dsh/lib/bin.js",
+            ),
+            mock.patch.object(podcast.shutil, "which", return_value=None),
+            mock.patch.object(podcast.glob, "glob", return_value=[]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "node が見つかりません"):
                 podcast._dsh_command()
 
 

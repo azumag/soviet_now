@@ -241,14 +241,14 @@ PODCAST_SECTION_CHARS = int(os.environ.get("PODCAST_SECTION_CHARS", "1800"))
 PODCAST_TOPICS_PER_SECTION = int(os.environ.get("PODCAST_TOPICS_PER_SECTION", "5"))
 PODCAST_SOURCE_CHAR_BUDGET = int(os.environ.get("PODCAST_SOURCE_CHAR_BUDGET", "200000"))
 # 生成は dsh (DeepSeek Harness) 経由。モデルは dsh 側の既定を使う。
-# launchd の PATH では shebang (#!/usr/bin/env node) が解決できない恐れがあるため、
-# node と bin.js は絶対パスで起動する。DSH_NODE が無い場合だけ PATH の node を使う。
-DSH_NODE = os.environ.get(
-    "DSH_NODE", "/Users/azumag/.nvm/versions/node/v24.22.1/bin/node"
-)
+# macOS の launchd は PATH が細く shebang (#!/usr/bin/env node) が解決できない恐れがあるため、
+# DSH_NODE / DSH_JS が使えるときは node と bin.js を絶対パスで起動する。
+# 未設定・不在なら PATH 上の node（無ければ nvm の最新）と、PATH 上の `dsh` コマンドへ
+# 順に退避する（VM など、ホーム配下に dsh を置かない環境用）。
+DSH_NODE = os.environ.get("DSH_NODE", "")
 DSH_JS = os.environ.get(
     "DSH_JS",
-    "/Users/azumag/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+    os.path.expanduser("~/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"),
 )
 PODCAST_LLM_TIMEOUT = int(os.environ.get("PODCAST_LLM_TIMEOUT", "900"))
 # 要約 (map) 段: 素材をまとめて 1 発で投げると API の時間上限に達するため小分けにする
@@ -472,23 +472,26 @@ def _dsh_failure_detail(stdout: str, stderr: str) -> str:
     return last_error or stderr
 
 
+def _find_node() -> str:
+    """node の絶対パス。DSH_NODE → PATH → nvm の最新、の順。見つからなければ空。"""
+    if DSH_NODE and os.path.isfile(DSH_NODE):
+        return DSH_NODE
+    found = shutil.which("node")
+    if found:
+        return found
+    candidates = sorted(
+        glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/node"))
+    )
+    return candidates[-1] if candidates else ""
+
+
 def _dsh_command() -> list[str]:
-    """dsh を起動する argv を組み立てる（OS の PATH/shebang に依存しない）。"""
-    node = DSH_NODE
-    if not node or not os.path.isfile(node):
-        node = shutil.which("node") or ""
-    if not node:
-        raise RuntimeError(
-            "node が見つかりません。DSH_NODE に node の絶対パスを設定してください"
-        )
-    if not DSH_JS or not os.path.isfile(DSH_JS):
-        raise RuntimeError(
-            f"dsh の bin.js が見つかりません: {DSH_JS}"
-            "（DSH_JS に @deepseek-ai/dsh/lib/bin.js の絶対パスを設定してください）"
-        )
-    return [
-        node,
-        DSH_JS,
+    """dsh を起動する argv を組み立てる。
+
+    1) DSH_JS(bin.js) があれば node + bin.js を絶対パスで起動（launchd 向け）。
+    2) 無ければ PATH 上の `dsh` コマンドをそのまま起動（VM 向け）。
+    """
+    args = [
         "--profile",
         "headless",
         "--approval-policy",
@@ -498,6 +501,21 @@ def _dsh_command() -> list[str]:
         "--json",
         "-",
     ]
+    if DSH_JS and os.path.isfile(DSH_JS):
+        node = _find_node()
+        if not node:
+            raise RuntimeError(
+                "node が見つかりません。DSH_NODE に node の絶対パスを設定してください"
+            )
+        return [node, DSH_JS, *args]
+    dsh_bin = shutil.which("dsh")
+    if dsh_bin:
+        return [dsh_bin, *args]
+    raise RuntimeError(
+        f"dsh の bin.js が見つかりません: {DSH_JS}"
+        "（DSH_JS に @deepseek-ai/dsh/lib/bin.js の絶対パスを設定するか、"
+        "PATH 上に dsh コマンドを用意してください）"
+    )
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:

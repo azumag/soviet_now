@@ -1044,9 +1044,10 @@ PODCAST_SECTION_CHARS="${PODCAST_SECTION_CHARS:-1800}"             # 1 コーナ
 PODCAST_TOPICS_PER_SECTION="${PODCAST_TOPICS_PER_SECTION:-5}"      # 自動時に 1 コーナーへ入れる話題数
 PODCAST_SOURCE_CHAR_BUDGET="${PODCAST_SOURCE_CHAR_BUDGET:-200000}" # 要約段へ渡す上限字数 (1日分は約7万字)
 # 生成経路: dsh (DeepSeek Harness)。モデルは dsh 側の既定を使う。
-# launchd の PATH では shebang が解決できない恐れがあるため絶対パスで起動する。
-DSH_NODE="${DSH_NODE:-/Users/azumag/.nvm/versions/node/v24.22.1/bin/node}"
-DSH_JS="${DSH_JS:-/Users/azumag/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js}"
+# DSH_NODE / DSH_JS は未設定なら podcast_build.py が解決する (DSH_JS 不在なら PATH 上の dsh)。
+# macOS の launchd で shebang が解決できない場合だけ、.env で絶対パスを設定する。
+DSH_NODE="${DSH_NODE:-}"
+DSH_JS="${DSH_JS:-$HOME/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js}"
 PODCAST_LLM_TIMEOUT="${PODCAST_LLM_TIMEOUT:-900}"
 PODCAST_LLM_WORKERS="${PODCAST_LLM_WORKERS:-3}"
 # 要約 (map) 段: 素材を 1 発で投げると API の時間上限に達する (旧経路で 59,909 字が 15 分タイムアウト)
