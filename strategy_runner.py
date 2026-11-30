@@ -1367,6 +1367,36 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             return None
         return best_geom
 
+    def safe_postcondition_replacement_for(candidate):
+        """Return the best available safe fallback for a crossing NO-merge candidate."""
+        if not isinstance(candidate, dict) or not safe:
+            return None
+        if not candidate.get("crosses_deadline", False):
+            return None
+        if candidate.get("merge_grade", "NO") != "NO":
+            return None
+        # Prefer any safe merge across the whole safe pool first — don't
+        # restrict to a narrow risk band, which can hide the only safe merges
+        # available and force a NEAR→NO downgrade.
+        safe_merges = [
+            r for r in safe
+            if r.get("merge_grade", "NO") in ("DIRECT", "NEAR")
+        ]
+        if safe_merges:
+            return min(safe_merges, key=rank_candidate)
+        min_safe_top = min(risk_top(s) for s in safe)
+        safe_band = [
+            r for r in safe if risk_top(r) <= min_safe_top + 0.05
+        ] or safe
+        return min(
+            safe_band,
+            key=lambda r: (
+                risk_top(r),
+                grade_rank.get(r.get("merge_grade", "NO"), 9),
+                abs(float(r.get("x", 0.0) or 0.0)),
+            ),
+        )
+
     def visual_same_country_replacement():
         """Fallback for visually obvious same-country merges missed by analysis.
 
@@ -2524,6 +2554,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             ),
         )
 
+    chosen_geometry_replacement = geometry_underestimate_replacement_for(chosen)
     country_route_reason = (
         10 <= next_type <= 12
         and reason_tag_lib.has_any_marker(
@@ -2538,6 +2569,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         and not urgent_merge_pressure
         and not risky_merge_result_deadline(chosen)
         and deadline_headroom_replacement_for(chosen) is None
+        and (not deadline_precontact_pressure or chosen_geometry_replacement is None)
         and not chosen.get("crosses_deadline", False)
         and chosen_top <= min_risk_top + 2.0
         and abs(chosen_x) <= 2.65
@@ -2565,7 +2597,6 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # treats the conditional above as a branch that can skip its first binding.
     _birth_replacement = None
     chosen_headroom_replacement = deadline_headroom_replacement_for(chosen)
-    chosen_geometry_replacement = geometry_underestimate_replacement_for(chosen)
 
     if (
         chosen.get("merge_grade", "NO") == "DIRECT"
@@ -2585,6 +2616,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     elif risky_merge_result_deadline(chosen):
         replacement = min(deadline_clean_candidates, key=rank_candidate)
         replacement_source = "avoid_merge_result_deadline"
+
+    elif chosen_geometry_replacement is not None and deadline_precontact_pressure:
+        replacement = chosen_geometry_replacement
+        replacement_source = "geometry_underestimate_postcondition"
 
     elif urgent_direct_pressure:
         if chosen in safe_direct:
@@ -2826,33 +2861,8 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # Crossing DIRECT/NEAR candidates are allowed by the mandatory rule because
     # the contact can immediately collapse the risky piece instead of adding a
     # dead placement.
-    if (
-        safe
-        and replacement.get("crosses_deadline", False)
-        and replacement.get("merge_grade", "NO") == "NO"
-    ):
-        # Prefer any safe merge across the whole safe pool first — don't
-        # restrict to a narrow risk band, which can hide the only safe merges
-        # available and force a NEAR→NO downgrade.
-        safe_merges = [
-            r for r in safe
-            if r.get("merge_grade", "NO") in ("DIRECT", "NEAR")
-        ]
-        if safe_merges:
-            replacement = min(safe_merges, key=rank_candidate)
-        else:
-            min_safe_top = min(risk_top(s) for s in safe)
-            safe_band = [
-                r for r in safe if risk_top(r) <= min_safe_top + 0.05
-            ] or safe
-            replacement = min(
-                safe_band,
-                key=lambda r: (
-                    risk_top(r),
-                    grade_rank.get(r.get("merge_grade", "NO"), 9),
-                    abs(float(r.get("x", 0.0) or 0.0)),
-                ),
-            )
+    if (safe_post_replacement := safe_postcondition_replacement_for(replacement)) is not None:
+        replacement = safe_post_replacement
         replacement_source = f"{replacement_source}_safe_postcondition"
 
     if (
@@ -3156,6 +3166,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     if (single_t13_t12_replacement := pre_russia_single_t13_t12_replacement_for(replacement)) is not None:
         replacement = single_t13_t12_replacement
         replacement_source = f"{replacement_source}_pre_russia_single_t13_t12_lane"
+
+    if (final_safe_replacement := safe_postcondition_replacement_for(replacement)) is not None:
+        replacement = final_safe_replacement
+        replacement_source = f"{replacement_source}_final_safe_postcondition"
 
     new_decision = dict(decision)
     old_grade = chosen.get("merge_grade", "NO")
