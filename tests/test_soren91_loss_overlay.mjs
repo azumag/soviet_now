@@ -47,6 +47,9 @@ test('round-over overlay is measured on the retained loss frame without changing
   assert.equal(state.state, 'DROP');
   assert.equal(state.next, null);
   assert.equal(state.perception.reason, 'unknown-current');
+  // The escape only sees unknown-current; the history keeps the detector
+  // reason so a live stall can be diagnosed later.
+  assert.equal(state.currentDetection, 'clipped-current');
 });
 
 test('live frames do not report the round-over overlay', async () => {
@@ -54,6 +57,7 @@ test('live frames do not report the round-over overlay', async () => {
     const frame = await fixture(name);
     const state = await analyzeScreenshot(await png(frame), frame.cal);
     assert.equal(state.lossOverlay, false, name);
+    assert.equal(state.currentDetection, 'detected-current', name);
   }
 });
 

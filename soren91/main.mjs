@@ -2014,7 +2014,7 @@ async function gameLoop(page, calibration, gameNumber) {
           lossOverlaySkipLogged = false;
         }
         if (holdReason === 'unknown-current' && escapeFrameHealthy && !lossOverlay && escapeDue) {
-          console.log(`[game] Recognition hold escape: reason=${holdReason} -> fallback drop x=${HOLD_ESCAPE_X}`);
+          console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
           await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation));
           holdUsedThisTurn = false;
           lastDropTime = performance.now();
