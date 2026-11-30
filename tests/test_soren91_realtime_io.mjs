@@ -352,6 +352,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
         pieces, confidence: 1,
         lossOverlay: shots <= blocked
           && (typeof blockedLossOverlay === 'function' ? blockedLossOverlay(shots) : Boolean(blockedLossOverlay)),
+        currentDetection: shots <= blocked ? 'missing-current' : 'detected-current',
         perception: { reason: shots <= blocked
           ? (typeof blockedReason === 'function' ? blockedReason(shots) : blockedReason) : 'stable' } }),
     }),
@@ -425,6 +426,9 @@ test('a persistent recognition hold gets one bounded fallback drop instead of ho
   assert.equal(s.holds, 0);
   assert.ok(s.writes.some(v => v.reasonCounts['unknown-current'] > 1));
   assert.ok(s.logs.some(line => line.includes('Recognition hold escape')));
+  // The detector reason must survive into the live log so a stall can be
+  // diagnosed without the rejected frame.
+  assert.ok(s.logs.some(line => line.includes('detection=missing-current')));
 });
 test('the recognition-hold escape is bounded and kill-switchable', async () => {
   const disabled = await simulateLoop({ blocked: 100, maxDrops: 4,

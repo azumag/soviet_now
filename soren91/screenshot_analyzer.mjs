@@ -221,7 +221,8 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
     return gateObservation({ state: sceneState === 'MOVE' ? 'DROP' : sceneState,
       pieces: [], next: null, nextPieces: [null, null, null], hold: null,
       garbage: { ratio: 0, height: -5, gauge: 0, columns: [] }, rank: null,
-      confidence: 0, lossOverlay: false, perception: { reason: 'uncalibrated' }, }, calibration);
+      confidence: 0, lossOverlay: false, currentDetection: null,
+      perception: { reason: 'uncalibrated' }, }, calibration);
   }
   const state = sceneState === 'MOVE' && hasReadyBanner(data, width, height, calibration) ? 'WAITING' : sceneState;
   // A finished round keeps a dark-red overlay above the deadline while the
@@ -235,6 +236,11 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
   // pixels are removed from physical occupancy; high stack pieces remain.
   const currentObservation = state === 'MOVE'
     ? detectCurrentPiece(data, width, height, calibration) : null;
+  // Persist why the controllable piece was or was not identified. The bounded
+  // escape only sees `unknown-current`; without this field a live recognition
+  // stall cannot be diagnosed from saved history (missing vs clipped vs not
+  // isolated all have different causes). Observability only, no decision use.
+  const currentDetection = state === 'MOVE' ? (currentObservation?.reason ?? null) : null;
   const current = canonicalPreview(currentObservation?.piece);
   if (current && Number.isFinite(currentObservation?.component?.centerY)) {
     current.y = -5 + (board.bottom - currentObservation.component.centerY) / board.height * 8.32;
@@ -295,6 +301,7 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
     garbage,          // { ratio: 0-1, height: ゲーム座標でのおじゃまの高さ, gauge: 0-1 おじゃまゲージレベル }
     confidence: Math.round(confidence * 100) / 100,
     lossOverlay,
+    currentDetection,
   }, calibration);
 }
 
