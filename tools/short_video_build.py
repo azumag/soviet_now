@@ -125,6 +125,13 @@ def pick_one(files: list[Path], doci_dir: Path | None) -> Path | None:
             log(f"history check failed: {e}")
     return files[-1]
 
+MAX_SOURCE_FILES = 8
+
+def _source_files(picked: Path, files: list[Path]) -> list[Path]:
+    """picked を先頭に、新しい順で最大 MAX_SOURCE_FILES 本。"""
+    rest = [f for f in reversed(files) if f != picked]
+    return ([picked] + rest)[:MAX_SOURCE_FILES]
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pick-one", action="store_true", default=True, help="pick one news (default)")
@@ -205,6 +212,11 @@ def main():
     ]
     if not do_upload:
         cmd.append("--no-upload")
+    # 題材の種: 当日のニュース原稿を doci に渡す。渡さないと doci の research が
+    # 自力で題材を選び、無関係な題材(YouTube 運用ネタ等)を公開してしまう。
+    # 選んだ1本を先頭に、残りも候補として渡す(直近の題材と重なっても別の出来事を選べる)。
+    for f in _source_files(picked, files):
+        cmd += ["--source-file", str(f)]
     # 必要なら DOCI_DIR を PYTHONPATH に含める?
     env = os.environ.copy()
     # doci のための環境変数を引き継ぐ
