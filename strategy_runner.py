@@ -1092,6 +1092,26 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             abs(float(r.get("x", 0.0) or 0.0)),
         )
 
+    crossing_xs = [
+        float(r.get("x", 0.0) or 0.0)
+        for r in results
+        if isinstance(r, dict) and r.get("crosses_deadline", False)
+    ]
+
+    def cliff_dx(r):
+        """Nearest deadline-crossing candidate column distance.
+
+        The analyzer evaluates each drop x as a static column, so a safe
+        candidate on a narrow shelf next to a crossing column can still be
+        lost to drift/edge contact (soren-deadline-e3f304e1901c385e2b76:
+        x=2.85 predicted safe on support 152 but settled on the tall stack).
+        Used only as a tie-break so equal-risk safe picks prefer clearance.
+        """
+        if not crossing_xs:
+            return float("inf")
+        x = float(r.get("x", 0.0) or 0.0)
+        return min(abs(x - cx) for cx in crossing_xs)
+
     next_type = 0
     try:
         next_type = int(((game_state or {}).get("next") or {}).get("type", 0) or 0)
@@ -1284,6 +1304,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             safe,
             key=lambda r: (
                 risk_top(r),
+                -cliff_dx(r),
                 abs(float(r.get("x", 0.0) or 0.0)),
             ),
         )
@@ -1313,6 +1334,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                     key=lambda item: (
                         item[0],
                         risk_top(item[1]),
+                        -cliff_dx(item[1]),
                         abs(float(item[1].get("x", 0.0) or 0.0)),
                     ),
                 )
