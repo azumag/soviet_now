@@ -14,6 +14,12 @@ AB_ALT_HELPERS_DIR="${AB_ALT_HELPERS_DIR:-${TMP_STATE_DIR:-tmp/state}/ab_alt_hel
 AB_HISTORY_DIR="${AB_HISTORY_DIR:-tmp/history}"
 AB_HISTORY_FILE="${AB_HISTORY_FILE:-${AB_HISTORY_DIR:-tmp/history}/ab_history.jsonl}"
 AB_REJECTED_FILE="${REJECTED_HASHES_FILE:-${TMP_STATE_DIR:-tmp/state}/rejected_hashes.txt}"
+# _ab_gate_emit_candidate が emit を中止した理由を呼出側へ渡す固定コード。
+#   candidate_unchanged      … hash が空、または base (live) と同一
+#   candidate_lint_rejected  … 候補が base に無い semantic lint 欠陥を持ち込んだ
+# eloop_improve.sh が IMPROVE_FAILURE_CODE へ反映し、failed_no_apply:<code> として
+# 記録する（全候補が同じ理由で落ち続けていることを運用面で識別できるようにする）。
+AB_GATE_EMIT_FAILURE_CODE=""
 
 _ab_gate_enabled() {
 	[ "$(_ab_env_value AB_GATE_ENABLED)" = "1" ]
@@ -87,19 +93,26 @@ PY
 # 改善ジョブの harvest ディレクトリから候補を取り出す (root は触らない)。
 _ab_gate_emit_candidate() {
 	local hd="$1" base="$2" gnum="${3:-}" scores="${4:-}" cand tmpd
+	AB_GATE_EMIT_FAILURE_CODE=""
 	[ -f "$hd/strategy.py.staging" ] || { log "[AB-GATE] harvest に strategy.py.staging がない"; return 1; }
 	cand=$(_ab_hash "$hd/strategy.py.staging")
 	if [ -z "$cand" ] || [ "$cand" = "$base" ]; then
 		log "[AB-GATE] candidate hash が空か base と同一 (${cand:0:12}) → 出力しない"
+		AB_GATE_EMIT_FAILURE_CODE="candidate_unchanged"
 		return 1
 	fi
-	# emit 時点で semantic lint を走らせ、dead 条件・sentinel 反転・到達不能分岐を
-	# 持つ欠陥候補の A/B 実験自体を省く（採用時ゲートと同じ検出器。欠陥候補を
-	# 実験へ回すだけの試合コストを防ぐ）。rc=2（lint 未配置等）は警告のみで継続。
+	# emit 時点で semantic lint を走らせ、候補が**新規に持ち込んだ** dead 条件・
+	# sentinel 反転・到達不能分岐だけを理由に A/B 実験自体を省く。base (live) を
+	# --baseline で差し引くのは、候補が live のコピーを base に生成されるため
+	# live 既存の欠陥を継承するのが常態であり、絶対判定だと全候補が毎回拒否されて
+	# 改善が永久に止まるため（本番実測: live が 10/26 archived 版へ巻き戻され
+	# semantic lint 欠陥を持ち、候補が毎回 rc=1 で emit 中止 → failed_no_apply）。
+	# rc=2（lint 未配置・baseline 読み取り不能等の環境要因）は警告のみで継続。
 	local _emit_lint_rc=0
-	python3 tools/strategy_semantic_lint.py "$hd/strategy.py.staging" >/dev/null 2>&1 || _emit_lint_rc=$?
+	python3 tools/strategy_semantic_lint.py --baseline "${STRATEGY_FILE:-strategy.py}" "$hd/strategy.py.staging" >/dev/null 2>&1 || _emit_lint_rc=$?
 	if [ "$_emit_lint_rc" = "1" ]; then
-		log "[AB-GATE] candidate ${cand:0:12} が semantic lint 不合格 → emit 中止 (実験コスト節約)"
+		log "[AB-GATE] candidate ${cand:0:12} が base に無い semantic lint 欠陥を持つ → emit 中止 (実験コスト節約)"
+		AB_GATE_EMIT_FAILURE_CODE="candidate_lint_rejected"
 		mkdir -p "$AB_HISTORY_DIR"
 		cp -p "$hd/strategy.py.staging" "$AB_HISTORY_DIR/lint_rejected_staging_${cand:0:12}.py" 2>/dev/null || true
 		return 1
@@ -204,8 +217,30 @@ _ab_start_from_bundle_locked() {
 	# 実験の正準指標と判定規則を開始時に固定する。途中の .env 変更で事前登録を
 	# 書き換えない。旧 state は tools/ab_decide.py が legacy としてそのまま再生する。
 	primary=$(_ab_env_value AB_GATE_PRIMARY)
+	# issue #866: score を主要指標に選べる (eval|score のみ受理。typo は eval へ。
+	# 未知値を state に書くと state_primary が黙って legacy score へ倒すため)。
+	case "$primary" in "" | eval | score) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → eval"; primary="eval" ;; esac
 	[ -n "$primary" ] || primary="eval"
 	primary_sd=$(_ab_env_value AB_GATE_SD)
+	# issue #866: AB_GATE_SD 未指定なら開始時に帳簿から per-game SD を実測較正する
+	# (tools/ab_calibrate.py。eval は現行 objective schema version の行のみ使用し、
+	# 旧スケールの固定値を閾値にしない)。明示指定は較正より優先。較正不能時は
+	# primary_sd を空のまま残し、primary_sd_source で判別できるようにする。
+	local primary_sd_source="" primary_calib=""
+	if [ -n "$primary_sd" ]; then
+		primary_sd_source="env"
+	else
+		local _ab_root="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+		primary_calib=$(python3 "$_ab_root/tools/ab_calibrate.py" --primary "$primary" --json 2>/dev/null || echo "")
+		local _cal_sd
+		_cal_sd=$(printf '%s' "$primary_calib" | python3 -c 'import sys,json; d=json.load(sys.stdin); v=(d.get(sys.argv[1]) or {}).get("sd"); print("" if v is None else v)' "$primary" 2>/dev/null || echo "")
+		if [ -n "$_cal_sd" ]; then
+			primary_sd="$_cal_sd"
+			primary_sd_source="measured"
+		else
+			primary_sd_source="unmeasured_default"
+		fi
+	fi
 	looks=$(_ab_env_value AB_GATE_LOOKS)
 	[ -n "$looks" ] || looks="19,37"
 	maxb=$(_ab_env_value AB_GATE_MAX_BLOCKS)
@@ -215,7 +250,7 @@ _ab_start_from_bundle_locked() {
 	rm -f "$AB_ABORT_FILE"
 	: >"$AB_GAMES_FILE"
 	AB_A_BUNDLE="$bundle_a" AB_B_BUNDLE="$bundle_b" \
-		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" <<'PY' || return 1
+		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" "$primary_sd_source" "$primary_calib" <<'PY' || return 1
 import json, os, sys, time
 
 def _count(p):
@@ -251,6 +286,16 @@ def _looks(v):
     except Exception:
         return [19, 37]
 
+def _calibration_detail(raw, primary):
+    try:
+        d = json.loads(raw) if raw else {}
+        return (d.get(primary) or None) if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+_cal_detail = _calibration_detail(sys.argv[16] if len(sys.argv) > 16 else "",
+                                  sys.argv[10] if len(sys.argv) > 10 else "")
+
 # 2026-08-31 の合成 A/A 較正: 旧 k>=6/UCB90 は帰無でも score 37.5%、
 # merges_per_turn 41.2% を誤停止。新規 A/B は k>=10/UCB99 に固定する。
 # rule v3 (2026-10-26): T15 到達ガードを件数差 (B < A-1) から片側 Fisher (p<0.05) に変更。
@@ -281,6 +326,9 @@ st = {"a_hash": sys.argv[2], "b_hash": sys.argv[3], "pattern": sys.argv[4], "alt
       # 判定・表示が使う正準指標 (eval | score) と per-game SD。全ツールがこれを読む。
       "primary": (sys.argv[10] if len(sys.argv) > 10 else "") or "eval",
       "primary_sd": _num(sys.argv[11] if len(sys.argv) > 11 else ""),
+      # issue #866: SD の出所を明示 (env 明示 / 帳簿実測 / 未較正で指標別既定)。
+      "primary_sd_source": sys.argv[15] if len(sys.argv) > 15 else "",
+      "primary_calibration": _cal_detail,
       "decision_rule_version": 3, "decision_rule": decision_rule,
       # 腕ごとの追加環境変数 ("KEY=VALUE KEY2=VALUE2"、既定は空)。解析器モード等の A/B に使う。
       "a_env": os.environ.get("AB_A_ENV", ""), "b_env": os.environ.get("AB_B_ENV", ""),
@@ -291,7 +339,7 @@ PY
 	./set_toggle.sh REGRESSION_DISABLED=1 >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_ALT_STRATEGY=$AB_ALT_FILE" >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_PATTERN=$pattern" >/dev/null 2>&1 || { log "[AB] set_toggle 失敗"; return 1; }
-	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} rule=v2:k10/UCB99"
+	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} primary=$primary sd=${primary_sd:-default}($primary_sd_source) rule=v2:k10/UCB99"
 	command -v _ab_status_publish_async >/dev/null 2>&1 && _ab_status_publish_async "start"
 	return 0
 }
@@ -367,12 +415,14 @@ _ab_finish() {
 			reason="${reason};alt_hash_mismatch"
 		else
 			# 数値変異が dead 条件・sentinel 反転・到達不能分岐を持ち込んだ候補を
-			# 本番適用前に止める（死んだ軸の再発経路を閉じる）。rc=1=欠陥検出のみ
-			# 中止し、rc=2（lint 未配置等の環境要因）は警告のみで採用を継続する。
+			# 本番適用前に止める（死んだ軸の再発経路を閉じる）。判定は live(=A) を
+			# baseline にした差分 — 候補は A のコピーを base に生成されるため、
+			# A が既に持つ欠陥を継承しているだけで採用を止めない。rc=1=新規欠陥
+			# のみ中止し、rc=2（lint 未配置等の環境要因）は警告のみで採用を継続する。
 			local _lint_rc=0
-			python3 tools/strategy_semantic_lint.py "$AB_ALT_FILE" >/dev/null 2>&1 || _lint_rc=$?
+			python3 tools/strategy_semantic_lint.py --baseline "${STRATEGY_FILE:-strategy.py}" "$AB_ALT_FILE" >/dev/null 2>&1 || _lint_rc=$?
 			if [ "$_lint_rc" = "1" ]; then
-				log "[AB] finish B: 代替ファイルが semantic lint 不合格 → 採用中止 (A を維持)"
+				log "[AB] finish B: 代替ファイルが base に無い semantic lint 欠陥を持つ → 採用中止 (A を維持)"
 				winner="A"
 				reason="${reason};semantic_lint_fail"
 			elif [ "$_lint_rc" != "0" ]; then

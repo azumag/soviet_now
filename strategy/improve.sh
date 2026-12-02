@@ -1833,6 +1833,9 @@ def summarize_archive(path):
                     row = json.loads(raw)
                 except Exception:
                     continue
+                # soviet_now#943: 最終盤面フラッシュはターンではない。
+                if row.get("record_kind") == "match_end":
+                    continue
                 if 'DEADLINE_GUARD' in str(row.get('decision_reason') or ''):
                     deadline_guard_count += 1
                 pieces = ((row.get('state_snapshot') or {}).get('pieces') or [])
@@ -1946,6 +1949,9 @@ def archive_progress(path):
                 try:
                     row = json.loads(raw)
                 except Exception:
+                    continue
+                # soviet_now#943: 最終盤面フラッシュはターンではない。
+                if row.get("record_kind") == "match_end":
                     continue
                 russia = russia or bool(row.get("russia_created")) or bool(row.get("russia_announced"))
                 soviet = soviet or bool(row.get("soviet_created")) or bool(row.get("soviet_announced"))
@@ -2210,6 +2216,9 @@ def summarize_archive(path):
                 try:
                     row = json.loads(raw)
                 except Exception:
+                    continue
+                # soviet_now#943: 最終盤面フラッシュはターンではない。
+                if row.get("record_kind") == "match_end":
                     continue
                 if "DEADLINE_GUARD" in str(row.get("decision_reason") or ""):
                     deadline_guard_count += 1
@@ -2567,6 +2576,9 @@ def nation_progress(path):
                 try:
                     row = json.loads(raw)
                 except Exception:
+                    continue
+                # soviet_now#943: 最終盤面フラッシュはターンではない。
+                if row.get("record_kind") == "match_end":
                     continue
                 if "DEADLINE_GUARD" in str(row.get("decision_reason") or ""):
                     deadline_guard_count += 1
@@ -3000,6 +3012,13 @@ _start_improvement_job() {
 	*) runtime_dir="$runtime_root/$runtime_dir" ;;
 	esac
 	mkdir -p "$runtime_dir" 2>/dev/null || true
+	# soviet_now#869: 過去の失敗・中断で残った起動時スナップショットを回収する。
+	# 24時間より古い既知パターンだけを対象にし、想定外のファイルは触らない。
+	if [ -f "$_improve_shim_dir/lib/reclaim_improve_temps.sh" ]; then
+		# shellcheck disable=SC1091
+		source "$_improve_shim_dir/lib/reclaim_improve_temps.sh"
+		reclaim_improve_temps "$runtime_dir" >/dev/null 2>&1 || true
+	fi
 	runtime_script=$(mktemp "$runtime_dir/eloop_improve_runtime.XXXXXX.sh" 2>/dev/null || true)
 	if [ -n "$runtime_script" ] && cp ./eloop_improve.sh "$runtime_script" 2>/dev/null; then
 		chmod +x "$runtime_script" 2>/dev/null || true

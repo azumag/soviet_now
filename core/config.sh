@@ -625,6 +625,11 @@ AB_GATE_DRY_RUN="${AB_GATE_DRY_RUN:-1}"
 AB_GATE_LOOKS="${AB_GATE_LOOKS:-19,37}"
 AB_GATE_MAX_BLOCKS="${AB_GATE_MAX_BLOCKS:-37}"
 AB_GATE_FUTILITY_UCB_DELTA="${AB_GATE_FUTILITY_UCB_DELTA:-150}"
+# issue #866: 新規実験の正準指標 (eval|score、既定 eval) と per-game SD。
+# AB_GATE_SD 未指定なら開始時に帳簿から実測較正 (tools/ab_calibrate.py)。
+# 看板は .env を直接読む (_ab_env_value) のでここでは文書化のみ。
+#AB_GATE_PRIMARY="eval"   # eval | score
+#AB_GATE_SD=""            # 空 = 実測較正、数値 = 明示較正
 export AB_GATE_ENABLED AB_GATE_DRY_RUN AB_GATE_LOOKS AB_GATE_MAX_BLOCKS AB_GATE_FUTILITY_UCB_DELTA
 # 2026-08-25: strategy_runner の静止判定 (実測: 従来は振動の一瞬の凪を静止と誤認し、新駒出現時に中央値 27 駒が
 # awake)。SOREN_SETTLE_REQUIRED=連続静止観測回数 (POLL_INTERVAL 0.15s 間隔、既定 1=従来)、
@@ -1043,16 +1048,18 @@ PODCAST_TARGET_CHARS="${PODCAST_TARGET_CHARS:-0}"
 PODCAST_SECTION_CHARS="${PODCAST_SECTION_CHARS:-1800}"             # 1 コーナーの目標字数 (約6分)
 PODCAST_TOPICS_PER_SECTION="${PODCAST_TOPICS_PER_SECTION:-5}"      # 自動時に 1 コーナーへ入れる話題数
 PODCAST_SOURCE_CHAR_BUDGET="${PODCAST_SOURCE_CHAR_BUDGET:-200000}" # 要約段へ渡す上限字数 (1日分は約7万字)
-# 生成経路 (ユーザー指定: codex + gpt luna)
-PODCAST_LLM_BIN="${PODCAST_LLM_BIN:-codex}"
-PODCAST_LLM_MODEL="${PODCAST_LLM_MODEL:-gpt-5.6-luna}"
+# 生成経路: dsh (DeepSeek Harness)。モデルは dsh 側の既定を使う。
+# DSH_NODE / DSH_JS は未設定なら podcast_build.py が解決する (DSH_JS 不在なら PATH 上の dsh)。
+# macOS の launchd で shebang が解決できない場合だけ、.env で絶対パスを設定する。
+DSH_NODE="${DSH_NODE:-}"
+DSH_JS="${DSH_JS:-$HOME/.local/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js}"
 PODCAST_LLM_TIMEOUT="${PODCAST_LLM_TIMEOUT:-900}"
 PODCAST_LLM_WORKERS="${PODCAST_LLM_WORKERS:-3}"
 # 要約 (map) 段: 素材を 1 発で投げると API の時間上限に達する (旧経路で 59,909 字が 15 分タイムアウト)
 PODCAST_DIGEST_BATCH="${PODCAST_DIGEST_BATCH:-8}"
 PODCAST_DIGEST_TIMEOUT="${PODCAST_DIGEST_TIMEOUT:-600}"
 export PODCAST_TARGET_CHARS PODCAST_SECTION_CHARS PODCAST_TOPICS_PER_SECTION PODCAST_SOURCE_CHAR_BUDGET
-export PODCAST_LLM_BIN PODCAST_LLM_MODEL PODCAST_LLM_TIMEOUT PODCAST_LLM_WORKERS
+export DSH_NODE DSH_JS PODCAST_LLM_TIMEOUT PODCAST_LLM_WORKERS
 export PODCAST_DIGEST_BATCH PODCAST_DIGEST_TIMEOUT
 export PODCAST_RCLONE_ENABLED PODCAST_RCLONE_REMOTE PODCAST_RCLONE_BUCKET PODCAST_RCLONE_PREFIX PODCAST_BUILD_HOUR_JST
 

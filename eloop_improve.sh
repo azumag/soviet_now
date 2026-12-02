@@ -2638,9 +2638,13 @@ def read_jsonl(path: str):
             if not raw:
                 continue
             try:
-                rows.append(json.loads(raw))
+                row = json.loads(raw)
             except Exception:
                 continue
+            # soviet_now#943: 最終盤面フラッシュはターンではない。
+            if isinstance(row, dict) and row.get("record_kind") == "match_end":
+                continue
+            rows.append(row)
     return rows
 
 def deadline_window(rows):
@@ -4136,6 +4140,13 @@ if $improve_ok; then
 				log "[IMPROVE] AB gate: candidate emitted (root untouched)"
 			else
 				VALIDATE_ERROR="AB gate: candidate emission failed"
+				# 全候補が同じ理由で emit され続けている状態を運用面で識別できるよう、
+				# 固定コードを failed_no_apply:<code> として記録する
+				# (candidate_unchanged / candidate_lint_rejected)。
+				if [ -n "${AB_GATE_EMIT_FAILURE_CODE:-}" ]; then
+					IMPROVE_FAILURE_CODE="$AB_GATE_EMIT_FAILURE_CODE"
+					VALIDATE_ERROR="AB gate: candidate emission failed (${AB_GATE_EMIT_FAILURE_CODE})"
+				fi
 				log "[IMPROVE] $VALIDATE_ERROR"
 				improve_ok=false
 			fi

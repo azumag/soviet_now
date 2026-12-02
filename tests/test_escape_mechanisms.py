@@ -10026,6 +10026,288 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
             self.assertEqual(events[-1]["detector"], "actual_snapshot_geometry")
             self.assertEqual(events[-1]["history"], str(history_path))
 
+    def test_deadline_monitor_ignores_lower_alternative_still_over_deadline(self):
+        """#867 A層: 別xの監視見積が実topより低くても締切超なら inappropriate にしない。"""
+        import deadline_misplacement_monitor as monitor
+
+        prev = {
+            "turn": 83,
+            "score": 900,
+            "piece_count": 40,
+            "decision_x": 0.0,
+            "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
+            "next_type": 5,
+            "state_snapshot": {
+                "pieces": [
+                    {
+                        "id": i + 1,
+                        "type": 4,
+                        "x": round(-3.0 + i * 0.4, 1),
+                        "y": 2.2 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 2.8,
+                        "r": 0.4,
+                    }
+                    for i in range(16)
+                ]
+            },
+        }
+        curr = {
+            "turn": 84,
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [
+                    {"id": 99, "type": 5, "x": 0.0, "y": 3.1, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "appropriate")
+        self.assertFalse(event["has_lower_alternative"])
+        self.assertIsNone(event["best_lower_alternative"])
+        self.assertEqual(event["lower_candidate_count"], 0)
+        self.assertEqual(event["lower_only_candidate_count"], 1)
+
+    def test_deadline_monitor_flags_within_deadline_alternative_at_different_x(self):
+        """#867 B層 大余白: 別xに締切内(監視見積)の代替があれば inappropriate。"""
+        import deadline_misplacement_monitor as monitor
+
+        pieces = [
+            {
+                "id": i + 1,
+                "type": 4,
+                "x": round(-3.0 + i * 0.4, 1),
+                "y": 2.9,
+                "r": 0.4,
+            }
+            for i in range(13)
+        ]
+        pieces += [
+            {"id": 14, "type": 4, "x": 2.2, "y": 1.0, "r": 0.4},
+            {"id": 15, "type": 4, "x": 2.6, "y": 1.0, "r": 0.4},
+            {"id": 16, "type": 4, "x": 3.0, "y": 1.0, "r": 0.4},
+        ]
+        prev = {
+            "turn": 73,
+            "score": 700,
+            "piece_count": 30,
+            "decision_x": 0.65,
+            "decision_reason": "NO_VALID|OPEN_TWIN_MERGE_DESPERATE",
+            "next_type": 5,
+            "state_snapshot": {"pieces": pieces},
+        }
+        curr = {
+            "turn": 74,
+            "state_snapshot": {
+                "pieces": pieces + [
+                    {"id": 99, "type": 5, "x": 0.65, "y": 3.33, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "inappropriate")
+        self.assertTrue(event["has_lower_alternative"])
+        self.assertNotEqual(event["best_lower_alternative"]["x"], 0.65)
+        self.assertLessEqual(event["best_lower_alternative"]["top_y"], event["deadline_y"])
+        self.assertGreaterEqual(
+            event["actual_new_piece"]["top_y"] - event["best_lower_alternative"]["top_y"], 0.5
+        )
+        self.assertGreater(event["independent_chosen_estimate"]["top_y"], event["deadline_y"])
+
+    def test_deadline_monitor_excludes_same_x_lower_estimate(self):
+        """#867 C層: 監視見積で締切内なのが選択xのみなら same-x 循環として除外。"""
+        import deadline_misplacement_monitor as monitor
+
+        prev = {
+            "turn": 90,
+            "score": 950,
+            "piece_count": 40,
+            "decision_x": 1.0,
+            "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
+            "next_type": 5,
+            "state_snapshot": {
+                "pieces": [
+                    {
+                        "id": i + 1,
+                        "type": 4,
+                        "x": round(-3.0 + i * 0.4, 1),
+                        "y": 2.1 if round(-3.0 + i * 0.4, 1) in (0.6, 1.0, 1.4) else 2.9,
+                        "r": 0.4,
+                    }
+                    for i in range(16)
+                ]
+            },
+        }
+        curr = {
+            "turn": 91,
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [
+                    {"id": 99, "type": 5, "x": 1.0, "y": 3.5, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "appropriate")
+        self.assertFalse(event["has_lower_alternative"])
+        self.assertFalse(event["has_merge_alternative"])
+        self.assertIsNone(event["best_lower_alternative"])
+        self.assertLessEqual(event["independent_chosen_estimate"]["top_y"], event["deadline_y"])
+        self.assertGreater(event["lower_only_candidate_count"], 0)
+
+    def test_deadline_monitor_excludes_same_x_merge_alternative(self):
+        """#867 併合付きsame-x: 選択xにだけ見える併合機会も循環として除外。"""
+        import deadline_misplacement_monitor as monitor
+
+        prev = {
+            "turn": 90,
+            "score": 950,
+            "piece_count": 40,
+            "decision_x": 1.0,
+            "decision_reason": "DEADLINE_GUARD_DIRECT_MERGE",
+            "next_type": 5,
+            "state_snapshot": {
+                "pieces": [
+                    {
+                        "id": i + 1,
+                        "type": 5 if round(-3.0 + i * 0.4, 1) in (0.6, 1.0, 1.4) else 4,
+                        "x": round(-3.0 + i * 0.4, 1),
+                        "y": 1.5 if round(-3.0 + i * 0.4, 1) in (0.6, 1.0, 1.4) else 2.9,
+                        "r": 0.4,
+                    }
+                    for i in range(16)
+                ]
+            },
+        }
+        curr = {
+            "turn": 91,
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [
+                    {"id": 99, "type": 5, "x": 1.0, "y": 3.5, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "appropriate")
+        self.assertFalse(event["has_merge_alternative"])
+        self.assertFalse(event["merge_alternative_improves_top"])
+        self.assertFalse(event["has_lower_alternative"])
+        self.assertIsNone(event["best_merge_alternative"])
+
+    def test_deadline_monitor_still_flags_merge_alternative_at_different_x(self):
+        """別xの併合機会(実topより低い)は引き続き inappropriate にする。"""
+        import deadline_misplacement_monitor as monitor
+
+        prev = {
+            "turn": 85,
+            "score": 910,
+            "piece_count": 40,
+            "decision_x": 0.0,
+            "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
+            "next_type": 5,
+            "state_snapshot": {
+                "pieces": [
+                    {
+                        "id": i + 1,
+                        "type": 5 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 4,
+                        "x": round(-3.0 + i * 0.4, 1),
+                        "y": 2.2 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 2.8,
+                        "r": 0.4,
+                    }
+                    for i in range(16)
+                ]
+            },
+        }
+        curr = {
+            "turn": 86,
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [
+                    {"id": 99, "type": 5, "x": 0.0, "y": 3.1, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "inappropriate")
+        self.assertTrue(event["has_merge_alternative"])
+        self.assertTrue(event["merge_alternative_improves_top"])
+        self.assertFalse(event["has_lower_alternative"])
+        self.assertNotEqual(event["best_merge_alternative"]["x"], 0.0)
+
+    def test_deadline_monitor_excludes_same_x_merge_alternative_walled_pocket(self):
+        """#945: 選択x直上に同種ピース、隣接xが壁で塞がれた盤面。
+
+        選択xにだけ見える併合機会が _merge_alternative へ渡す候補の絞り込み
+        (alt_candidates) で除外されることを、has_lower_alternative 経由の
+        差分ではなく同関数への直接呼び出しでも区別できることを確認する。
+        """
+        import deadline_misplacement_monitor as monitor
+
+        pieces = []
+        for i in range(16):
+            x = round(-3.0 + i * 0.4, 1)
+            if x in (0.6, 1.4):
+                continue  # ポケット内は空ける
+            if x in (0.2, 1.8):
+                # 選択x=1.0 から dx=0.8 (接触境界) の高い壁
+                pieces.append({"id": i + 1, "type": 4, "x": x, "y": 3.6, "r": 0.4})
+            elif x == 1.0:
+                # 選択x直上の同種ピース
+                pieces.append({"id": i + 1, "type": 5, "x": 1.0, "y": 2.4, "r": 0.4})
+            else:
+                pieces.append({"id": i + 1, "type": 4, "x": x, "y": 3.0, "r": 0.4})
+        prev = {
+            "turn": 95,
+            "score": 980,
+            "piece_count": 40,
+            "decision_x": 1.0,
+            "decision_reason": "DEADLINE_GUARD_DIRECT_MERGE",
+            "next_type": 5,
+            "state_snapshot": {"pieces": pieces},
+        }
+        curr = {
+            "turn": 96,
+            "state_snapshot": {
+                "pieces": pieces + [
+                    {"id": 99, "type": 5, "x": 1.0, "y": 3.2, "r": 0.4},
+                ]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["status"], "appropriate")
+        self.assertFalse(event["has_merge_alternative"])
+        self.assertFalse(event["merge_alternative_improves_top"])
+        self.assertIsNone(event["best_merge_alternative"])
+        self.assertFalse(event["has_lower_alternative"])
+        self.assertGreater(event["independent_chosen_estimate"]["top_y"], event["deadline_y"])
+
+        # _merge_alternative 自体で same-x 併合の有無を区別できることを確認:
+        # 選択xを含む候補集合では same-x 併合が見え、除外済み候補では None になる
+        r = 0.4
+        candidates = [
+            monitor._landing_at_x(pieces, x, r)
+            for x in monitor._candidate_xs(prev["decision_x"], pieces)
+        ]
+        same_x_merge = monitor._merge_alternative(pieces, 5, r, candidates)
+        self.assertIsNotNone(same_x_merge)
+        self.assertEqual(same_x_merge["x"], 1.0)
+        self.assertEqual(same_x_merge["target_id"], 11)
+        alt_candidates = [c for c in candidates if c["x"] != 1.0]
+        self.assertIsNone(monitor._merge_alternative(pieces, 5, r, alt_candidates))
+
     def test_validate_strategy_does_not_inject_deadline_guard(self):
         sandbox = (REPO_ROOT / "strategy/sandbox.sh").read_text()
         loop = (REPO_ROOT / "soren_loop.sh").read_text()
@@ -13470,10 +13752,22 @@ PY
         config = (REPO_ROOT / "core/config.sh").read_text()
         loop = (REPO_ROOT / "soren_loop.sh").read_text()
 
-        self.assertIn('rollback_restore_validate_${rollback_hash:-unknown}_$$.py', regression)
-        self.assertIn('validate_strategy "$rollback_validate_tmp"', regression)
+        # 2026-11: コピー後に検証して失敗しても続行する fail-open
+        # ("rollback validation failed but accepted by policy") は廃止した。
+        # 粛清対象は live へ書く前に _regression_rollback_target_gate で
+        # semantic lint + validate_strategy に通し、失敗したら live を一切
+        # 変更しない (fail-closed)。
+        self.assertIn("_regression_rollback_target_gate() {", regression)
+        self.assertIn(
+            'log "[REGRESSION] rollback target rejected: semantic lint failed (hash=',
+            regression,
+        )
+        self.assertIn(
+            'rollback_prevalidate_${target_hash}_$$.py', regression
+        )
+        self.assertIn('validate_strategy "$validate_tmp"', regression)
+        self.assertNotIn("accepted by policy", regression)
         self.assertNotIn('validate_strategy "$STRATEGY_FILE"', regression)
-        self.assertIn("rollback validation failed but accepted by policy", regression)
         self.assertIn('cp "${STRATEGY_FILE}.bak" "$STRATEGY_FILE"', regression)
         self.assertIn("ROLLBACK_REVALIDATE_TARGET_ENABLED", config)
         self.assertIn('if [ "${ROLLBACK_REVALIDATE_TARGET_ENABLED:-1}" = "1" ]; then', regression)
@@ -13487,6 +13781,21 @@ PY
         self.assertIn("再評価を優先", loop)
         self.assertIn("rollback revalidate fresh cycle 中", loop)
         self.assertIn("[EARLY_ESCAPE]", loop)
+
+    def test_objective_rate_gate_skips_self_comparison(self):
+        """同一 hash (rollback 直後の anchor 自己比較) では rate ゲートを発火させない。"""
+        regression = (REPO_ROOT / "strategy/regression.sh").read_text()
+
+        self.assertIn("if current_hash == anchor_hash:", regression)
+        self.assertIn('_orig_print("RATEGATE_SKIP:%s:%s:%s" % (current_hash, _self_rate_reason, _self_rate_detail))', regression)
+        self.assertIn("objective rate gate skipped: current strategy is the anchor", regression)
+        # 異なる hash では従来どおり rate gate を判定する
+        rate_call = 'rate_reason, rate_detail = objective_rate_regression_reason(anchor_objective, current_objective)'
+        self.assertIn(rate_call, regression)
+        self.assertLess(
+            regression.index("if current_hash == anchor_hash:"),
+            regression.index(rate_call),
+        )
 
     def test_recent_50_score_trend_graces_rollback_gates(self):
         regression = (REPO_ROOT / "strategy/regression.sh").read_text()
@@ -14644,6 +14953,218 @@ class TestSovietBoardAnalysis(unittest.TestCase):
         self.assertEqual(soviet["stage"], "double_russia")
         self.assertAlmostEqual(soviet["t15_gap"], 0.05)
         self.assertFalse(soviet["t15_merge_ready"])
+
+
+class TestDeadlineMonitorSnapshots943(unittest.TestCase):
+    """soviet_now#943: 監視イベントへの盤面スナップショット同梱と、
+    試合終了時の最終盤面フラッシュ (match_end) の回帰テスト。"""
+
+    @staticmethod
+    def _prev_record():
+        return {
+            "turn": 12,
+            "score": 100,
+            "piece_count": 2,
+            "decision_x": 1.0,
+            "decision_reason": "HIGH_TOWER",
+            "next_type": 5,
+            "state_snapshot": {
+                "pieces": [
+                    {"id": 1, "type": 3, "x": -1.0, "y": -4.0, "r": 0.3},
+                    {"id": 2, "type": 4, "x": 1.0, "y": 2.8, "r": 0.4},
+                ]
+            },
+        }
+
+    @staticmethod
+    def _fatal_piece():
+        # 前盤面の id2 (x=1.0,y=2.8,r=0.4) と接触し、top=3.5 > 3.38 で
+        # デッドライン越えとなる落下ピース。
+        return {"id": 3, "type": 5, "x": 1.0, "y": 3.1, "r": 0.4}
+
+    def test_event_embeds_prev_and_curr_pieces(self):
+        import deadline_misplacement_monitor as monitor
+
+        prev = self._prev_record()
+        curr = {
+            "turn": 13,
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [self._fatal_piece()]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, curr)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["prev_pieces"], prev["state_snapshot"]["pieces"])
+        self.assertEqual(event["curr_pieces"], curr["state_snapshot"]["pieces"])
+
+    def test_final_move_fires_transition_on_match_end_record(self):
+        """最終手の結果盤面を持つ match_end レコードがあれば、試合境界でも
+        監視イベントとして検出できる (構造的盲点の解消)。"""
+        import deadline_misplacement_monitor as monitor
+
+        prev = self._prev_record()
+        match_end = {
+            "record_kind": "match_end",
+            "turn": 12,
+            "score": 100,
+            "final_state": "GAMEOVER",
+            "state_snapshot": {
+                "pieces": prev["state_snapshot"]["pieces"] + [self._fatal_piece()]
+            },
+        }
+
+        event = monitor.evaluate_transition(prev, match_end)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(event["trigger"], "actual_new_piece_top_over_deadline")
+        self.assertEqual(event["actual_new_piece"]["id"], 3)
+        self.assertEqual(event["curr_pieces"], match_end["state_snapshot"]["pieces"])
+
+    def test_match_end_record_is_flushed_to_monitor_log(self):
+        import deadline_misplacement_monitor as monitor
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "monitor.jsonl"
+            prev = self._prev_record()
+            match_end = {
+                "record_kind": "match_end",
+                "turn": 12,
+                "score": 100,
+                "final_state": "GAMEOVER",
+                "piece_count": 3,
+                "state_snapshot": {
+                    "pieces": prev["state_snapshot"]["pieces"] + [self._fatal_piece()]
+                },
+            }
+
+            _checked, written, _last = monitor.process_records(
+                [prev, match_end], log_path
+            )
+
+            events = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            match_end_events = [e for e in events if e.get("kind") == "match_end"]
+            self.assertEqual(len(match_end_events), 1)
+            flushed = match_end_events[0]
+            self.assertEqual(flushed["final_state"], "GAMEOVER")
+            self.assertEqual(flushed["turn"], 12)
+            self.assertEqual(flushed["pieces"], match_end["state_snapshot"]["pieces"])
+            self.assertEqual(flushed["detector"], "actual_snapshot_geometry")
+            # 最終手は締切超なので遷移イベントも 1 件発火する。
+            transition_events = [
+                e for e in events if e.get("kind") == "deadline_misplacement_check"
+            ]
+            self.assertEqual(len(transition_events), 1)
+            self.assertEqual(written, 2)
+
+    def test_match_end_without_deadline_crossing_still_flushes(self):
+        """最終手が締切内でも最終盤面フラッシュは保存される。"""
+        import deadline_misplacement_monitor as monitor
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "monitor.jsonl"
+            prev = {
+                "turn": 5,
+                "score": 40,
+                "decision_x": -1.0,
+                "next_type": 2,
+                "state_snapshot": {
+                    "pieces": [{"id": 1, "type": 3, "x": 1.0, "y": -4.0, "r": 0.3}]
+                },
+            }
+            # 床上に着地、top = -4.5 + 0.259 < 3.38 なのでイベントは発火しない。
+            match_end = {
+                "record_kind": "match_end",
+                "turn": 5,
+                "score": 40,
+                "final_state": "GAMEOVER",
+                "state_snapshot": {
+                    "pieces": prev["state_snapshot"]["pieces"] + [
+                        {"id": 2, "type": 2, "x": -1.0, "y": -4.741, "r": 0.259}
+                    ]
+                },
+            }
+
+            _checked, written, _last = monitor.process_records(
+                [prev, match_end], log_path
+            )
+
+            events = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["kind"], "match_end")
+            self.assertEqual(events[0]["pieces"], match_end["state_snapshot"]["pieces"])
+            self.assertEqual(written, 1)
+
+    def test_normal_record_does_not_emit_match_end(self):
+        import deadline_misplacement_monitor as monitor
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "monitor.jsonl"
+            prev = self._prev_record()
+            curr = {
+                "turn": 13,
+                "state_snapshot": {
+                    "pieces": prev["state_snapshot"]["pieces"] + [self._fatal_piece()]
+                },
+            }
+
+            monitor.process_records([prev, curr], log_path)
+
+            kinds = [
+                json.loads(line).get("kind")
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertNotIn("match_end", kinds)
+
+    def test_runner_record_match_end_writes_final_board(self):
+        """strategy_runner.record_match_end が最終盤面スナップショットを
+        match_end レコードとして履歴へ書き出す。"""
+        import io
+        import strategy_runner
+
+        history = io.StringIO()
+        game_state = {
+            "score": 123,
+            "pieces": [
+                {"id": 1, "type": 4, "x": -1.234, "y": -4.567, "r": 0.38},
+                {"id": 2, "type": 5, "x": 1.001, "y": 3.104, "r": 0.414, "rx": 0.4, "ry": 0.5, "angle": 12.34},
+            ],
+        }
+
+        strategy_runner.record_match_end(
+            history, 42, game_state, "GAMEOVER",
+            {"x": 0.5, "reason": "HIGH_TOWER"}, score_delta=17,
+            soviet_created=True,
+        )
+
+        record = json.loads(history.getvalue().splitlines()[-1])
+        self.assertEqual(record["record_kind"], "match_end")
+        self.assertEqual(record["turn"], 42)
+        self.assertEqual(record["score"], 123)
+        self.assertEqual(record["score_delta"], 17)
+        self.assertEqual(record["final_state"], "GAMEOVER")
+        self.assertEqual(record["piece_count"], 2)
+        self.assertEqual(record["decision_reason"], "HIGH_TOWER")
+        self.assertEqual(record["final_types"], [4, 5])
+        self.assertTrue(record["soviet_created"])
+        self.assertNotIn("russia_created", record)
+        snapshot = record["state_snapshot"]["pieces"]
+        self.assertEqual(len(snapshot), 2)
+        # record_turn と同じ軽量スナップショット形式 (x/y 小数第2位丸め)。
+        self.assertEqual(snapshot[0], {"id": 1, "type": 4, "x": -1.23, "y": -4.57, "r": 0.38})
+        self.assertEqual(snapshot[1]["rx"], 0.4)
+        self.assertEqual(snapshot[1]["ry"], 0.5)
+        self.assertEqual(snapshot[1]["angle"], 12.3)
 
 
 if __name__ == "__main__":
