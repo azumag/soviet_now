@@ -179,5 +179,83 @@ class DeadlinePostconditionOrderTests(unittest.TestCase):
         self.assertAlmostEqual(enforced["x"], 0.5)
 
 
+    def test_desperate_merge_with_a_deadline_clean_alternative_is_not_exempt(self):
+        # docich#6097 (turn76): the strategy declared OPEN_TWIN_MERGE_DESPERATE and
+        # the guard returned it unchanged even though x=3.0 landed inside the
+        # deadline (top 3.215). A desperate merge is the last resort, not a
+        # licence to drop past the deadline while a clean lane exists.
+        pieces = [
+            {"id": 1, "type": 12, "x": 0.0, "y": 1.0, "r": 1.068},
+        ]
+        for idx in range(32):
+            pieces.append({
+                "id": 100 + idx,
+                "type": 1,
+                "x": -3.0,
+                "y": -4.95,
+                "r": 0.207,
+            })
+        game_state = {"pieces": pieces, "next": {"type": 6, "r": 0.470}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.30,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [
+                _result(-0.043, True, "NO", 3.77),
+                _result(3.0, False, "NO", 3.215),
+            ],
+        }
+
+        class _Strategy:
+            DEADLINE_ALLOW_DIRECT_CROSS = True
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": -0.043, "reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE"},
+            analysis,
+            game_state,
+            _Strategy,
+        )
+
+        self.assertAlmostEqual(enforced["x"], 3.0)
+
+    def test_desperate_merge_without_any_clean_lane_keeps_its_exemption(self):
+        # Without a deadline-clean alternative the desperate merge is the
+        # intended last resort and must still be honoured unchanged.
+        pieces = [{"id": 1, "type": 12, "x": 0.0, "y": 1.0, "r": 1.068}]
+        for idx in range(32):
+            pieces.append({
+                "id": 100 + idx,
+                "type": 1,
+                "x": -3.0,
+                "y": -4.95,
+                "r": 0.207,
+            })
+        game_state = {"pieces": pieces, "next": {"type": 6, "r": 0.470}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.30,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [
+                _result(-0.043, True, "NO", 3.77),
+                _result(3.0, True, "NO", 3.90),
+            ],
+        }
+
+        class _Strategy:
+            DEADLINE_ALLOW_DIRECT_CROSS = True
+
+        decision = {"x": -0.043, "reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE"}
+        enforced = sr.enforce_deadline_safety(decision, analysis, game_state, _Strategy)
+
+        self.assertEqual(enforced, decision)
+
 if __name__ == "__main__":
     unittest.main()
