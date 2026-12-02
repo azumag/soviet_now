@@ -119,6 +119,65 @@ class DeadlinePostconditionOrderTests(unittest.TestCase):
         self.assertAlmostEqual(enforced["x"], 3.0)
         self.assertIn("geometry_underestimate_postcondition", enforced["reason"])
 
+    def test_headroom_prefers_safe_candidate_farthest_from_crossing_cliff(self):
+        # soren-deadline-e3f304e1901c385e2b76 (docich#5942): all "safe"
+        # candidates formed a narrow shelf at x=2.85..3.0 next to crossing
+        # columns at x<=2.82. Equal risk_top made |x| pick 2.85 — the edge
+        # closest to the cliff — and the piece drifted onto the tall stack.
+        results = [
+            _result(x, True, "NO", 3.557) for x in (2.4, 2.6, 2.8, 2.82)
+        ] + [
+            _result(x, False, "NO", 2.795)
+            for x in (2.85, 2.9, 2.95, 3.0)
+        ]
+        game_state = {"pieces": [], "next": {"type": 6, "r": 0.470}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 4.0,
+                "deadline_crossed": True,
+                "danger_piece_count": 2,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": results,
+        }
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": 2.6, "reason": "NO_MERGE"},
+            analysis,
+            game_state,
+        )
+
+        self.assertAlmostEqual(enforced["x"], 3.0)
+        self.assertIn("deadline_headroom", enforced["reason"])
+
+    def test_headroom_tiebreak_falls_back_to_abs_x_without_crossings(self):
+        results = [
+            _result(x, False, "NO", 2.0) for x in (-2.9, -1.0, 0.5, 2.9)
+        ] + [
+            _result(1.5, False, "NO", 3.6)
+        ]
+        game_state = {"pieces": [], "next": {"type": 6, "r": 0.470}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 4.0,
+                "deadline_crossed": True,
+                "danger_piece_count": 2,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": results,
+        }
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": 1.5, "reason": "NO_MERGE"},
+            analysis,
+            game_state,
+        )
+
+        # No crossing columns -> cliff_dx is infinite for all -> |x| decides.
+        self.assertAlmostEqual(enforced["x"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
