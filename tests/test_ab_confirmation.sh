@@ -66,8 +66,10 @@ import json,sys
 st=json.load(open(sys.argv[1]))
 assert st["confirmation_required"] is True
 assert st["confirmation_version"] == 1
+assert st["confirmation_rule_version"] == 2
 assert st["confirmation_phase"] == "selection"
 assert st["verified_improvement"] is False
+assert st["direction_confirmed"] is False
 PY
 
 # selection ADOPT は live finishへ進まず、標本を退避して独立confirmationへ。
@@ -119,6 +121,54 @@ import json,sys
 st=json.load(open(sys.argv[1]))
 assert st["verified_improvement"] is False
 assert "confirmation_passed_at" not in st
+PY
+
+# issue #866: confirmation phase 終了時に direction_confirmed を記録する。
+# rule_version=2 の新規 state のみ。確認標本は一貫した正の効果 (score +200)
+# の完全 ABBA ブロック 5 個 → mean>0 かつ片側 p<=0.10 で confirmed。
+python3 - "$AB_STATE_FILE" <<'PY'
+import json,sys
+p=sys.argv[1]; st=json.load(open(p))
+st["confirmation_phase"]="confirmation"; st["verified_improvement"]=False
+st["direction_confirmed"]=False
+json.dump(st,open(p,"w"))
+PY
+python3 - "$AB_GAMES_FILE" <<'PY'
+import json,sys
+rows=[]
+for k in range(5):
+    for arm,v in (("A",1000+k*10),("B",1200+k*10),("B",1210+k*10),("A",1010+k*10)):
+        rows.append({"idx":len(rows),"arm":arm,"score":v,"eval":v*2,"turns":90,"tainted":False})
+with open(sys.argv[1],"w") as fh:
+    for r in rows: fh.write(json.dumps(r)+"\n")
+PY
+AB_FINISH_RC=0
+AB_CALLS=0; AB_LAST_WINNER=""
+_ab_finish A "REJECT_INCONCLUSIVE" && ok || ng "confirmation A finish"
+python3 - "$AB_STATE_FILE" <<'PY' && ok || ng "direction_confirmed recorded on confirmation A finish"
+import json,sys
+st=json.load(open(sys.argv[1]))
+assert st["direction_confirmed"] is True, st.get("direction_detail")
+assert st["direction_detail"]["rule_version"] == 2
+assert st["direction_detail"]["mean_diff"] > 0
+PY
+
+# rule_version 未満の旧 state は direction を測定しない (契約を途中変更しない)。
+python3 - "$AB_STATE_FILE" <<'PY'
+import json,sys
+p=sys.argv[1]; st=json.load(open(p))
+st["confirmation_phase"]="confirmation"; st["direction_confirmed"]=False
+st.pop("direction_detail",None); st.pop("direction_evaluated_at",None)
+st["confirmation_rule_version"]=1
+json.dump(st,open(p,"w"))
+PY
+AB_CALLS=0
+_ab_finish A "REJECT_INCONCLUSIVE" && ok || ng "legacy-rule A finish"
+python3 - "$AB_STATE_FILE" <<'PY' && ok || ng "rule_version=1 must not measure direction"
+import json,sys
+st=json.load(open(sys.argv[1]))
+assert st["direction_confirmed"] is False
+assert "direction_detail" not in st
 PY
 
 # A verdict は confirmation layer が改変せず既存finishへ渡す。

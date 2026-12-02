@@ -625,6 +625,11 @@ AB_GATE_DRY_RUN="${AB_GATE_DRY_RUN:-1}"
 AB_GATE_LOOKS="${AB_GATE_LOOKS:-19,37}"
 AB_GATE_MAX_BLOCKS="${AB_GATE_MAX_BLOCKS:-37}"
 AB_GATE_FUTILITY_UCB_DELTA="${AB_GATE_FUTILITY_UCB_DELTA:-150}"
+# issue #866: 新規実験の正準指標 (eval|score、既定 eval) と per-game SD。
+# AB_GATE_SD 未指定なら開始時に帳簿から実測較正 (tools/ab_calibrate.py)。
+# 看板は .env を直接読む (_ab_env_value) のでここでは文書化のみ。
+#AB_GATE_PRIMARY="eval"   # eval | score
+#AB_GATE_SD=""            # 空 = 実測較正、数値 = 明示較正
 export AB_GATE_ENABLED AB_GATE_DRY_RUN AB_GATE_LOOKS AB_GATE_MAX_BLOCKS AB_GATE_FUTILITY_UCB_DELTA
 # 2026-08-25: strategy_runner の静止判定 (実測: 従来は振動の一瞬の凪を静止と誤認し、新駒出現時に中央値 27 駒が
 # awake)。SOREN_SETTLE_REQUIRED=連続静止観測回数 (POLL_INTERVAL 0.15s 間隔、既定 1=従来)、
