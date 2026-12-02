@@ -1085,10 +1085,13 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     if (
         strategy_module is not None
         and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
-        and not _safe_alternative_exists
         and (
             (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING") and chosen.get("merge_grade", "NO") == "DIRECT")
-            or reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
+            # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
+            # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
+            # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
+            or (reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
+                and not _safe_alternative_exists)
         )
     ):
         return decision
