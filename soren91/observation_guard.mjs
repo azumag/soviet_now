@@ -207,6 +207,9 @@ export function holdEscapeObservationReason(reason, { frameHealthy = false, loss
 export function markDropSent(calibration, now = Date.now()) {
   if (!calibration || typeof calibration !== 'object') return false;
   const previous = observations.get(calibration);
+  // The sent drop consumes the current piece, so its temporal identity must
+  // not be carried into the next piece.
+  if (previous) delete previous.temporalCurrent;
   if (!previous || previous.stableFrames < 2
       || !Number.isFinite(now) || now < previous.at) {
     pendingDrops.delete(calibration);
@@ -241,6 +244,18 @@ function copyPreview(piece, source) {
     confidence: Math.max(0.6, Math.min(Number(piece.confidence ?? 0.6), source === 'detected' ? 1 : 0.72)),
     temporalSource: source,
   };
+}
+
+/**
+ * A current piece inferred from a proven queue advance (2026-12-02).
+ *
+ * The confidence stays below a matched silhouette (0.72 fresh, 0.66 carried)
+ * but above the merge-simulation certainty gate (0.6): the identity comes from
+ * the HUD shift, not from the ambiguous flag pixels.
+ */
+function temporalCurrentPreview(piece, carried) {
+  if (!knownPreview(piece)) return null;
+  return { ...piece, confidence: carried ? 0.66 : 0.72, fallback: false, temporalSource: 'shifted' };
 }
 
 function rawQueue(state) {
@@ -371,10 +386,31 @@ export function gateObservation(state, calibration, now = Date.now()) {
   const detectedQueue = rawQueue(state);
   const transition = classifyQueueTransition(previous?.detectedQueue, detectedQueue);
   const queue = stabilizeQueue(detectedQueue, previous, transition);
+  // 2026-12-02: a visible spawn piece whose flag match is ambiguous stalled the
+  // loop into the bounded fallback drop in every escape of the 04:29-04:52 run
+  // (6 of 8 games). The queue advance names that piece: the previous NEXT-left
+  // becomes the current and its type cannot change until the next drop.
+  // Remember the type when the one-step advance is proven by two slot matches
+  // with no conflict, and reuse it only while a component is located but
+  // ambiguous — never while it is missing or clipped (it may still be falling).
+  const inferredCurrent = transition === 'advanced' && knownPreview(previous?.detectedQueue?.[1])
+    ? temporalCurrentPreview(previous.detectedQueue[1], false) : null;
+  // A detected current is authoritative; a HOLD swap changes the current piece
+  // without a drop, so the memory is only carried while the HOLD slot is
+  // unchanged. markDropSent() clears it as well.
+  const holdKey = knownPreview(state.hold) ? state.hold.type : null;
+  const carriedCurrent = previous?.temporalHoldType === holdKey ? previous?.temporalCurrent : null;
+  const temporalCurrent = knownPreview(detectedQueue[0])
+    ? null : (inferredCurrent || carriedCurrent);
+  if (temporalCurrent && !knownPreview(queue[0]) && state.currentDetection === 'ambiguous-flag') {
+    queue[0] = temporalCurrentPreview(temporalCurrent, !inferredCurrent);
+  }
   const next = queue[0] || null;
   const gapMs = previous ? now - previous.at : null;
   const temporalNextUsed = queue.slice(1).some(piece =>
     piece?.temporalSource === 'shifted' || piece?.temporalSource === 'same-turn');
+  const temporalCurrentUsed = Boolean(temporalCurrent) && !knownPreview(detectedQueue[0])
+    && queue[0]?.temporalSource === 'shifted';
 
   const pendingDrop = pendingDrops.get(calibration);
   const postDropAgeMs = pendingDrop ? now - pendingDrop.at : null;
@@ -400,6 +436,8 @@ export function gateObservation(state, calibration, now = Date.now()) {
     geometry,
     at: now,
     stableFrames: 1,
+    temporalCurrent,
+    temporalHoldType: holdKey,
     pieces: state.pieces.map(p => ({ type: p.type, x: p.x, y: p.y, r: p.r,
       measuredRadius: p.measuredRadius, confidence: p.confidence })),
   };
@@ -465,7 +503,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
         && gapMs >= singleFrameAdvanceMs();
       if (slowAdvanceUsed) {
         current.stableFrames = 2;
-      } else if (previewType(previous.next) !== previewType(next)) {
+      } else if (!temporalCurrentUsed && previewType(previous.next) !== previewType(next)) {
         reason = 'preview-changed';
       } else if (!boardStable || !stableGarbage(previous, state)) {
         reason = 'board-moving';
@@ -501,6 +539,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   let stableReason = (slowAdvanceUsed || postDropAdvanceUsed) ? 'stable-slow-advance' : 'stable';
   if (postDropAdvanceUsed) stableReason += '-postdrop';
   if (temporalNextUsed) stableReason += '-temporal-next';
+  if (temporalCurrentUsed) stableReason += '-temporal-current';
   if (holdKnownEmpty) stableReason += '-hold-empty';
 
   observations.set(calibration, current);
