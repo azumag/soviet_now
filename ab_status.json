@@ -1,15 +1,15 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-04T04:01:09",
- "observed_epoch": 1796324469,
- "active": false,
+ "observed_at": "2026-12-04T04:01:51",
+ "observed_epoch": 1796324511,
+ "active": true,
  "aborted": false,
- "candidate_pending": true,
- "a_hash": null,
- "b_hash": null,
- "pattern": null,
- "primary": null,
- "started_at": null,
+ "candidate_pending": false,
+ "a_hash": "556d98ef3f33",
+ "b_hash": "d28b72809889",
+ "pattern": "ABBA",
+ "primary": "eval",
+ "started_at": "2026-12-04T04:01:50",
  "games_recorded": 0,
  "ledger_rows": 0,
  "confirmation_phase": null,
@@ -18,5 +18,5 @@
  "direction_confirmed": false,
  "retroactive": null,
  "root_hash": "556d98ef3f33",
- "root_matches_a": null
+ "root_matches_a": true
 }
