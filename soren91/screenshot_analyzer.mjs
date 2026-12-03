@@ -14,6 +14,13 @@ import { gateObservation, usableCalibration } from './observation_guard.mjs';
 import { detectHudPieces, detectCurrentPiece, extractSpriteComponents,
   classifySpriteComponent } from './sprite_perception.mjs';
 
+// A located cursor whose type could not be assigned. Its pixels are still the
+// controllable piece, never physical occupancy. Clipped / un-isolated
+// components are excluded on purpose: they may overlap the HUD line or a real
+// supported piece.
+const UNTYPED_CURRENT_REASONS = new Set(['ambiguous-flag', 'empty-sprite',
+  'single-colour-fragment', 'invalid-sprite', 'no-templates']);
+
 // ピースタイプごとの半径 (ゲーム座標単位)
 // 型番号 → 半径のマッピング (ゲーム内データから抽出)
 const TYPE_RADII = {
@@ -245,13 +252,20 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
   if (current && Number.isFinite(currentObservation?.component?.centerY)) {
     current.y = -5 + (board.bottom - currentObservation.component.centerY) / board.height * 8.32;
   }
-  const excludedPixels = current && currentObservation?.component?.pixels
+  // 2026-12-02: an untyped cursor (ambiguous flag match) left its colour
+  // fragments in physical occupancy — 3-4 fake pieces at y≈4.0-4.6 that made
+  // every candidate look fatal (risk=2, games 10 and 12). Subtract the located
+  // sprite in that case too; the type stays unknown for the strategy.
+  const untypedCurrent = !current && !currentObservation?.sideContact
+    && UNTYPED_CURRENT_REASONS.has(currentObservation?.reason);
+  const excludedPixels = (current || untypedCurrent) && currentObservation?.component?.pixels
     ? new Set(currentObservation.component.pixels) : null;
 
   // 2. 物理盤面のピース検出
-  const pieces = state === 'MOVE' || state === 'DROP'
+  const detectedPieces = state === 'MOVE' || state === 'DROP'
     ? detectPieces(data, width, height, calibration, excludedPixels)
     : [];
+  const pieces = dropCursorFragments(detectedPieces, currentObservation?.component, board);
 
   const hudObservation = state === 'MOVE'
     ? detectHudPieces(data, width, height, calibration) : null;
@@ -564,6 +578,25 @@ export function detectLossOverlay(data, width, height, calibration) {
   }
   if (samples === 0) return false;
   return darkRed / samples >= 0.6 && neutral / samples <= 0.2;
+}
+
+/**
+ * Colour fragments of the located cursor can survive the pixel exclusion and be
+ * classified as separate board pieces above the deadline (2026-12-02 games 10
+ * and 12: 3-4 fake pieces at y≈4.0-4.6 that made every candidate look fatal).
+ * A piece whose centre lies inside the cursor component and whose top is above
+ * the deadline is part of that sprite, never physical occupancy. Real settled
+ * pieces live below the deadline, so they are never removed here.
+ */
+function dropCursorFragments(pieces, component, board) {
+  const bounds = component?.bounds;
+  if (!bounds || !board?.width || !board?.height) return pieces;
+  const left = (bounds.left - board.left) / board.width * 7 - 3.5;
+  const right = (bounds.right - board.left) / board.width * 7 - 3.5;
+  const top = -5 + (board.bottom - bounds.top) / board.height * 8.32;
+  const bottom = -5 + (board.bottom - bounds.bottom) / board.height * 8.32;
+  return pieces.filter(p => !(p.x >= left && p.x <= right
+    && p.y >= bottom && p.y <= top && p.y + p.r > 3.32));
 }
 
 /**

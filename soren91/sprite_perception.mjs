@@ -406,7 +406,15 @@ export function detectCurrentPiece(data, width, height, calibration, options = {
   if (supports.length) return unknown('current-not-isolated', 1);
   const result = classifySpriteComponent(data, width, height, component, { ...options,
     allowTopOcclusion: !sideContact && component.bounds.top === integer.top });
-  if (result.type == null) return unknown(result.reason, 1);
+  if (result.type == null) {
+    // The component is the located cursor; only its type is unknown. Keep the
+    // bounds so the analyzer can drop that sprite's colour fragments from board
+    // occupancy. `sideContact` tells the analyzer not to subtract pixels (a
+    // wall-clipped component can include the wall or a supported piece).
+    return { piece: null, bounds: component.bounds, component, sideContact,
+      reason: result.reason, candidateCount: 1, score: result.score,
+      margin: result.margin, templateId: result.templateId };
+  }
   if (sideContact) {
     const template = templates.find(t => t.id === result.templateId);
     const observedAspect = component.bounds.width / component.bounds.height;
