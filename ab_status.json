@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-04T08:28:56",
- "observed_epoch": 1796340536,
+ "observed_at": "2026-12-04T08:52:09",
+ "observed_epoch": 1796341929,
  "active": false,
  "aborted": false,
  "candidate_pending": false,
@@ -17,6 +17,6 @@
  "verified_improvement": false,
  "direction_confirmed": false,
  "retroactive": null,
- "root_hash": "34529aeae499",
+ "root_hash": "9f8cdc412c87",
  "root_matches_a": null
 }
