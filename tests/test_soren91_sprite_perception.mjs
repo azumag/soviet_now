@@ -149,7 +149,9 @@ test('small legal wall contacts retain a complete flag match; substantial side c
     for (const options of [{}, { excludeSource: 'game_0013_turn_1.jpg' }]) {
       const current = detectCurrentPiece(move(dx), im.width, im.height, cal, options);
       assert.equal(current.piece, null, `A substantial cut at dx=${dx} was accepted`);
-      assert.equal(current.component, null);
+      // Bounds may be kept for the analyzer's fragment filter, but a
+      // wall-clipped component must never have its pixels subtracted.
+      if (current.component) assert.equal(current.sideContact, true, `dx=${dx}`);
     }
   }
 });
@@ -279,7 +281,9 @@ test('unknown multicolour and single-colour cursors cannot borrow a type from NE
     paint(data, im.width, { left: 460, right: 491, top: 109, bottom: 141 }, colour);
     const current = detectCurrentPiece(data, im.width, im.height, cal);
     assert.equal(current.piece, null);
-    assert.equal(current.component, null);
+    // The located component is still returned so the analyzer can subtract the
+    // mistyped sprite from board occupancy; it must not gain a type.
+    assert.ok(current.component?.pixels?.length > 0);
     assert.deepEqual(types(detectHudPieces(data, im.width, im.height, cal).nextPieces), [5, 3, 4]);
   }
 });
