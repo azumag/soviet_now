@@ -1046,6 +1046,11 @@ def record_match_end(history_f, turn, game_state, final_state, last_decision=Non
     history_f.flush()
 
 
+# docich#6097: measured error of the landing estimate (turn171: geometry said
+# 3.161, the piece actually landed at 3.653). A candidate whose geometry top
+# sits within this distance of the deadline is treated as already over it.
+GEOMETRY_HEADROOM_Y = 0.10
+
 def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module=None):
     """送信直前の最終安全弁: deadline越えと余白消費を差し替える。"""
     results = analysis.get("results", []) if isinstance(analysis, dict) else []
@@ -1379,7 +1384,13 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         if candidate.get("crosses_deadline", False):
             return None
         candidate_geom_top = geometry_top_at_x(candidate.get("x"))
-        if candidate_geom_top is None or candidate_geom_top <= deadline_y + 0.02:
+        # docich#6097 (turn171): the estimate ran 0.49 low (3.161 predicted vs
+        # 3.653 actual), so a landing inside GEOMETRY_HEADROOM_Y of the deadline
+        # counts as already over it: prefer the clearly lower candidate rather
+        # than betting on the estimate. The 0.25 improvement gate below still
+        # blocks a same-height swap.
+        if (candidate_geom_top is None
+                or candidate_geom_top <= deadline_y - GEOMETRY_HEADROOM_Y):
             return None
         if piece_count < 18 and current_top_edge_y < deadline_y - 1.80:
             return None
