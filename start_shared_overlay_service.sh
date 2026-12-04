@@ -15,12 +15,34 @@
 # pidfile is metadata only: never signal a PID read from a previous invocation,
 # because the kernel may already have reused that PID for an unrelated process.
 set -u
-cd /home/ubuntu/soren || exit 1
+cd "${SOREN_RUNTIME_REPO:-/home/ubuntu/soren}" || exit 1
 
-set -a
-# shellcheck disable=SC1091
-. ./.env
-set +a
+ENV_FILE="${SOREN_ENV_FILE:-./.env}"
+if [ -f "$ENV_FILE" ]; then
+	set -a
+	# shellcheck disable=SC1090
+	. "$ENV_FILE"
+	set +a
+fi
+
+# ADR 0006 stage 3: symmetric owner gate with docich's
+# bin/docich-shared-overlay-run. This unit keeps the display until
+# DOCICH_SHARED_OVERLAY_OWNER=docich; exit 75 is a clean "the docich owner
+# runs instead" status (declared SuccessExitStatus, never restarted), while
+# an invalid value exits 2 so the unit shows failed instead of looking like
+# a normal stop (RestartPreventExitStatus keeps it from looping).
+OWNER="${DOCICH_SHARED_OVERLAY_OWNER:-soren}"
+case "$OWNER" in
+	docich)
+		echo "[SHARED-OVERLAY-SERVICE] DOCICH_SHARED_OVERLAY_OWNER=docich; docich-shared-overlay.service owns the display"
+		exit 75
+		;;
+	soviet|soren) ;;
+	*)
+		echo "[SHARED-OVERLAY-SERVICE] invalid DOCICH_SHARED_OVERLAY_OWNER='$OWNER'" >&2
+		exit 2
+		;;
+esac
 
 export SOREN_SHARED_OVERLAY_PORT="${SOREN_SHARED_OVERLAY_PORT:-8092}"
 export SOREN_DIRECT_BROADCAST_OVERLAY_ENABLED="${SOREN_DIRECT_BROADCAST_OVERLAY_ENABLED:-1}"

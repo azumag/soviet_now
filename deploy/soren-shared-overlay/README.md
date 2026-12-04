@@ -65,6 +65,23 @@ DISPLAY=:99 xdotool search --name "^Shared overlay"   # overlay の window id
 DISPLAY=:99 wmctrl -l -G                              # ゲーム/presenter が overlay より上
 ```
 
+## 所有権フラグ（ADR 0006 stage 3）
+
+`start_shared_overlay_service.sh` は起動直後（Xvfb・Chromium・stacking
+ループ・pidfile 操作のすべてより前）に `.env`（`SOREN_ENV_FILE` で上書き可、
+既定 `./.env`）の `DOCICH_SHARED_OVERLAY_OWNER` を確認する。
+
+- 未設定 / `soren` / `soviet`: 従来どおりこの unit が display を所有する。
+- `docich`: 何も起動・変更せず `exit 75`（`SuccessExitStatus=75` で正常終了
+  扱い・再起動しない）。docich 側の `docich-shared-overlay.service` が
+  display を引き継ぐ。**二重起動は構造的に起きない**。
+- その他の不正値: stderr にエラーを出し `exit 2`。unit は failed として
+  可視化される（`RestartPreventExitStatus=75 2` で再起動ループしない）。
+
+切替手順とロールバックは docich 側
+`deploy/docich-shared-overlay/README.md` と移行台帳
+（`azumag/docich` `docs/operations/common-migration-ledger.md` §5）を正本とする。
+
 ## 注意
 
 - この service はゲームプロセスを探索・停止しない。逆にゲームの停止・再起動は
