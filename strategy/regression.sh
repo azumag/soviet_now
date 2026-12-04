@@ -5241,7 +5241,13 @@ PY
 		# として残し、選ばれた rollback archive を B 候補として既存の
 		# interleaving A/B + independent confirmation へ投入する。候補スロットが
 		# 改善候補で占有中なら episode だけ開始し、次の試合境界で投入する。
-		if [ "${ROLLBACK_EPISODE_ENABLED:-1}" = "1" ] \
+		local rollback_episode_gate_available=0
+		if command -v _ab_gate_enabled >/dev/null 2>&1 && command -v _ab_gate_dry_run >/dev/null 2>&1; then
+			if _ab_gate_enabled && ! _ab_gate_dry_run; then
+				rollback_episode_gate_available=1
+			fi
+		fi
+		if [ "${ROLLBACK_EPISODE_ENABLED:-1}" = "1" ] && [ "$rollback_episode_gate_available" = "1" ] \
 			&& command -v _rollback_episode_write >/dev/null 2>&1 \
 			&& command -v _rollback_episode_emit_candidate >/dev/null 2>&1; then
 			if _rollback_episode_write "$strategy_hash" "$result"; then

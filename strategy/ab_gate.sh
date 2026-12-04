@@ -634,6 +634,9 @@ PY
 			log "[AB-GATE] 改善起動と競合中 → 候補を保持して次の境界へ延期"
 			return 0
 		fi
+		if [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; then
+			command -v _rollback_episode_mark_eliminated >/dev/null 2>&1 && _rollback_episode_mark_eliminated "$cand" "ab_start_failed" >/dev/null 2>&1 || true
+		fi
 		log "[AB-GATE] A/B 開始失敗 → 候補を破棄"
 		rm -rf "$AB_CANDIDATE_DIR"
 	fi

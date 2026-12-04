@@ -196,6 +196,11 @@ with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(payload, fh, ensure_ascii=False)
 os.replace(tmp, path)
 PY
+	# control は粛清された branch 上の戦略だが、archive全敗後はこれが
+	# 探索の新基準になる。旧anchorにぶら下がった失敗branchを残すと、
+	# episode終了直後に同じregressionが再発するため必ず閉じる。
+	command -v _clear_active_branch >/dev/null 2>&1 && _clear_active_branch >/dev/null 2>&1 || true
+	command -v _reset_current_strategy_run >/dev/null 2>&1 && _reset_current_strategy_run "$control" >/dev/null 2>&1 || true
 }
 
 # 明示された rollback archive を ab_candidate 互換の単一スロットへ出す。
