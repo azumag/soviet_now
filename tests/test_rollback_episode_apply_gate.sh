@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# rollback候補がconfirmation勝利後にapply不可だった場合: 1件目は次候補へ、2連続で基盤異常停止。
+# rollback候補がconfirmation勝利後にapply不可だった場合の終端。
+# apply基盤故障は1件目は次候補へ、2連続で停止。projection guard拒否は
+# reviewed deploy handoffとして upstream_pending で閉じる（旧設計: 基盤故障扱い）。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK=$(mktemp -d /tmp/rollback_apply_gate_test.XXXXXX)
@@ -89,6 +91,34 @@ assert st['phase'] == 'infrastructure_failed'
 assert st['terminal_reason'] == 'consecutive_apply_rejections'
 assert st['consecutive_apply_rejections'] == 2
 PY
+
+
+# 3) projection guard拒否 (rc=3) は運用故障ではなく reviewed deploy handoff。
+# bytes は gate の quarantine に残る前提なので、episode を upstream_pending で閉じ、
+# 性能敗北・連続apply拒否として数えない。shared rejected hash へは入れ、同じ
+# bytes を別episodeで再消費しない。
+strategy_runtime_atomic_apply() { return 3; }
+_rollback_episode_write "$A" "REGRESSION:upstream" || ng "write upstream episode"
+make_state candidate1.py "$B1"
+_ab_finish B "test confirmed" && ok || ng "guard refusal should finish as upstream handoff"
+[ "$(sha256sum strategy.py | awk '{print $1}')" = "$root_before" ] && ok || ng "root unchanged after upstream handoff"
+[ ! -f "$AB_STATE_FILE" ] && ok || ng "upstream handoff retires AB state"
+python3 - <<'PY' && ok || ng "upstream handoff terminal state"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is False
+assert st['phase'] == 'upstream_pending'
+assert st['terminal_reason'] == 'confirmed_winner_upstream_review_pending'
+assert st['winner_hash']
+assert st['consecutive_apply_rejections'] == 0
+assert st['upstream_handoff_reason'] == 'atomic_projection_guard_refused'
+assert 'upstream_review_pending' in st['last_eliminated_reason']
+PY
+grep -qx "$B1" tmp/state/rejected_hashes.txt 2>/dev/null && ok || ng "upstream pending hash should not be retried"
+[ ! -f tmp/state/forbidden_winner_updates ] && ok || ng "upstream handoff must not reseed or promote A"
+_rollback_episode_upstream_pending && ok || ng "upstream pending latch active for same control"
+cp candidate2.py strategy.py
+_rollback_episode_upstream_pending >/dev/null 2>&1 && ng "upstream pending latch must clear after control changes" || ok
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS ($pass assertions)"

@@ -3524,6 +3524,13 @@ check_regression() {
 		log "[REGRESSION] rollback apply blocked → 運用復旧まで粛清rollbackを停止"
 		return 1
 	fi
+	# confirmation勝者が reviewed deploy 待ちの間も、同じ control で rollback
+	# episode を再開しない。quarantine bytes の PR/deploy が進むか、通常改善で
+	# control が変わるまで待つ latch である。
+	if command -v _rollback_episode_upstream_pending >/dev/null 2>&1 && _rollback_episode_upstream_pending; then
+		log "[REGRESSION] rollback winner upstream pending → reviewed deploy待ちで粛清rollbackを停止"
+		return 1
+	fi
 	# ------------------------
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash

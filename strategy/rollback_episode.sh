@@ -331,6 +331,22 @@ _rollback_episode_apply_blocked() {
 	[ "$phase" = "infrastructure_failed" ] || [ "$phase" = "apply_blocked" ] || [ "$reason" = "consecutive_apply_rejections" ]
 }
 
+# confirmation勝者が projection guard によって upstream review へ回された
+# terminal episodeかどうか。control がliveの間だけ有効な latch で、
+# deployが進んで別戦略へ変わった後は新しい退行検知を止めない。
+_rollback_episode_upstream_pending() {
+	local file phase control current
+	file=$(_rollback_episode_file)
+	[ -f "$file" ] || return 1
+	control=$(_rollback_episode_get control_hash)
+	current=$(python3 extract_decide_hash.py "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+	if [ -n "$control" ] && [ -n "$current" ] && [ "$current" != "$control" ]; then
+		return 1
+	fi
+	phase=$(_rollback_episode_get phase)
+	[ "$phase" = "upstream_pending" ]
+}
+
 _rollback_episode_state_is_experiment() {
 	[ -f "$AB_STATE_FILE" ] || return 1
 	python3 - "$AB_STATE_FILE" <<'PY' >/dev/null 2>&1
@@ -343,9 +359,35 @@ raise SystemExit(0 if st.get("rollback_episode") is True else 1)
 PY
 }
 
+# projection guard の拒否は rollback episode にとって運用故障ではなく、
+# reviewed deploy 経路への handoff である。confirmation に勝った bytes は
+# gate が quarantine 済みなので、ここで episode を upstream_pending で閉じ、
+# 同じ候補の無限再試行と性能敗北扱いを防ぐ。shared rejected hash へは入れる:
+# upstream review 待ちの同一bytesを別episodeで再消費しないためで、性能敗北の
+# 記録ではない。
+_rollback_episode_note_upstream_handoff() {
+	local cand="$1" detail="${2:-projection_guard_refused}"
+	_rollback_episode_state_is_experiment || return 1
+	_rollback_episode_mark_eliminated "$cand" "upstream_review_pending:${detail}" >/dev/null 2>&1 || true
+	_rollback_episode_update_python "h=sys.argv[3]
+detail=sys.argv[4]
+d['active']=False
+d['phase']='upstream_pending'
+d['terminal_reason']='confirmed_winner_upstream_review_pending'
+d['winner_hash']=h
+d['upstream_handoff_reason']=detail[:300]
+d['consecutive_apply_rejections']=0
+d['finished_at']=int(time.time())
+d['finished_iso']=time.strftime('%Y-%m-%dT%H:%M:%S')" "$cand" "$detail"
+	log "[ROLLBACK-EPISODE] confirmation勝者は reviewed deploy 待ち → upstream handoff cand=${cand:0:12}"
+	return 0
+}
+
 # confirmation勝利後に本番apply gate/applyが拒否した候補を、性能敗北と
 # 区別して episode から外す。1件なら次候補へ進むが、2連続ならgate基盤の
 # 異常として episode を止める（全候補が運用故障で順に消えるのを防ぐ）。
+# なお projection guard による reviewed deploy handoff はこの関数ではなく
+# _rollback_episode_note_upstream_handoff を使う。
 _rollback_episode_note_apply_rejection() {
 	local cand="$1" detail="${2:-apply_rejected}"
 	_rollback_episode_state_is_experiment || return 1
