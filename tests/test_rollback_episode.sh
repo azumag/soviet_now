@@ -6,6 +6,7 @@ WORK=$(mktemp -d /tmp/rollback_episode_test.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/tmp/state"
 cd "$WORK"
+cp "$ROOT/extract_decide_hash.py" .
 
 TMP_STATE_DIR=tmp/state
 STRATEGY_FILE=strategy.py
@@ -136,6 +137,18 @@ anchor=json.load(open('tmp/state/best_strategy_anchor.json'))
 assert anchor['hash']=='controlhash'
 assert anchor['rollback_episode_terminal'] is True
 PY
+
+# 7) apply-block停止は同じcontrolがliveの間だけ有効。別戦略へ進んだら新戦略の退行検知を止めない。
+actual_control=$(python3 "$ROOT/extract_decide_hash.py" strategy.py 2>/dev/null || echo "")
+if [ -n "$actual_control" ]; then
+	_rollback_episode_write "$actual_control" "REGRESSION:latch" || ng "write latch episode"
+	printf '%s\n' '{"rollback_episode":true,"a_hash":"'"$actual_control"'","b_hash":"applyx"}' > "$AB_STATE_FILE"
+	_rollback_episode_note_apply_rejection applyx atomic_apply_rejected >/dev/null 2>&1 || true
+	_rollback_episode_note_apply_rejection applyx atomic_apply_rejected >/dev/null 2>&1 || true
+	_rollback_episode_apply_blocked && ok || ng "apply blocked latch active for same control"
+	printf 'def decide(game_state, analysis):\n    return {"x": 9, "reason": "different"}\n' > strategy.py
+	_rollback_episode_apply_blocked >/dev/null 2>&1 && ng "apply blocked latch must not suppress a different strategy" || ok
+fi
 
 if [ "$fail" -eq 0 ]; then
     echo "PASS ($pass assertions)"

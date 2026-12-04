@@ -35,6 +35,8 @@ ROLLBACK_EPISODE_STATE_FILE=tmp/state/rollback_episode.json
 LOGS=""
 log() { LOGS="$LOGS
 $*"; }
+_seed_current_strategy_run_from_rolling() { echo seed >> tmp/state/forbidden_winner_updates; }
+_promote_current_strategy_to_anchor() { echo promote >> tmp/state/forbidden_winner_updates; }
 
 source "$ROOT/strategy/ab_interleave.sh"
 source "$ROOT/strategy/ab_gate.sh"
@@ -75,6 +77,7 @@ assert len(st['eliminated_hashes']) == 1
 assert st['last_apply_rejected_hash']
 PY
 ! grep -qx "$B1" tmp/state/rejected_hashes.txt 2>/dev/null && ok || ng "apply rejection must not enter shared rejected hashes"
+[ ! -f tmp/state/forbidden_winner_updates ] && ok || ng "apply fallback must not reseed or promote A"
 
 make_state candidate2.py "$B2"
 _ab_finish B "test confirmed" && ok || ng "second apply failure should finish"

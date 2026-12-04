@@ -398,6 +398,7 @@ _ab_handle_rollback_apply_failure() {
 		command -v _rollback_episode_note_apply_rejection >/dev/null 2>&1 && _rollback_episode_note_apply_rejection "$b" "$detail" || true
 		winner="A"
 		win_hash="$a"
+		rollback_apply_failure=1
 		reason="${reason};rollback_apply_rejected:${detail}"
 		log "[AB] rollback episode候補は apply 拒否のため採用できない → 性能敗北とは別に除外: ${b:0:12} ($detail)"
 		return 0
@@ -407,7 +408,7 @@ _ab_handle_rollback_apply_failure() {
 
 # A/B を終了し、勝者を root にする (B) か棄却する (A)。記録は tmp/history へ移動。
 _ab_finish() {
-	local winner="$1" reason="${2:-}" a b ts win_hash root_after change_log_base=""
+	local winner="$1" reason="${2:-}" a b ts win_hash root_after change_log_base="" rollback_apply_failure=0
 	[ "$winner" = "A" ] || [ "$winner" = "B" ] || { log "[AB] finish: winner は A|B"; return 1; }
 	[ -f "$AB_STATE_FILE" ] || { log "[AB] finish: 状態なし"; return 1; }
 	a=$(_ab_state_get a_hash)
@@ -566,10 +567,16 @@ PY
 		else
 			command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
 		fi
+	elif [ "$rollback_apply_failure" = "1" ]; then
+		# apply不可でAに残っただけなので、Aの勝利としてcurrent_runを巻き戻したり
+		# anchorへ昇格したりしない。Aの計測は継続させる。
+		log "[AB] rollback apply rejection: current_run/anchor update skipped for A=${a:0:12}"
 	else
 		command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
 	fi
-	command -v _promote_current_strategy_to_anchor >/dev/null 2>&1 && _promote_current_strategy_to_anchor "$win_hash" >/dev/null 2>&1 || true
+	if [ "$rollback_apply_failure" != "1" ]; then
+		command -v _promote_current_strategy_to_anchor >/dev/null 2>&1 && _promote_current_strategy_to_anchor "$win_hash" >/dev/null 2>&1 || true
+	fi
 	command -v _refresh_best_strategy_anchor >/dev/null 2>&1 && _refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
 	# 時間順ゲートは開始前の設定へ (gate 運用中は 1 のまま = 事実上無効)
 	local reg_before

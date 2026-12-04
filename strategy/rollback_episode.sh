@@ -316,9 +316,16 @@ PY
 }
 
 _rollback_episode_apply_blocked() {
-	local file phase reason
+	local file phase reason control current
 	file=$(_rollback_episode_file)
 	[ -f "$file" ] || return 1
+	control=$(_rollback_episode_get control_hash)
+	current=$(python3 extract_decide_hash.py "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+	# 通常改善で別戦略へ進んだ場合、古いcontrolのapply障害で新戦略の
+	# 退行検知まで止めない。状態は監査用に残し、判定だけ無効化する。
+	if [ -n "$control" ] && [ -n "$current" ] && [ "$current" != "$control" ]; then
+		return 1
+	fi
 	phase=$(_rollback_episode_get phase)
 	reason=$(_rollback_episode_get terminal_reason)
 	[ "$phase" = "infrastructure_failed" ] || [ "$phase" = "apply_blocked" ] || [ "$reason" = "consecutive_apply_rejections" ]
