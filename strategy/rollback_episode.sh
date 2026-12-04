@@ -322,6 +322,33 @@ raise SystemExit(0 if st.get("rollback_episode") is True else 1)
 PY
 }
 
+# confirmation勝利後に本番apply gate/applyが拒否した候補を、性能敗北と
+# 区別して episode から外す。1件なら次候補へ進むが、2連続ならgate基盤の
+# 異常として episode を止める（全候補が運用故障で順に消えるのを防ぐ）。
+_rollback_episode_note_apply_rejection() {
+	local cand="$1" detail="${2:-apply_rejected}"
+	_rollback_episode_state_is_experiment || return 1
+	_rollback_episode_mark_eliminated "$cand" "apply_rejected:${detail}" >/dev/null 2>&1 || true
+	_rollback_episode_update_python "h=sys.argv[3]
+detail=sys.argv[4]
+count=int(d.get('consecutive_apply_rejections', 0) or 0)+1
+d['consecutive_apply_rejections']=count
+d['last_apply_rejected_hash']=h
+d['last_apply_rejected_reason']=detail[:300]
+if count >= 2:
+    d['active']=False
+    d['phase']='infrastructure_failed'
+    d['terminal_reason']='consecutive_apply_rejections'
+    d['finished_at']=int(time.time())
+    d['finished_iso']=time.strftime('%Y-%m-%dT%H:%M:%S')" "$cand" "$detail"
+	if [ "$(_rollback_episode_get phase)" = "infrastructure_failed" ]; then
+		log "[ROLLBACK-EPISODE] apply拒否が連続 → 基盤異常としてepisode停止 cand=${cand:0:12}"
+	else
+		log "[ROLLBACK-EPISODE] apply拒否候補を除外（性能敗北とは別） cand=${cand:0:12}"
+	fi
+	return 0
+}
+
 # finish 成功時の episode 進行。winner=A なら候補を episode 内で排除し、
 # 同じ episode のまま次候補を用意する。winner=B は confirmation 通過済みの
 # 採用なので episode を閉じる。ここで直接次候補を出せない場合でも、次の
@@ -331,11 +358,16 @@ _rollback_episode_after_finish() {
 	_rollback_episode_enabled || return 0
 	_rollback_episode_state_is_experiment || return 0
 	if [ "$winner" = "B" ]; then
+		_rollback_episode_update_python "d['consecutive_apply_rejections']=0" >/dev/null 2>&1 || true
 		_rollback_episode_close "adopted" "$reason" "$b"
 		log "[ROLLBACK-EPISODE] candidate ${b:0:12} confirmed → episode adopted"
 		return 0
 	fi
-	_rollback_episode_mark_eliminated "$b" "$reason" >/dev/null 2>&1 || true
+	if ! _rollback_episode_is_eliminated "$b"; then
+		_rollback_episode_mark_eliminated "$b" "$reason" >/dev/null 2>&1 || true
+		# 性能判定で敗れた候補が間に入れば、apply拒否はもう連続していない。
+		_rollback_episode_update_python "d['consecutive_apply_rejections']=0" >/dev/null 2>&1 || true
+	fi
 	log "[ROLLBACK-EPISODE] candidate ${b:0:12} eliminated; preparing next candidate"
 	_rollback_episode_prepare_candidate || true
 	return 0

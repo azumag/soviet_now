@@ -85,7 +85,29 @@ assert st['phase']=='adopted'
 assert st['winner_hash']=='cand2'
 PY
 
-# 4) 候補枯渇時は episode exhausted で閉じ、control を anchor へ rebaseline する。
+# 4) apply gate拒否は性能敗北と別に候補を外し、2連続で基盤異常停止する。
+_rollback_episode_write controlhash "REGRESSION:apply" || ng "write apply episode"
+printf '%s\n' '{"rollback_episode":true,"a_hash":"controlhash","b_hash":"apply1"}' > "$AB_STATE_FILE"
+_rollback_episode_note_apply_rejection apply1 atomic_apply_rejected && ok || ng "first apply rejection rc"
+python3 - <<'PY' && ok || ng "first apply rejection state"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is True
+assert st['consecutive_apply_rejections'] == 1
+assert 'apply1' in st['eliminated_hashes']
+assert 'apply_rejected' in st['last_eliminated_reason']
+PY
+printf '%s\n' '{"rollback_episode":true,"a_hash":"controlhash","b_hash":"apply2"}' > "$AB_STATE_FILE"
+_rollback_episode_note_apply_rejection apply2 bundle_apply_rejected && ok || ng "second apply rejection rc"
+python3 - <<'PY' && ok || ng "consecutive apply rejection stops episode"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is False
+assert st['phase'] == 'infrastructure_failed'
+assert st['consecutive_apply_rejections'] == 2
+PY
+
+# 5) 候補枯渇時は episode exhausted で閉じ、control を anchor へ rebaseline する。
 _rollback_episode_write controlhash "REGRESSION:test2" || ng "rewrite episode"
 PICK_OUTPUT=""
 rm -rf tmp/state/ab_candidate "$AB_STATE_FILE"

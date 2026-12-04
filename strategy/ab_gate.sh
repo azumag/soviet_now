@@ -388,6 +388,22 @@ _ab_append_change_log() {
 	fi
 }
 
+
+# rollback episode の候補が confirmation に勝った後で本番 apply gate/applyに
+# 拒否された場合は、性能敗北と区別して候補だけを外し、通常の finish(A) 後処理へ
+# 進める。rollback実験でなければ従来どおり fail-closed のまま返す。
+_ab_handle_rollback_apply_failure() {
+	local detail="$1"
+	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		command -v _rollback_episode_note_apply_rejection >/dev/null 2>&1 && _rollback_episode_note_apply_rejection "$b" "$detail" || true
+		winner="A"
+		reason="${reason};rollback_apply_rejected:${detail}"
+		log "[AB] rollback episode候補は apply 拒否のため採用できない → 性能敗北とは別に除外: ${b:0:12} ($detail)"
+		return 0
+	fi
+	return 1
+}
+
 # A/B を終了し、勝者を root にする (B) か棄却する (A)。記録は tmp/history へ移動。
 _ab_finish() {
 	local winner="$1" reason="${2:-}" a b ts win_hash root_after change_log_base=""
@@ -449,24 +465,34 @@ _ab_finish() {
 		if [ -d "$AB_ALT_HELPERS_DIR" ]; then
 			if ! command -v strategy_runtime_atomic_apply_bundle_then >/dev/null 2>&1; then
 				log "[AB] bundle apply unavailable → B採用 fail-closed (docich#2487)"
-				return 1
+				_ab_handle_rollback_apply_failure "bundle_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
+			if [ "$winner" = "B" ] && ! AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
 				"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
-				"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" ||
-				{ log "[AB] root+helpers 差し替え失敗 (projection guard or apply)"; return 1; }
+				"$AB_ALT_HELPERS_DIR" "strategy_helpers" ""; then
+				log "[AB] root+helpers 差し替え失敗 (projection guard or apply)"
+				_ab_handle_rollback_apply_failure "bundle_apply_rejected" || return 1
+			fi
 		else
 			if ! command -v strategy_runtime_atomic_apply >/dev/null 2>&1; then
 				log "[AB] atomic apply unavailable → B採用 fail-closed (docich#2487)"
-				return 1
+				_ab_handle_rollback_apply_failure "atomic_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" ||
-				{ log "[AB] root 差し替え失敗 (projection guard or apply)"; return 1; }
+			if [ "$winner" = "B" ] && ! AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}"; then
+				log "[AB] root 差し替え失敗 (projection guard or apply)"
+				_ab_handle_rollback_apply_failure "atomic_apply_rejected" || return 1
+			fi
 		fi
+		if [ "$winner" = "B" ]; then
 		root_after=$(_ab_hash "${STRATEGY_FILE:-strategy.py}")
-		[ "$root_after" = "$b" ] || { log "[AB] 差し替え後 hash 不一致 ($root_after != $b)"; return 1; }
+		if [ "$root_after" != "$b" ]; then
+			log "[AB] 差し替え後 hash 不一致 ($root_after != $b)"
+			_ab_handle_rollback_apply_failure "apply_hash_mismatch" || return 1
+		fi
+		fi
+		if [ "$winner" = "B" ]; then
 		if [ -n "$change_log_base" ]; then
 			_ab_append_change_log "$winner" "$reason" "$a" "$b" "$change_log_base"
 		else
@@ -505,6 +531,7 @@ json.dump({"a_hash": sys.argv[2], "b_hash": sys.argv[3], "reason": sys.argv[4],
 PY
 		fi
 		log "[AB] finish: B 採用 root=${b:0:12} (revert=${a:0:12}) reason=$reason"
+		fi
 	else
 		win_hash="$a"
 		if [ -n "$b" ] && ! grep -qx "$b" "$AB_REJECTED_FILE" 2>/dev/null; then

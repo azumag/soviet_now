@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# rollback候補がconfirmation勝利後にapply不可だった場合: 1件目は次候補へ、2連続で基盤異常停止。
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK=$(mktemp -d /tmp/rollback_apply_gate_test.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/tmp/state" "$WORK/tmp/history" "$WORK/tools" "$WORK/lib"
+cp "$ROOT/extract_decide_hash.py" "$ROOT/set_toggle.sh" "$WORK/"
+cp "$ROOT/tools/ab_report.py" "$WORK/tools/" 2>/dev/null || true
+cp "$ROOT/lib/eval_stats.py" "$WORK/lib/" 2>/dev/null || true
+cp "$ROOT/lib/corner_boundary.py" "$WORK/lib/" 2>/dev/null || true
+cp "$ROOT/strategy.py" "$WORK/strategy.py"
+python3 - "$ROOT/strategy.py" "$WORK/candidate1.py" "$WORK/candidate2.py" <<'PY'
+import sys
+src=open(sys.argv[1],encoding='utf-8').read()
+open(sys.argv[2],'w',encoding='utf-8').write(src.replace('best_x = 0.0905','best_x = 0.0906',1))
+open(sys.argv[3],'w',encoding='utf-8').write(src.replace('best_x = 0.0905','best_x = 0.0907',1))
+PY
+cd "$WORK"
+echo 'REGRESSION_DISABLED=0' > .env
+
+TMP_STATE_DIR=tmp/state
+STRATEGY_FILE=strategy.py
+AB_STATE_FILE=tmp/state/ab_state.json
+AB_GAMES_FILE=tmp/state/ab_games.jsonl
+AB_ALT_FILE=tmp/state/ab_alt_strategy.py
+AB_ALT_HELPERS_DIR=tmp/state/ab_alt_helpers
+AB_ABORT_FILE=tmp/state/ab_abort
+AB_HISTORY_DIR=tmp/history
+AB_HISTORY_FILE=tmp/history/ab_history.jsonl
+AB_CANDIDATE_DIR=tmp/state/ab_candidate
+REJECTED_HASHES_FILE=tmp/state/rejected_hashes.txt
+REJECTED_HASH_META_FILE=tmp/state/rejected_hash_metrics.json
+ROLLBACK_EPISODE_STATE_FILE=tmp/state/rollback_episode.json
+LOGS=""
+log() { LOGS="$LOGS
+$*"; }
+
+source "$ROOT/strategy/ab_interleave.sh"
+source "$ROOT/strategy/ab_gate.sh"
+source "$ROOT/strategy/rollback_episode.sh"
+
+pass=0; fail=0
+ok() { pass=$((pass+1)); }
+ng() { fail=$((fail+1)); echo "FAIL: $*"; }
+
+# apply helper を意図的に定義しない。通常なら fail-closed だが、rollback episodeでは
+# 運用不適合として候補だけを外し、finish を完了する契約を確認する。
+A=$(python3 extract_decide_hash.py strategy.py)
+B1=$(python3 extract_decide_hash.py candidate1.py)
+B2=$(python3 extract_decide_hash.py candidate2.py)
+_rollback_episode_write "$A" "REGRESSION:test" || ng "write episode"
+root_before=$(sha256sum strategy.py | awk '{print $1}')
+
+make_state() {
+	local file="$1" b="$2"
+	cp "$file" "$AB_ALT_FILE"
+	: > "$AB_GAMES_FILE"
+	python3 - "$AB_STATE_FILE" "$A" "$b" <<'PY'
+import json,sys
+json.dump({"a_hash":sys.argv[2],"b_hash":sys.argv[3],"rollback_episode":True,"regression_disabled_before":"0"},open(sys.argv[1],"w"))
+PY
+}
+
+make_state candidate1.py "$B1"
+_ab_finish B "test confirmed" && ok || ng "first apply failure should finish"
+[ "$(sha256sum strategy.py | awk '{print $1}')" = "$root_before" ] && ok || ng "root unchanged after apply failure"
+[ ! -f "$AB_STATE_FILE" ] && ok || ng "first failure retires AB state"
+python3 - <<'PY' && ok || ng "first apply rejection recorded separately"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is True
+assert st['consecutive_apply_rejections'] == 1
+assert len(st['eliminated_hashes']) == 1
+assert st['last_apply_rejected_hash']
+PY
+
+make_state candidate2.py "$B2"
+_ab_finish B "test confirmed" && ok || ng "second apply failure should finish"
+python3 - <<'PY' && ok || ng "second consecutive apply rejection stops episode"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is False
+assert st['phase'] == 'infrastructure_failed'
+assert st['terminal_reason'] == 'consecutive_apply_rejections'
+assert st['consecutive_apply_rejections'] == 2
+PY
+
+if [ "$fail" -eq 0 ]; then
+    echo "PASS ($pass assertions)"
+    exit 0
+fi
+echo "FAILED ($fail failures, $pass assertions)"
+exit 1
