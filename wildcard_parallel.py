@@ -226,6 +226,7 @@ def no_winner_reason(candidates: list["CandidateResult"]) -> str:
 def wildcard_parallel_params(args: argparse.Namespace) -> dict:
     return {
         "jobs": _int(getattr(args, "jobs", 0), 0),
+        "max_workers": _int(getattr(args, "max_workers", 1), 1),
         "max_games": _int(getattr(args, "games", 0), 0),
         "min_successful_games": _int(getattr(args, "min_successful_games", 0), 0),
         "cull_after_games": _int(getattr(args, "cull_after_games", 0), 0),
@@ -1172,10 +1173,11 @@ def append_failure_summary(result: dict) -> None:
             err = str(c.get("error") or "")
             if not err and status in ("accepted", "won", "leader", "running"):
                 continue
+            error_limit = 1200 if any(marker in err.upper() for marker in FATAL_DIAGNOSTIC_MARKERS) else 300
             rows.append({
                 "job_id": c.get("job_id"),
                 "status": status,
-                "error": err[:300],
+                "error": err[:error_limit],
                 "games": len(c.get("scores") or []),
                 "generation": c.get("generation"),
             })
@@ -1220,16 +1222,23 @@ def write_interrupted_result_from_status(
     return True
 
 
+def _wildcard_parallel_obs_enabled() -> bool:
+    """Whether legacy OBS source/window control is explicitly enabled."""
+    return os.environ.get("WILDCARD_PARALLEL_OBS_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _overlay_preview_enabled() -> bool:
     """Whether to show per-candidate screenshot previews in the HTML overlay.
 
-    When OBS window capture is active the live Chrome windows are already on
-    screen, so the embedded screenshots are redundant. Default: off if window
-    capture is on. Explicit override via WILDCARD_PARALLEL_OVERLAY_PREVIEW.
+    The direct FFmpeg broadcast overlay consumes the status JSON, not browser
+    screenshots, so previews default off unless OBS integration is enabled or
+    the operator explicitly opts in via WILDCARD_PARALLEL_OVERLAY_PREVIEW.
     """
     val = os.environ.get("WILDCARD_PARALLEL_OVERLAY_PREVIEW")
     if val is not None and val.strip() != "":
         return val.strip().lower() not in ("0", "false", "no", "off")
+    if not _wildcard_parallel_obs_enabled():
+        return False
     return os.environ.get("WILDCARD_PARALLEL_OBS_WINDOW_SOURCES", "0") != "1"
 
 
@@ -1859,6 +1868,8 @@ def hide_wildcard_candidate_obs_sources(
     known wildcardParallelCandN items is idempotent and leaves the main game
     capture untouched.
     """
+    if not _wildcard_parallel_obs_enabled():
+        return []
     if os.environ.get("WILDCARD_PARALLEL_OBS_CLEANUP_SOURCES", "1") == "0":
         return []
     if not (REPO_ROOT / "obs_control.sh").exists():
@@ -2349,6 +2360,79 @@ def tail_text(path: Path, limit: int = 500) -> str:
         return ""
 
 
+FATAL_DIAGNOSTIC_MARKERS = ("FATAL", "CHECK", "SIGTRAP", "SIGABRT")
+
+
+def diagnostic_log_excerpt(path: Path, limit: int = 500) -> str:
+    """Return a bounded log excerpt without dropping crash-decisive lines.
+
+    Chromium often prints the FATAL/CHECK line before a long Crashpad or noise
+    tail, so a plain trailing slice loses the only causal line (#868). Scan the
+    whole file for high-signal lines first, then append the ordinary tail for
+    local context. Never raises.
+    """
+    try:
+        if not path.exists():
+            return ""
+        priority: list[str] = []
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                upper = line.upper()
+                if any(marker in upper for marker in FATAL_DIAGNOSTIC_MARKERS):
+                    priority.append(line[:500])
+        if len(priority) > 12:
+            priority = priority[:5] + [f"... {len(priority) - 10} diagnostic lines omitted ..."] + priority[-5:]
+        tail = tail_text(path, limit)
+        if priority:
+            prioritized = " ; ".join(priority)
+            if tail and prioritized not in tail:
+                return f"priority: {prioritized} | tail: {tail}"
+            return prioritized
+        return tail
+    except Exception:
+        return ""
+
+
+def preserve_bridge_stderr_log(workdir: Path) -> str:
+    """Preserve a bounded copy of a failed slot's bridge stderr beyond run cleanup.
+
+    Returns the archive path, or an empty string when no stderr log exists. Keeps
+    only the latest WILDCARD_PARALLEL_STDERR_PRESERVE_KEEP files (default 5).
+    """
+    src = workdir / "tmp" / "soviet_local.stderr.log"
+    try:
+        if not src.exists() or src.stat().st_size <= 0:
+            return ""
+        archive_dir = REPO_ROOT / "logs" / "wildcard_bridge_stderr"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        slot = re.sub(r"[^A-Za-z0-9_.-]+", "-", workdir.name or "slot")
+        dest = archive_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-{os.getpid()}-{slot}.log"
+        max_bytes = max(4096, _int(os.getenv("WILDCARD_PARALLEL_STDERR_PRESERVE_BYTES"), 1024 * 1024))
+        size = src.stat().st_size
+        if size <= max_bytes:
+            shutil.copy2(src, dest)
+        else:
+            half = max_bytes // 2
+            with src.open("rb") as inf, dest.open("wb") as outf:
+                outf.write(inf.read(half))
+                outf.write(f"\n... truncated {size - max_bytes} bytes ...\n".encode("utf-8"))
+                inf.seek(size - half)
+                outf.write(inf.read())
+        keep = max(1, _int(os.getenv("WILDCARD_PARALLEL_STDERR_PRESERVE_KEEP"), 5))
+        archives = sorted(archive_dir.glob("*.log"), key=lambda item: item.stat().st_mtime, reverse=True)
+        for old in archives[keep:]:
+            try:
+                old.unlink()
+            except Exception:
+                pass
+        return str(dest)
+    except Exception:
+        return ""
+
+
 def bridge_failure_detail(workdir: Path, rc: int | None = None) -> str:
     tmp_dir = workdir / "tmp"
     parts: list[str] = []
@@ -2356,19 +2440,22 @@ def bridge_failure_detail(workdir: Path, rc: int | None = None) -> str:
         parts.append(f"bridge exited rc={rc}")
     else:
         parts.append("bridge did not produce game_state")
+    stderr_archive = preserve_bridge_stderr_log(workdir)
 
     for label, path in (
         ("stderr", tmp_dir / "soviet_local.stderr.log"),
         ("stdout", tmp_dir / "soviet_local.stdout.log"),
         ("exit", tmp_dir / "soviet_local.exit.log"),
     ):
-        tail = tail_text(path)
+        tail = diagnostic_log_excerpt(path) if label == "stderr" else tail_text(path)
         if tail:
             parts.append(f"{label}: {tail}")
         elif path.exists():
             parts.append(f"{label}: empty")
         else:
             parts.append(f"{label}: missing")
+    if stderr_archive:
+        parts.append(f"stderr_archive: {stderr_archive}")
     return " | ".join(parts)
 
 
@@ -2655,8 +2742,21 @@ def cleanup_chrome_profile_processes(profile_dir: str, cdp_port: int) -> None:
                 pass
             except Exception:
                 pass
-        if sig == signal.SIGTERM and pids:
-            time.sleep(0.8)
+        if pids:
+            deadline = time.time() + (1.5 if sig == signal.SIGTERM else 0.8)
+            while time.time() < deadline:
+                alive = []
+                for pid in pids:
+                    try:
+                        os.kill(pid, 0)
+                        alive.append(pid)
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        pass
+                if not alive:
+                    break
+                time.sleep(0.05)
 
 
 def cleanup_wildcard_chrome_processes(
@@ -2885,6 +2985,8 @@ def _regex_escape(value: str) -> str:
 
 
 def maybe_show_obs_candidate_source(candidate: CandidateResult) -> None:
+    if not _wildcard_parallel_obs_enabled():
+        return
     window_sources = os.environ.get(
         "WILDCARD_PARALLEL_OBS_WINDOW_SOURCES",
         os.environ.get("WILDCARD_PARALLEL_OBS_BROWSER_SOURCES", "1"),
@@ -3004,6 +3106,10 @@ def stop_process(proc: subprocess.Popen | None) -> None:
     except Exception:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3)
         except Exception:
             pass
     for f in log_files:
@@ -3821,7 +3927,7 @@ def _is_transient_launch_failure(error: str | None) -> bool:
     return any(marker in low for marker in _TRANSIENT_LAUNCH_MARKERS)
 
 
-def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator) -> CandidateResult:
+def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True, launch_retry_counts: dict | None = None) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
     slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}"}
@@ -3830,7 +3936,7 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
     # "only N windows" and 2/6 candidate boxes went dead/black (Chrome closed mid-startup under
     # load). Give each slot a BOUNDED number of relaunch attempts instead. Set
     # WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES=0 to restore the old give-up-immediately behavior.
-    launch_retries = 0
+    launch_retries = _int((launch_retry_counts or {}).get(index), 0) if launch_retry_counts is not None else 0
     max_launch_retries = _int(os.getenv("WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES"), 3)
     try:
         while True:
@@ -3865,10 +3971,14 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                     stop_process(slot_runtime.get("bridge"))
                     slot_runtime["bridge"] = None
                     launch_retries += 1
+                    if launch_retry_counts is not None:
+                        launch_retry_counts[index] = launch_retries
                     generation += 1
                     candidate = run_perturb(args, index, session_dir, generation)
                     coordinator.record(candidate)
                     continue
+                return result
+            if not allow_regeneration:
                 return result
             stop_lingering, cull_count = coordinator.lingering_slot_cutoff(index)
             if stop_lingering:
@@ -3907,6 +4017,7 @@ def main() -> int:
     parser.add_argument("--keep-recent-runs", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_KEEP_RECENT_RUNS"), 3))
     parser.add_argument("--strategy", type=Path, default=REPO_ROOT / "strategy.py")
     parser.add_argument("--jobs", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_JOBS"), 6))
+    parser.add_argument("--max-workers", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_MAX_WORKERS"), 1))
     parser.add_argument("--games", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_GAMES"), 6))
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--ratio-min", type=float, default=0.20)
@@ -4003,6 +4114,7 @@ def main() -> int:
         return 0
 
     args.jobs = max(2, args.jobs)
+    args.max_workers = max(1, min(_int(getattr(args, "max_workers", 1), 1), args.jobs))
     args.games = max(1, args.games)
     args.game_timeout = max(30, args.game_timeout)
     if args.min_successful_games <= 0:
@@ -4115,7 +4227,7 @@ def main() -> int:
     payload["phase"] = "running"
     try:
         if args.evaluate_mode == "simulate":
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
                 futures = {
                     pool.submit(evaluate_simulated, c, args, session_dir): c
                     for c in candidates
@@ -4136,15 +4248,63 @@ def main() -> int:
                 session_dir,
                 display_candidates,
             )
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                futures = {
-                    pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
-                    for c in candidates
-                    if c.status == "pending" and not c.score_baseline
-                }
-                for future in as_completed(futures):
-                    evaluated.append(future.result())
-                    coordinator.snapshot()
+            initial_pending = [
+                c for c in candidates
+                if c.status == "pending" and not c.score_baseline
+            ]
+            if args.max_workers >= args.jobs:
+                # Legacy wide-parallel scheduling: each slot owns its perturb->cull->refill
+                # loop because all slots can make progress at once.
+                with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                    futures = {
+                        pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
+                        for c in initial_pending
+                    }
+                    for future in as_completed(futures):
+                        evaluated.append(future.result())
+                        coordinator.snapshot()
+            else:
+                # Serialized scheduling (Linux VM): evaluate every initial candidate once
+                # before refilling any culled slot.  Letting a slot regenerate inline here
+                # can consume the shared deadline before later candidates ever launch.
+                pending = list(initial_pending)
+                slot_generations = {c.index: c.generation for c in initial_pending}
+                # Relaunch attempts are a per-slot safety budget. Round-robin refill
+                # creates a fresh evaluate_slot call, so carry the count across rounds.
+                launch_retry_counts: dict[int, int] = {}
+                while pending and not _stop_now():
+                    next_pending: list[CandidateResult] = []
+                    with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                        futures = {
+                            pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator, False, launch_retry_counts): c
+                            for c in pending
+                        }
+                        for future in as_completed(futures):
+                            result = future.result()
+                            evaluated.append(result)
+                            coordinator.snapshot()
+                            if result.status != "culled":
+                                continue
+                            stop_lingering, cull_count = coordinator.lingering_slot_cutoff(result.index)
+                            if stop_lingering:
+                                suffix = f"lingering slot cutoff after {cull_count} culls"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            if _stop_now():
+                                suffix = "stopped: deadline/signal reached, not regenerating"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            next_generation = max(
+                                slot_generations.get(result.index, 0),
+                                result.generation,
+                            ) + 1
+                            slot_generations[result.index] = next_generation
+                            refill = run_perturb(args, result.index, session_dir, next_generation)
+                            coordinator.record(refill)
+                            next_pending.append(refill)
+                    pending = next_pending
             all_candidates = list(coordinator.candidates)
         # If the wall-clock deadline (or a stop) cut the run short, candidates never
         # reached the full min_successful_games. Treat this like an interrupt so

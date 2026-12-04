@@ -292,7 +292,15 @@ PY
 	fi
 }
 
+_wildcard_parallel_obs_enabled() {
+	case "${WILDCARD_PARALLEL_OBS_ENABLED:-0}" in
+		1|true|TRUE|yes|YES|on|ON) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 _wildcard_parallel_obs_show() {
+	_wildcard_parallel_obs_enabled || return 0
 	[ -x ./obs_control.sh ] || return 0
 	local scene="${OBS_DASHBOARD_SCENE:-soren}"
 	local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
@@ -313,7 +321,6 @@ _wildcard_parallel_obs_show() {
 }
 
 _wildcard_parallel_obs_restore() {
-	[ -x ./obs_control.sh ] || return 0
 	local scene="${OBS_DASHBOARD_SCENE:-soren}"
 	local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
 	local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
@@ -325,9 +332,11 @@ _wildcard_parallel_obs_restore() {
 	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
 	local show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
 	[ -n "$game_source" ] && show_sources="$show_sources,$game_source"
-	./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-	./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-	./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+	if _wildcard_parallel_obs_enabled && [ -x ./obs_control.sh ]; then
+		./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+		./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+		./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+	fi
 	python3 - "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" <<'PY' >/dev/null 2>&1 || true
 import json
 import os
@@ -1373,6 +1382,7 @@ PY
 		log "[WILDCARD] parallel real-game trial start jobs=${WILDCARD_PARALLEL_JOBS:-6} games=${WILDCARD_PARALLEL_GAMES:-6}"
 		_improve_progress "wildcard_parallel" "25" "parallel_candidate_generation"
 		wildcard_parallel_obs_show() {
+			_wildcard_parallel_obs_enabled || return 0
 			[ -x ./obs_control.sh ] || return 0
 			local scene="${OBS_DASHBOARD_SCENE:-soren}"
 			local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
@@ -1392,7 +1402,6 @@ PY
 			OBS_CONTROL_TRANSFORM_MODE=force ./obs_control.sh transform "$scene" "$overlay" 0 0 1 1 "$overlay_width" "$overlay_height" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
 		}
 		wildcard_parallel_obs_restore() {
-			[ -x ./obs_control.sh ] || return 0
 			local scene="${OBS_DASHBOARD_SCENE:-soren}"
 			local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
 			local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
@@ -1404,9 +1413,11 @@ PY
 			local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
 			local show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
 			[ -n "$game_source" ] && show_sources="$show_sources,$game_source"
-			./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-			./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-			./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+			if _wildcard_parallel_obs_enabled && [ -x ./obs_control.sh ]; then
+				./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+				./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+				./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
+			fi
 			python3 - "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" <<'PY' >/dev/null 2>&1 || true
 import json
 import os
