@@ -3927,7 +3927,7 @@ def _is_transient_launch_failure(error: str | None) -> bool:
     return any(marker in low for marker in _TRANSIENT_LAUNCH_MARKERS)
 
 
-def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True) -> CandidateResult:
+def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True, launch_retry_counts: dict | None = None) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
     slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}"}
@@ -3936,7 +3936,7 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
     # "only N windows" and 2/6 candidate boxes went dead/black (Chrome closed mid-startup under
     # load). Give each slot a BOUNDED number of relaunch attempts instead. Set
     # WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES=0 to restore the old give-up-immediately behavior.
-    launch_retries = 0
+    launch_retries = _int((launch_retry_counts or {}).get(index), 0) if launch_retry_counts is not None else 0
     max_launch_retries = _int(os.getenv("WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES"), 3)
     try:
         while True:
@@ -3971,6 +3971,8 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                     stop_process(slot_runtime.get("bridge"))
                     slot_runtime["bridge"] = None
                     launch_retries += 1
+                    if launch_retry_counts is not None:
+                        launch_retry_counts[index] = launch_retries
                     generation += 1
                     candidate = run_perturb(args, index, session_dir, generation)
                     coordinator.record(candidate)
@@ -4267,11 +4269,14 @@ def main() -> int:
                 # can consume the shared deadline before later candidates ever launch.
                 pending = list(initial_pending)
                 slot_generations = {c.index: c.generation for c in initial_pending}
+                # Relaunch attempts are a per-slot safety budget. Round-robin refill
+                # creates a fresh evaluate_slot call, so carry the count across rounds.
+                launch_retry_counts: dict[int, int] = {}
                 while pending and not _stop_now():
                     next_pending: list[CandidateResult] = []
                     with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
                         futures = {
-                            pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator, False): c
+                            pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator, False, launch_retry_counts): c
                             for c in pending
                         }
                         for future in as_completed(futures):

@@ -15332,6 +15332,67 @@ class TestWildcardParallelLinuxRuntime(unittest.TestCase):
             self.assertEqual({index for index, generation in events[3:]}, {0, 1, 2})
             self.assertTrue(all(generation == 1 for _, generation in events[3:]))
 
+    def test_serialized_relaunch_budget_survives_cull_refill_rounds(self):
+        """起動再試行上限はslot単位で、culled後の外部補充を跨いでもリセットしない。"""
+        import wildcard_parallel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session_root = root / "sessions"
+            session_root.mkdir()
+            events: list[tuple[int, int]] = []
+
+            def fake_run_perturb(args, index, session_dir, generation=0):
+                return wildcard_parallel.CandidateResult(
+                    job_id=f"candidate-{index}-{generation}",
+                    index=index,
+                    workdir=session_dir / f"candidate-{index}-{generation}",
+                    strategy_path=session_dir / f"candidate-{index}-{generation}" / "strategy.py",
+                    status="pending",
+                    generation=generation,
+                )
+
+            def fake_evaluate_real(candidate, args, session_dir, progress_callback=None, slot_runtime=None):
+                events.append((candidate.index, candidate.generation))
+                if candidate.generation == 1:
+                    candidate.status = "culled"
+                    candidate.error = "weak after relaunch"
+                else:
+                    candidate.status = "failed"
+                    candidate.error = "cdp transient launch failure"
+                return candidate
+
+            argv = [
+                "wildcard_parallel.py", "--jobs", "2", "--max-workers", "1",
+                "--games", "1", "--evaluate-mode", "real", "--seed", "123",
+                "--max-runtime-sec", "0", "--session-root", str(session_root),
+                "--status-file", str(root / "state" / "status.json"),
+                "--html-file", str(root / "state" / "overlay.html"),
+                "--result-file", str(root / "result.json"),
+            ]
+            patches = [
+                mock.patch.object(wildcard_parallel, "run_perturb", side_effect=fake_run_perturb),
+                mock.patch.object(wildcard_parallel, "evaluate_real", side_effect=fake_evaluate_real),
+                mock.patch.object(wildcard_parallel, "load_score_baseline", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_server_ports", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_chrome_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_session_dirs", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_chrome_profile_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "append_failure_summary", return_value=None),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.dict(os.environ, {
+                    "WILDCARD_PARALLEL_OBS_ENABLED": "0",
+                    "WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES": "1",
+                }, clear=False),
+            ]
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+                wildcard_parallel.main()
+
+            for index in (0, 1):
+                generations = [generation for event_index, generation in events if event_index == index]
+                self.assertNotIn(3, generations)
+                self.assertLessEqual(len(generations), 3)
+
     def test_obs_disabled_gates_shell_restore_but_status_json_postprocess_remains(self):
         """eloop側のOBS操作は opt-in。無効でも restored への status JSON 後処理は残る。"""
         improve = (REPO_ROOT / "eloop_improve.sh").read_text()
