@@ -89,6 +89,30 @@ test('directory aggregation joins summaries by game number and ignores truncated
   assert.equal(result.escapeRate, 0.25);
 }));
 
+test('drop cadence is measured from timestamps and missing times stay null', () => {
+  const at = (seconds) => new Date(Date.UTC(2026, 11, 3, 5, 0, seconds)).toISOString();
+  const rows = [
+    { turn: 0, timestamp: at(0), state: { state: 'MOVE' }, decision: { x: 0, reason: 'structured-stack; risk=0' } },
+    { turn: 1, timestamp: at(3), state: { state: 'MOVE' }, decision: { x: 0, reason: 'structured-stack; risk=0' } },
+    { turn: 2, timestamp: at(11), state: { state: 'MOVE' }, decision: { x: 0, reason: 'structured-stack; risk=0' } },
+  ];
+  const game = summarizeGame(rows, { gameNumber: 3, rank: 30, turns: 3 });
+  assert.equal(game.medianMs, 3000);
+  assert.equal(game.p95Ms, 8000);
+  assert.equal(game.maxMs, 8000);
+  assert.equal(summarizeGame([{ turn: 0, state: {} }]).medianMs, null);
+});
+
+test('turns and rank correlation is reported only for a real sample', () => {
+  const game = (turns, rank) => ({ turns, rank, moves: turns, escapes: 0, terminalEscapes: 0,
+    risk2: 0, holds: 0, lossOverlayFrames: 0, medianMs: 3000 });
+  const result = summarizeGames([game(4, 88), game(10, 40), game(16, 10)]);
+  assert.ok(result.turnsRankCorrelation < -0.98, String(result.turnsRankCorrelation));
+  assert.equal(result.medianDropIntervalMs, 3000);
+  const small = summarizeGames([game(4, 88), game(10, 40)]);
+  assert.equal(small.turnsRankCorrelation, null);
+});
+
 test('aggregation of zero games reports null rank and zero totals', () => {
   const result = summarizeGames([]);
   assert.equal(result.games, 0);
