@@ -1084,14 +1084,18 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     )
 
     # v747 ENDGAME_MERGE_FIRST: 戦略が DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、かつ理由に
-    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、超過フラグを理由に差し戻さない
+    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、併合後も deadline を
+    # 超えない場合に限り、落下ピースの超過フラグを理由に差し戻さない
     # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
-    # docich#6097: ただし deadline 内に代替候補がある場合はこの免除を適用しない。
+    # docich#6097: merge_result_crosses_deadline=True は「併合が成立しても超過する」
+    # 証拠なので免除しない。死活的併合も、deadline 内に代替候補がある場合は免除しない。
     if (
         strategy_module is not None
         and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
         and (
-            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING") and chosen.get("merge_grade", "NO") == "DIRECT")
+            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING")
+             and chosen.get("merge_grade", "NO") == "DIRECT"
+             and not chosen.get("merge_result_crosses_deadline", False))
             # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
             # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
             # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
