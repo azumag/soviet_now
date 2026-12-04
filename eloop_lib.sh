@@ -55,6 +55,8 @@ source "$ELOOP_LIB_DIR/strategy/improve.sh"
 # pending request without restarting the long-lived loop shell.
 [ -f "$ELOOP_LIB_DIR/lib/game_lifecycle.sh" ] && source "$ELOOP_LIB_DIR/lib/game_lifecycle.sh"
 source "$ELOOP_LIB_DIR/strategy/regression.sh"
+# rollback episode は regression の候補選定関数を使うため regression 後に読み込む。
+source "$ELOOP_LIB_DIR/strategy/rollback_episode.sh"
 # Layer 3: 放送系（配信モードのみ。探索モードでは source しない）
 # 探索モードでは配信系関数は core/streaming_shim.sh の no-op 定義で代替される。
 if [ "${EXPLORE_MODE:-0}" != "1" ]; then

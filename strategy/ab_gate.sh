@@ -529,7 +529,18 @@ PY
 		done
 		command -v _clear_accumulated_data >/dev/null 2>&1 && _clear_accumulated_data >/dev/null 2>&1 || true
 	fi
-	command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
+	if [ "$winner" = "B" ] && command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		# rollback候補は過去成績をseedしない。confirmation標本で勝ったことが採用根拠なので、
+		# 採用後のcurrent_runもfresh標本だけで育てる。
+		if command -v _reset_current_strategy_run >/dev/null 2>&1; then
+			_reset_current_strategy_run "$win_hash" >/dev/null 2>&1 || true
+			log "[AB] rollback episode adopt: current_run fresh reset hash=${win_hash:0:12}"
+		else
+			command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
+		fi
+	else
+		command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
+	fi
 	command -v _promote_current_strategy_to_anchor >/dev/null 2>&1 && _promote_current_strategy_to_anchor "$win_hash" >/dev/null 2>&1 || true
 	command -v _refresh_best_strategy_anchor >/dev/null 2>&1 && _refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
 	# 時間順ゲートは開始前の設定へ (gate 運用中は 1 のまま = 事実上無効)
@@ -548,6 +559,9 @@ st.update({"winner": sys.argv[3], "reason": sys.argv[4], "finished_at": time.str
 with open(sys.argv[5], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(st, ensure_ascii=False) + "\n")
 PY
+	if command -v _rollback_episode_after_finish >/dev/null 2>&1; then
+		_rollback_episode_after_finish "$winner" "$a" "$b" "$reason" || true
+	fi
 	# A queued candidate belongs to the next cycle; never delete it here.
 	# Retire state last: its presence blocks improvement until cleanup is done.
 	mv "$AB_GAMES_FILE" "$AB_HISTORY_DIR/ab_${ts}_games.jsonl" || return 1
@@ -562,6 +576,11 @@ PY
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
 	[ -f "$AB_STATE_FILE" ] && return 0
+	# rollback episode active時は、空いている candidate slotへ次のrollback候補を補充する。
+	# 改善候補が既に入っている場合は上書きせず、通常候補の実験を先に終える。
+	if command -v _rollback_episode_prepare_candidate >/dev/null 2>&1; then
+		_rollback_episode_prepare_candidate || true
+	fi
 	_ab_gate_candidate_pending || return 0
 	local base root cand
 	base=$(_ab_meta_get base_hash)
@@ -602,6 +621,9 @@ PY
 	pattern=$(_ab_env_value SOREN_AB_PATTERN)
 	[ -n "$pattern" ] || pattern="ABBA"
 	if _ab_start_from_bundle "$AB_CANDIDATE_DIR" "$pattern"; then
+		if command -v _rollback_episode_tag_state >/dev/null 2>&1; then
+			_rollback_episode_tag_state || true
+		fi
 		_ab_gate_release_prediction_boundary
 		mkdir -p "$AB_HISTORY_DIR"
 		mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"

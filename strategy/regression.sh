@@ -3511,6 +3511,13 @@ check_regression() {
 		log "[REGRESSION] disabled (REGRESSION_DISABLED=1)"
 		return 1
 	fi
+	# rollback episode 中は control を固定したまま候補トーナメントへ進める。
+	# ここで通常粛清を再発火させると、候補A/B開始前に同じ control が何度も
+	# 粛清されて episode が多重化するため、episode 側が閉じるまで抑制する。
+	if command -v _rollback_episode_active >/dev/null 2>&1 && _rollback_episode_active; then
+		log "[REGRESSION] rollback episode active → 通常粛清を一時停止"
+		return 1
+	fi
 	# ------------------------
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash
@@ -5229,6 +5236,34 @@ PY
 
 		local rollback_game_num rollback_analysis_summary
 		rollback_game_num=$(cat "$GAME_COUNT_FILE" 2>/dev/null || echo 0)
+
+		# 新規: rollback先を無検証で live へコピーしない。現行 strategy を control
+		# として残し、選ばれた rollback archive を B 候補として既存の
+		# interleaving A/B + independent confirmation へ投入する。候補スロットが
+		# 改善候補で占有中なら episode だけ開始し、次の試合境界で投入する。
+		if [ "${ROLLBACK_EPISODE_ENABLED:-1}" = "1" ] \
+			&& command -v _rollback_episode_write >/dev/null 2>&1 \
+			&& command -v _rollback_episode_emit_candidate >/dev/null 2>&1; then
+			if _rollback_episode_write "$strategy_hash" "$result"; then
+				_rollback_episode_emit_candidate "$strategy_hash" "$rollback_file" "$rollback_hash" "$rollback_note"
+				local episode_emit_rc=$?
+				if [ "$episode_emit_rc" -eq 0 ] || [ "$episode_emit_rc" -eq 75 ]; then
+					REGRESSION_ROLLBACK_DONE=1
+					REGRESSION_ROLLBACK_HASH=""
+					REGRESSION_ROLLBACK_RESULT="$result"
+					log "[REGRESSION] rollback episode開始: control=${strategy_hash:0:12} candidate=${rollback_hash:0:12} (${rollback_note}) liveは変更しない"
+					if [ -x ./overlay_notify.sh ]; then
+						./overlay_notify.sh rollback "粛清 rollback検証 (game ${rollback_game_num})" "粛清: 現行 ${strategy_hash:0:8} をcontrolに rollback候補 ${rollback_hash:0:8} をA/B検証" "warn" >/dev/null 2>&1 || true
+					fi
+					return 0
+				fi
+				_rollback_episode_close "failed" "initial_candidate_emit_failed" 2>/dev/null || true
+				log "[REGRESSION] rollback episode候補投入失敗 → liveは変更せず次周期へ"
+				return 0
+			fi
+			log "[REGRESSION] rollback episode状態作成失敗 → liveは変更せず次周期へ"
+			return 0
+		fi
 
 		_regression_rollback_apply "$rollback_file" || return 1
 		# 旧実装はここでコピー後に validate_strategy を走らせ、失敗しても
