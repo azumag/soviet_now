@@ -12,6 +12,11 @@ ExecStart=/home/ubuntu/soren/start_shared_overlay_service.sh
 KillMode=control-group
 Restart=always
 RestartSec=5
+# ADR 0006 stage 3: DOCICH_SHARED_OVERLAY_OWNER=docich makes the wrapper
+# exit 75 (clean handoff to docich-shared-overlay.service); an invalid
+# owner value exits 2 and must surface as failed, never as a restart loop.
+SuccessExitStatus=75
+RestartPreventExitStatus=75 2
 TimeoutStopSec=15
 
 [Install]
