@@ -107,7 +107,22 @@ assert st['phase'] == 'infrastructure_failed'
 assert st['consecutive_apply_rejections'] == 2
 PY
 
-# 5) 候補枯渇時は episode exhausted で閉じ、control を anchor へ rebaseline する。
+# 5) apply拒否後に候補が無い場合は apply_blocked で止め、anchorを書き換えない。
+_rollback_episode_write controlhash "REGRESSION:apply_block" || ng "write apply block episode"
+printf '%s\n' '{"rollback_episode":true,"a_hash":"controlhash","b_hash":"applylast"}' > "$AB_STATE_FILE"
+_rollback_episode_note_apply_rejection applylast atomic_apply_rejected >/dev/null 2>&1 || true
+rm -f "$AB_STATE_FILE" tmp/state/best_strategy_anchor.json
+PICK_OUTPUT=""
+_rollback_episode_prepare_candidate >/dev/null 2>&1 && ng "apply-blocked prepare must fail" || ok
+python3 - <<'PY' && ok || ng "apply blocked keeps anchor unchanged"
+import json, os
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is False
+assert st['phase'] == 'apply_blocked'
+assert not os.path.exists('tmp/state/best_strategy_anchor.json')
+PY
+
+# 6) 候補枯渇時は episode exhausted で閉じ、control を anchor へ rebaseline する。
 _rollback_episode_write controlhash "REGRESSION:test2" || ng "rewrite episode"
 PICK_OUTPUT=""
 rm -rf tmp/state/ab_candidate "$AB_STATE_FILE"

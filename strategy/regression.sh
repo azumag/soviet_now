@@ -3518,6 +3518,12 @@ check_regression() {
 		log "[REGRESSION] rollback episode active → 通常粛清を一時停止"
 		return 1
 	fi
+	# apply gate異常で停止した episode は、運用復旧（状態削除または修正deploy）
+	# まで同じ退行で自動再開しない。再開すると残り候補も同じ障害で消える。
+	if command -v _rollback_episode_apply_blocked >/dev/null 2>&1 && _rollback_episode_apply_blocked; then
+		log "[REGRESSION] rollback apply blocked → 運用復旧まで粛清rollbackを停止"
+		return 1
+	fi
 	# ------------------------
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash

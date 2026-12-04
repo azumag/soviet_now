@@ -74,6 +74,7 @@ assert st['consecutive_apply_rejections'] == 1
 assert len(st['eliminated_hashes']) == 1
 assert st['last_apply_rejected_hash']
 PY
+! grep -qx "$B1" tmp/state/rejected_hashes.txt 2>/dev/null && ok || ng "apply rejection must not enter shared rejected hashes"
 
 make_state candidate2.py "$B2"
 _ab_finish B "test confirmed" && ok || ng "second apply failure should finish"

@@ -103,7 +103,7 @@ if h not in tested: tested.append(h)" "$cand"
 }
 
 _rollback_episode_mark_eliminated() {
-	local cand="$1" reason="${2:-}"
+	local cand="$1" reason="${2:-}" shared_reject="${3:-yes}"
 	[ -n "$cand" ] || return 0
 	_rollback_episode_update_python "h=sys.argv[3]
 reason=sys.argv[4]
@@ -114,11 +114,11 @@ d['last_eliminated_reason']=reason[:300]" "$cand" "$reason"
 	# _pick_best_rollback_candidate は rejected hash を meta 付きでしか
 	# 再評価抑制しない。A/B finish は薄い hash 行だけを書くため、rollback
 	# episode の敗者はここで meta を補い、同じ候補の即時再投入を防ぐ。
-	if [ -n "${REJECTED_HASHES_FILE:-}" ]; then
+	if [ "$shared_reject" != "no" ] && [ -n "${REJECTED_HASHES_FILE:-}" ]; then
 		mkdir -p "$(dirname "$REJECTED_HASHES_FILE")" 2>/dev/null || true
 		grep -qxF "$cand" "$REJECTED_HASHES_FILE" 2>/dev/null || echo "$cand" >>"$REJECTED_HASHES_FILE"
 	fi
-	if [ -n "${REJECTED_HASH_META_FILE:-}" ]; then
+	if [ "$shared_reject" != "no" ] && [ -n "${REJECTED_HASH_META_FILE:-}" ]; then
 		python3 - "$REJECTED_HASH_META_FILE" "$cand" "$reason" <<'PY' 2>/dev/null || true
 import json, os, sys, time
 path, h, reason = sys.argv[1:4]
@@ -274,9 +274,14 @@ _rollback_episode_prepare_candidate() {
 		break
 	done
 	if [ -z "$best" ]; then
-		_rollback_episode_rebaseline_control "$control" >/dev/null 2>&1 || true
-		_rollback_episode_close "exhausted" "no_uneliminated_rollback_candidate"
-		log "[ROLLBACK-EPISODE] rollback候補枯渇 → control=${control:0:12} を現行anchorとして維持"
+		if [ -n "$(_rollback_episode_get last_apply_rejected_hash)" ]; then
+			_rollback_episode_close "apply_blocked" "no_uneliminated_candidate_after_apply_rejection"
+			log "[ROLLBACK-EPISODE] apply拒否後の候補なし → anchorは変更せず運用復旧待ち"
+		else
+			_rollback_episode_rebaseline_control "$control" >/dev/null 2>&1 || true
+			_rollback_episode_close "exhausted" "no_uneliminated_rollback_candidate"
+			log "[ROLLBACK-EPISODE] rollback候補枯渇 → control=${control:0:12} を現行anchorとして維持"
+		fi
 		return 1
 	fi
 	IFS='|' read -r cand comp p50 p25 lcb n cand_file <<<"$best"
@@ -310,6 +315,15 @@ os.replace(tmp, state_path)
 PY
 }
 
+_rollback_episode_apply_blocked() {
+	local file phase reason
+	file=$(_rollback_episode_file)
+	[ -f "$file" ] || return 1
+	phase=$(_rollback_episode_get phase)
+	reason=$(_rollback_episode_get terminal_reason)
+	[ "$phase" = "infrastructure_failed" ] || [ "$phase" = "apply_blocked" ] || [ "$reason" = "consecutive_apply_rejections" ]
+}
+
 _rollback_episode_state_is_experiment() {
 	[ -f "$AB_STATE_FILE" ] || return 1
 	python3 - "$AB_STATE_FILE" <<'PY' >/dev/null 2>&1
@@ -328,7 +342,7 @@ PY
 _rollback_episode_note_apply_rejection() {
 	local cand="$1" detail="${2:-apply_rejected}"
 	_rollback_episode_state_is_experiment || return 1
-	_rollback_episode_mark_eliminated "$cand" "apply_rejected:${detail}" >/dev/null 2>&1 || true
+	_rollback_episode_mark_eliminated "$cand" "apply_rejected:${detail}" "no" >/dev/null 2>&1 || true
 	_rollback_episode_update_python "h=sys.argv[3]
 detail=sys.argv[4]
 count=int(d.get('consecutive_apply_rejections', 0) or 0)+1

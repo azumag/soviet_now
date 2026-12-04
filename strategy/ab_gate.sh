@@ -397,6 +397,7 @@ _ab_handle_rollback_apply_failure() {
 	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
 		command -v _rollback_episode_note_apply_rejection >/dev/null 2>&1 && _rollback_episode_note_apply_rejection "$b" "$detail" || true
 		winner="A"
+		win_hash="$a"
 		reason="${reason};rollback_apply_rejected:${detail}"
 		log "[AB] rollback episode候補は apply 拒否のため採用できない → 性能敗北とは別に除外: ${b:0:12} ($detail)"
 		return 0
