@@ -78,7 +78,9 @@ test('overlap without mixed certainty retains both high observations', () => {
 
 // Distilled from the 2026-11-27 battle log (game 5 turn 4). The type 13 circle
 // floats at y=4.11 with no contact; before the detached-above-deadline rule it
-// made every candidate fatal and flipped the drop from x=1.25 to x=-2.921.
+// made every candidate fatal and flipped the drop toward the wall. The exact
+// surviving x is 1 now because the lone-exposed burial rule intentionally
+// avoids the old x=1.25 landing that rested on the lone exposed type-9 piece.
 function retainedGame5Turn4() {
   const columns = Array.from({ length: 28 }, (_, i) => ({
     left: -3.5 + i * 0.25, right: -3.25 + i * 0.25, top: -3.0088888888888885,
@@ -109,7 +111,7 @@ test('detached low-certainty observation above the deadline cannot fabricate fat
   assert.equal(decision.diagnostics.ignoredUnsupportedHigh, 1, JSON.stringify(decision));
   assert.equal(decision.diagnostics.risk, 0, JSON.stringify(decision));
   assert.equal(decision.diagnostics.pathRisk, 0, JSON.stringify(decision));
-  assert.equal(decision.x, 1.25, JSON.stringify(decision));
+  assert.equal(decision.x, 1, JSON.stringify(decision));
 
   const clean = decide({ ...state, pieces: state.pieces.slice(1) });
   assert.equal(clean.diagnostics.ignoredUnsupportedHigh, 0, JSON.stringify(clean));

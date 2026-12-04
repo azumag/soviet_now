@@ -256,6 +256,30 @@ function laneBurialCount(move, lanes) {
   return buried;
 }
 
+// Residual pattern measured by burial_evidence.mjs countLoneExposedBurials():
+// a different-type piece resting directly on top of an exposed piece that has
+// no reachable same-type partner lane at all. Covering that piece from above
+// leaves future same-type material unable to contact it, so the pile keeps
+// accumulating mixed small pieces. Same-type contact is the merge itself and
+// lane-type pieces are the pair-lane rule's business, so both are exempt. A
+// move that already merges is guaranteed progress, not a burial placement,
+// so merge moves are exempt as well (burial_evidence keeps its raw geometric
+// count; the recorded baseline meaning is unchanged).
+const TOUCH_GAP = 0.035;
+function loneExposedBurialCount(move, pieces, lanes) {
+  const placed = move.placed;
+  if (!placed || move.merges > 0) return 0;
+  const laneTypes = new Set(lanes.map(l => l.type));
+  let buried = 0;
+  for (const a of exposedPieces(pieces)) {
+    if (a.type >= 15 || laneTypes.has(a.type)) continue;
+    if (a.type === placed.type) continue;
+    const gap = Math.hypot(placed.x - a.x, placed.y - a.y) - placed.r - a.r;
+    if (Math.abs(gap) <= TOUCH_GAP && placed.y > a.y) buried++;
+  }
+  return buried;
+}
+
 function evaluate(pieces, piece, x, garbage) {
   const sim = simulateDrop(pieces, piece, x, garbage.columns);
   const structure = boardStructure(sim.pieces, garbage.columns);
@@ -369,6 +393,7 @@ function compareRootAdmission(a, b) {
     || (a.risk === 2 ? b.clearance - a.clearance : 0)
     || a.reservationRank - b.reservationRank
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || compareMove(a, b);
 }
 
@@ -376,6 +401,7 @@ function comparePath(a, b) {
   return a.pathRisk - b.pathRisk
     || (a.pathRisk === 2 ? b.minClearance - a.minClearance : 0)
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || b.totalValue - a.totalValue
     || b.minClearance - a.minClearance
     || compareMove(a.root, b.root);
@@ -390,6 +416,7 @@ function compareReservedPath(a, b) {
     || (a.pathRisk === 2 ? b.minClearance - a.minClearance : 0)
     || a.reservationRank - b.reservationRank
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || b.totalValue - a.totalValue
     || b.minClearance - a.minClearance
     || compareMove(a.root, b.root);
@@ -402,10 +429,13 @@ function search(board, piece, queue, garbage) {
     .map(x => {
       const move = evaluate(board, piece, x, garbage);
       const buried = laneBurialCount(move, lanes);
+      const loneBuried = loneExposedBurialCount(move, board, lanes);
       return {
         ...annotateReservation(move, reservation, garbage.columns),
         pairLaneBurials: buried,
         pairLaneBurialRank: buried > 0 ? 1 : 0,
+        loneExposedBurials: loneBuried,
+        loneExposedBurialRank: loneBuried > 0 ? 1 : 0,
       };
     })
     .sort(compareRootAdmission);
@@ -420,6 +450,7 @@ function search(board, piece, queue, garbage) {
     reservationStatus: root.reservationStatus,
     reservationFulfilled: root.reservationStatus === 'consumed',
     pairLaneBurialRank: root.pairLaneBurialRank,
+    loneExposedBurialRank: root.loneExposedBurialRank,
     nodes: 1,
   }));
   let expanded = beam.length;
@@ -458,6 +489,7 @@ function search(board, piece, queue, garbage) {
           reservationStatus: beforeTarget && !state.reservationFulfilled ? move.reservationStatus : state.reservationStatus,
           reservationFulfilled: fulfilled,
           pairLaneBurialRank: state.pairLaneBurialRank,
+          loneExposedBurialRank: state.loneExposedBurialRank,
           nodes: state.nodes + 1,
         });
       }
@@ -486,6 +518,9 @@ function search(board, piece, queue, garbage) {
     pairLaneBurials: winner.root.pairLaneBurials,
     pairLaneBurialAvoided: winner.root.pairLaneBurials === 0
       && roots.some(r => r.pairLaneBurials > 0),
+    loneExposedBurials: winner.root.loneExposedBurials,
+    loneExposedBurialAvoided: winner.root.loneExposedBurials === 0
+      && roots.some(r => r.loneExposedBurials > 0),
   };
 }
 
@@ -675,6 +710,8 @@ export function decide(boardState) {
       reservationBeforeMergeValue: chosen.reservationBeforeMergeValue ?? 0,
       pairLaneBurials: chosen.pairLaneBurials ?? 0,
       pairLaneBurialAvoided: Boolean(chosen.pairLaneBurialAvoided),
+      loneExposedBurials: chosen.loneExposedBurials ?? 0,
+      loneExposedBurialAvoided: Boolean(chosen.loneExposedBurialAvoided),
       ignoredUnsupportedHigh,
     },
   };
