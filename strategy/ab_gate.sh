@@ -389,9 +389,29 @@ _ab_append_change_log() {
 }
 
 
+# rollback episode の候補が confirmation に勝った後で projection guard に
+# 止められた場合は、gate が quarantine した bytes を reviewed deploy 経路へ
+# 引き渡す正常な terminal として扱う。live は A のまま変えず、性能敗北や
+# apply基盤故障とも区別する。rollback実験でなければ fail-closed のまま返す。
+_ab_handle_rollback_upstream_handoff() {
+	local detail="$1"
+	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		command -v _rollback_episode_note_upstream_handoff >/dev/null 2>&1 && _rollback_episode_note_upstream_handoff "$b" "$detail" || true
+		winner="A"
+		win_hash="$a"
+		rollback_apply_failure=1
+		reason="${reason};rollback_upstream_pending:${detail}"
+		log "[AB] rollback episode候補は confirmation 通過済みだが未reviewのため live へは入れない → quarantine を reviewed deploy 経路へ引き渡し: ${b:0:12} ($detail)"
+		return 0
+	fi
+	return 1
+}
+
 # rollback episode の候補が confirmation に勝った後で本番 apply gate/applyに
 # 拒否された場合は、性能敗北と区別して候補だけを外し、通常の finish(A) 後処理へ
-# 進める。rollback実験でなければ従来どおり fail-closed のまま返す。
+# 進める。projection guard の reviewed deploy handoff は上の専用経路を使い、
+# ここでは apply helper不在・atomic copy失敗・hash不一致などの運用故障だけを扱う。
+# rollback実験でなければ従来どおり fail-closed のまま返す。
 _ab_handle_rollback_apply_failure() {
 	local detail="$1"
 	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
@@ -470,11 +490,20 @@ _ab_finish() {
 				_ab_handle_rollback_apply_failure "bundle_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			if [ "$winner" = "B" ] && ! AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
-				"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
-				"$AB_ALT_HELPERS_DIR" "strategy_helpers" ""; then
-				log "[AB] root+helpers 差し替え失敗 (projection guard or apply)"
-				_ab_handle_rollback_apply_failure "bundle_apply_rejected" || return 1
+			local bundle_apply_rc=0
+			if [ "$winner" = "B" ]; then
+				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
+					"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
+					"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" || bundle_apply_rc=$?
+			fi
+			if [ "$bundle_apply_rc" -ne 0 ]; then
+				log "[AB] root+helpers 差し替え失敗 (projection guard or apply, rc=${bundle_apply_rc})"
+				if [ "$bundle_apply_rc" -eq "${_STRATEGY_RUNTIME_GUARD_REFUSED:-3}" ] \
+					&& _ab_handle_rollback_upstream_handoff "bundle_projection_guard_refused"; then
+					:
+				else
+					_ab_handle_rollback_apply_failure "bundle_apply_rejected" || return 1
+				fi
 			fi
 		else
 			if ! command -v strategy_runtime_atomic_apply >/dev/null 2>&1; then
@@ -482,9 +511,18 @@ _ab_finish() {
 				_ab_handle_rollback_apply_failure "atomic_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			if [ "$winner" = "B" ] && ! AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}"; then
-				log "[AB] root 差し替え失敗 (projection guard or apply)"
-				_ab_handle_rollback_apply_failure "atomic_apply_rejected" || return 1
+			local atomic_apply_rc=0
+			if [ "$winner" = "B" ]; then
+				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" || atomic_apply_rc=$?
+			fi
+			if [ "$atomic_apply_rc" -ne 0 ]; then
+				log "[AB] root 差し替え失敗 (projection guard or apply, rc=${atomic_apply_rc})"
+				if [ "$atomic_apply_rc" -eq "${_STRATEGY_RUNTIME_GUARD_REFUSED:-3}" ] \
+					&& _ab_handle_rollback_upstream_handoff "atomic_projection_guard_refused"; then
+					:
+				else
+					_ab_handle_rollback_apply_failure "atomic_apply_rejected" || return 1
+				fi
 			fi
 		fi
 		if [ "$winner" = "B" ]; then

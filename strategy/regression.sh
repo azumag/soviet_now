@@ -995,13 +995,17 @@ _refresh_best_strategy_anchor() {
 	[ -f "$ROLLING_SCORES_FILE" ] || return 0
 	_backfill_hash_archive_from_known_versions >/dev/null 2>&1 || true
 	local current_hash="${1:-}"
+	# 第2引数は rollback terminal anchor の保護判定だけに使う live hash。
+	# 第1引数 current_hash は従来どおり ranking 除外用なので、本番の退行判定では
+	# live hash を第1引数へ混ぜない（建国優先の現行戦略を候補から外さない）。
+	local live_hash="${2:-$current_hash}"
 	python3 - "$ROLLING_SCORES_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" "$STRATEGY_HASH_ARCHIVE_DIR" "$REJECTED_HASHES_FILE" \
 		"${DIVERSITY_PREMIUM_ENABLED:-0}" "${DIVERSITY_PREMIUM_WEIGHT:-300}" "${EXPLORE_GAP_MAX_RATIO:-0.07}" \
 		"${TABU_ENABLED:-0}" "${TABU_SIGNATURES_FILE:-tmp/state/tabu_signatures.jsonl}" "${TABU_DISTANCE_THRESHOLD:-0.15}" \
 		"${BEHAVIOR_SIGNATURES_FILE:-tmp/state/behavior_signatures.json}" "${LAST_ANCHOR_CHANGE_FILE:-tmp/state/last_anchor_change.md}" \
 		"$(pwd)" "${OBJECTIVE_ANCHOR_PRIORITY_ENABLED:-0}" "${OBJECTIVE_ANCHOR_MIN_COMP_RATIO:-0.90}" "${OBJECTIVE_ANCHOR_MAX_COMP_GAP:-1500}" \
 		"${STRATEGY_HASH_PERMANENT_ARCHIVE_DIR:-strategy_versions_archive/by_hash}" "${WILDCARD_ORIGIN_FILE:-tmp/state/wildcard_origin.json}" \
-		"${OBJECTIVE_FRONTIER_MIN_GAMES:-2}" <<'PY'
+		"${OBJECTIVE_FRONTIER_MIN_GAMES:-2}" "$live_hash" <<'PY'
 import json
 import math
 import os
@@ -1038,6 +1042,7 @@ objective_anchor_max_comp_gap = float(sys.argv[22]) if len(sys.argv) > 22 else 1
 permanent_archive_dir = sys.argv[23] if len(sys.argv) > 23 else ""
 wildcard_origin_file = sys.argv[24] if len(sys.argv) > 24 else ""
 objective_frontier_min_games = int(sys.argv[25]) if len(sys.argv) > 25 else 2
+live_hash = sys.argv[26] if len(sys.argv) > 26 else current_hash
 
 # lib.behavior_signature の import (帯域脱出機構 ON 時のみ必要)
 _compute_signature = None
@@ -1453,10 +1458,21 @@ else:
         _sa_find_path(existing_hash, existing_archive_dirs, archive_is_runtime_stable)
     )
     existing_rejected = bool(existing_hash) and existing_hash in rejected
+    rollback_terminal = bool(existing.get("rollback_episode_terminal"))
+    # rollback episode で archive候補が全敗した terminal anchor は、同じ control が
+    # live の間は rolling の旧成績や rejected 記録で即座に入れ替えない。episodeは
+    # 現在環境のA/Bで候補劣後を確認済みであり、旧rollingだけでCへ戻すと同じ
+    # 粛清カスケードが再発する。control が別戦略へ変わった後は通常の再計算へ戻す。
+    # live_hash が取れない呼び出しでは保守的に保護する。
+    rollback_terminal_protected = rollback_terminal and (
+        not live_hash or existing_hash == live_hash
+    )
     if not existing_has_file:
         replace = True
     elif existing_live is None:
         replace = True
+    elif rollback_terminal_protected:
+        replace = False
     elif existing_rejected:
         replace = True
     elif current_hash and existing_hash == current_hash:
@@ -1652,7 +1668,7 @@ PY
 _branch_transition_after_improve() {
 	local base_hash="$1" new_hash="$2"
 	[ -n "$new_hash" ] || return 1
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "" "$new_hash" >/dev/null 2>&1 || true
 	python3 - "$ACTIVE_BRANCH_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$base_hash" "$new_hash" "$(date +%s)" <<'PY' 2>/dev/null
 import json
 import math
@@ -3524,11 +3540,18 @@ check_regression() {
 		log "[REGRESSION] rollback apply blocked → 運用復旧まで粛清rollbackを停止"
 		return 1
 	fi
+	# confirmation勝者が reviewed deploy 待ちの間も、同じ control で rollback
+	# episode を再開しない。quarantine bytes の PR/deploy が進むか、通常改善で
+	# control が変わるまで待つ latch である。
+	if command -v _rollback_episode_upstream_pending >/dev/null 2>&1 && _rollback_episode_upstream_pending; then
+		log "[REGRESSION] rollback winner upstream pending → reviewed deploy待ちで粛清rollbackを停止"
+		return 1
+	fi
 	# ------------------------
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash
 	strategy_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "unknown")
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "" "$strategy_hash" >/dev/null 2>&1 || true
 
 	local result
 	result=$(
@@ -5394,7 +5417,7 @@ PY
 				log "[CURRENT-RUN] rollback seed missing -> reset: hash=${rolled_hash}"
 			fi
 		fi
-		(_refresh_best_strategy_anchor "" >/dev/null 2>&1) &
+		(_refresh_best_strategy_anchor "" "$rolled_hash" >/dev/null 2>&1) &
 		_wait_pid_with_timeout "$!" "${ROLLBACK_ANCHOR_REFRESH_TIMEOUT_SEC:-30}" "rollback_anchor_refresh" || true
 		if [ -n "$rollback_analysis_summary" ]; then
 			{

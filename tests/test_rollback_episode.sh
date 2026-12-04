@@ -150,6 +150,22 @@ if [ -n "$actual_control" ]; then
 	_rollback_episode_apply_blocked >/dev/null 2>&1 && ng "apply blocked latch must not suppress a different strategy" || ok
 fi
 
+
+# 8) upstream handoff terminal の状態遷移を固定する。control latch の同一/変更判定は
+# apply_gate テストで実際の strategy hash を使って固定する。
+_rollback_episode_write controlhash "REGRESSION:upstream_latch" || ng "write upstream latch episode"
+printf '%s\n' '{"rollback_episode":true,"a_hash":"controlhash","b_hash":"upstream1"}' > "$AB_STATE_FILE"
+_rollback_episode_note_upstream_handoff upstream1 atomic_projection_guard_refused && ok || ng "note upstream handoff rc"
+python3 - <<'PY' && ok || ng "upstream terminal state"
+import json
+st=json.load(open('tmp/state/rollback_episode.json'))
+assert st['active'] is False
+assert st['phase'] == 'upstream_pending'
+assert st['winner_hash'] == 'upstream1'
+assert st['consecutive_apply_rejections'] == 0
+PY
+rm -f "$AB_STATE_FILE"
+
 if [ "$fail" -eq 0 ]; then
     echo "PASS ($pass assertions)"
     exit 0
