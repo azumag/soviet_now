@@ -3927,7 +3927,7 @@ def _is_transient_launch_failure(error: str | None) -> bool:
     return any(marker in low for marker in _TRANSIENT_LAUNCH_MARKERS)
 
 
-def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator) -> CandidateResult:
+def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
     slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}"}
@@ -3975,6 +3975,8 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                     candidate = run_perturb(args, index, session_dir, generation)
                     coordinator.record(candidate)
                     continue
+                return result
+            if not allow_regeneration:
                 return result
             stop_lingering, cull_count = coordinator.lingering_slot_cutoff(index)
             if stop_lingering:
@@ -4244,15 +4246,60 @@ def main() -> int:
                 session_dir,
                 display_candidates,
             )
-            with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
-                futures = {
-                    pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
-                    for c in candidates
-                    if c.status == "pending" and not c.score_baseline
-                }
-                for future in as_completed(futures):
-                    evaluated.append(future.result())
-                    coordinator.snapshot()
+            initial_pending = [
+                c for c in candidates
+                if c.status == "pending" and not c.score_baseline
+            ]
+            if args.max_workers >= args.jobs:
+                # Legacy wide-parallel scheduling: each slot owns its perturb->cull->refill
+                # loop because all slots can make progress at once.
+                with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                    futures = {
+                        pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
+                        for c in initial_pending
+                    }
+                    for future in as_completed(futures):
+                        evaluated.append(future.result())
+                        coordinator.snapshot()
+            else:
+                # Serialized scheduling (Linux VM): evaluate every initial candidate once
+                # before refilling any culled slot.  Letting a slot regenerate inline here
+                # can consume the shared deadline before later candidates ever launch.
+                pending = list(initial_pending)
+                slot_generations = {c.index: c.generation for c in initial_pending}
+                while pending and not _stop_now():
+                    next_pending: list[CandidateResult] = []
+                    with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                        futures = {
+                            pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator, False): c
+                            for c in pending
+                        }
+                        for future in as_completed(futures):
+                            result = future.result()
+                            evaluated.append(result)
+                            coordinator.snapshot()
+                            if result.status != "culled":
+                                continue
+                            stop_lingering, cull_count = coordinator.lingering_slot_cutoff(result.index)
+                            if stop_lingering:
+                                suffix = f"lingering slot cutoff after {cull_count} culls"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            if _stop_now():
+                                suffix = "stopped: deadline/signal reached, not regenerating"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            next_generation = max(
+                                slot_generations.get(result.index, 0),
+                                result.generation,
+                            ) + 1
+                            slot_generations[result.index] = next_generation
+                            refill = run_perturb(args, result.index, session_dir, next_generation)
+                            coordinator.record(refill)
+                            next_pending.append(refill)
+                    pending = next_pending
             all_candidates = list(coordinator.candidates)
         # If the wall-clock deadline (or a stop) cut the run short, candidates never
         # reached the full min_successful_games. Treat this like an interrupt so
