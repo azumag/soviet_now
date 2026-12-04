@@ -15532,5 +15532,67 @@ class TestWildcardParallelLinuxRuntime(unittest.TestCase):
         self.assertEqual(hidden, [])
 
 
+
+class TestRollbackTerminalAnchorProtection(unittest.TestCase):
+    def test_terminal_anchor_survives_rejected_recompute_until_control_changes(self):
+        """rollback episode の exhausted/rebaseline anchor は同じ control が live の間、
+        rejected 記録や旧rollingだけで別anchorへ置き換わらない。control変更後は再計算できる。"""
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            rs_file = td / "rolling_scores.json"
+            anchor_file = td / "best_strategy_anchor.json"
+            archive_dir = td / "by_hash"
+            archive_dir.mkdir()
+            rejected_file = td / "rejected.txt"
+            beh_file = td / "behavior_signatures.json"
+            tabu_file = td / "tabu.jsonl"
+            last_anchor_change_file = td / "last_anchor_change.md"
+            rs_file.write_text(json.dumps({
+                "control": {"scores": [1000] * 24, "games_total": 24, "_recent_archives": []},
+                "other": {"scores": [1100] * 24, "games_total": 24, "_recent_archives": []},
+            }))
+            for name in ("control", "other"):
+                (archive_dir / f"{name}.py").write_text("# --- BEGIN DEADLINE GUARD (test fixture) ---\n")
+            rejected_file.write_text("control\n")
+            anchor_file.write_text(json.dumps({
+                "hash": "control", "comp": 1000.0, "p50": 1000.0, "p25": 1000.0,
+                "lcb": 1000.0, "n": 24, "rollback_episode_terminal": True,
+            }))
+            env = os.environ.copy()
+            env.update({
+                "DIVERSITY_PREMIUM_ENABLED": "0",
+                "TABU_ENABLED": "0",
+                "OBJECTIVE_ANCHOR_PRIORITY_ENABLED": "0",
+                "BEHAVIOR_SIGNATURES_FILE": str(beh_file),
+                "TABU_SIGNATURES_FILE": str(tabu_file),
+                "LAST_ANCHOR_CHANGE_FILE": str(last_anchor_change_file),
+            })
+            script = f"""
+source core/config.sh 2>/dev/null
+ROLLING_SCORES_FILE='{rs_file}'
+BEST_STRATEGY_ANCHOR_FILE='{anchor_file}'
+STRATEGY_HASH_ARCHIVE_DIR='{archive_dir}'
+REJECTED_HASHES_FILE='{rejected_file}'
+MIN_GAMES_FOR_BEST_ROLLBACK=12
+source strategy/regression.sh 2>/dev/null
+_refresh_best_strategy_anchor "control" 2>&1
+"""
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            anchor = json.loads(anchor_file.read_text())
+            self.assertEqual(anchor["hash"], "control")
+            self.assertTrue(anchor["rollback_episode_terminal"])
+
+            script = script.replace('_refresh_best_strategy_anchor "control"', '_refresh_best_strategy_anchor "different"')
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            anchor = json.loads(anchor_file.read_text())
+            self.assertEqual(anchor["hash"], "other")
+            self.assertNotIn("rollback_episode_terminal", anchor)
+
+
+
 if __name__ == "__main__":
     unittest.main()

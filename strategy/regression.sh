@@ -1453,10 +1453,21 @@ else:
         _sa_find_path(existing_hash, existing_archive_dirs, archive_is_runtime_stable)
     )
     existing_rejected = bool(existing_hash) and existing_hash in rejected
+    rollback_terminal = bool(existing.get("rollback_episode_terminal"))
+    # rollback episode で archive候補が全敗した terminal anchor は、同じ control が
+    # live の間は rolling の旧成績や rejected 記録で即座に入れ替えない。episodeは
+    # 現在環境のA/Bで候補劣後を確認済みであり、旧rollingだけでCへ戻すと同じ
+    # 粛清カスケードが再発する。control が別戦略へ変わった後は通常の再計算へ戻す。
+    # current_hash が取れない呼び出しでは保守的に保護する。
+    rollback_terminal_protected = rollback_terminal and (
+        not current_hash or existing_hash == current_hash
+    )
     if not existing_has_file:
         replace = True
     elif existing_live is None:
         replace = True
+    elif rollback_terminal_protected:
+        replace = False
     elif existing_rejected:
         replace = True
     elif current_hash and existing_hash == current_hash:
@@ -1652,7 +1663,7 @@ PY
 _branch_transition_after_improve() {
 	local base_hash="$1" new_hash="$2"
 	[ -n "$new_hash" ] || return 1
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "$new_hash" >/dev/null 2>&1 || true
 	python3 - "$ACTIVE_BRANCH_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$base_hash" "$new_hash" "$(date +%s)" <<'PY' 2>/dev/null
 import json
 import math
@@ -3535,7 +3546,7 @@ check_regression() {
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash
 	strategy_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "unknown")
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "$strategy_hash" >/dev/null 2>&1 || true
 
 	local result
 	result=$(
@@ -5401,7 +5412,7 @@ PY
 				log "[CURRENT-RUN] rollback seed missing -> reset: hash=${rolled_hash}"
 			fi
 		fi
-		(_refresh_best_strategy_anchor "" >/dev/null 2>&1) &
+		(_refresh_best_strategy_anchor "$rolled_hash" >/dev/null 2>&1) &
 		_wait_pid_with_timeout "$!" "${ROLLBACK_ANCHOR_REFRESH_TIMEOUT_SEC:-30}" "rollback_anchor_refresh" || true
 		if [ -n "$rollback_analysis_summary" ]; then
 			{
