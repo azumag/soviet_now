@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import analyze_board
 import strategy
 import strategy_runner
 
@@ -1149,6 +1150,88 @@ class ContactShotTraceTest(unittest.TestCase):
 
         self.assertEqual(result["x"], 3.0)
         self.assertEqual(result["contact_shot_trace"], trace)
+
+
+class ContactShotOcclusionFallbackTest(unittest.TestCase):
+    """issue #890 target_occluded: an occluded best pair must not end the search."""
+
+    def test_occluded_primary_pair_falls_back_to_next_pair(self):
+        pieces = [
+            piece("russia", 15, -2.0, -2.7, 1.35),
+            # Best-score T12 pair — fully occluded: no candidate hits either
+            # member, so both directions of _lane_for return None.
+            piece("t12-a-left", 12, 0.0, -2.0, 0.9),
+            piece("t12-a-right", 12, 2.0, -1.8, 0.9),
+            # Lower-score T12 pair — has a confirmed safe lane.
+            piece("t12-b-left", 12, -2.5, -2.5, 0.9),
+            piece("t12-b-right", 12, 2.5, -2.5, 0.9),
+        ]
+        results = [
+            candidate(1.0, landing_hit_id="blocker"),
+            candidate(-1.0, landing_hit_id="russia"),
+            candidate(3.0, landing_hit_id="t12-b-right"),
+            candidate(0.0),
+        ]
+
+        selected = strategy._select_post_russia_contact_candidate(
+            pieces, results, 10, 0.5
+        )
+
+        self.assertIsNotNone(selected)
+        result, reason = selected
+        self.assertEqual(result["x"], 3.0)
+        self.assertEqual(reason, "POST_RUSSIA_T12_CONTACT_SHOT")
+
+    def test_all_pairs_occluded_still_returns_none(self):
+        pieces = [
+            piece("russia", 15, -2.0, -2.7, 1.35),
+            piece("t12-a-left", 12, 0.0, -2.0, 0.9),
+            piece("t12-a-right", 12, 2.0, -1.8, 0.9),
+            piece("t12-b-left", 12, -2.5, -2.5, 0.9),
+            piece("t12-b-right", 12, 2.5, -2.5, 0.9),
+        ]
+        results = [
+            candidate(1.0, landing_hit_id="blocker"),
+            candidate(-1.0, landing_hit_id="russia"),
+            candidate(0.0),
+        ]
+
+        self.assertIsNone(
+            strategy._select_post_russia_contact_candidate(
+                pieces, results, 10, 0.5
+            )
+        )
+
+
+class ContactShotLaneSamplingTest(unittest.TestCase):
+    """issue #890 x_step_shortage: fine lane samples near push-shot x."""
+
+    def _pieces(self):
+        return [
+            piece("russia", 15, -2.0, -2.7, 1.35),
+            piece("t12-left", 12, 0.13, -2.0, 0.87),
+            piece("t12-right", 12, 2.33, -1.5, 0.87),
+        ]
+
+    def test_lane_samples_added_around_push_lanes(self):
+        xs = analyze_board.build_sample_xs(self._pieces(), 10, None, 0.5)
+        # t12-left pushes left (partner is to its right):
+        # lane_x = 0.13 - (0.87 + max(0.35, 0.5)) = -1.24, off the 0.2 base grid.
+        self.assertIn(-1.24, xs)
+        self.assertIn(-1.29, xs)
+        self.assertIn(-1.19, xs)
+        # t12-right pushes right: lane_x = 2.33 + 1.37 = 3.70 -> clipped,
+        # only the in-range tail of the window survives.
+        self.assertIn(3.0, xs)
+
+    def test_no_lane_samples_below_next_type_gate(self):
+        xs = analyze_board.build_sample_xs(self._pieces(), 5, None, 0.5)
+        self.assertNotIn(-1.24, xs)
+        self.assertNotIn(-1.29, xs)
+
+    def test_no_lane_samples_without_next_r(self):
+        xs = analyze_board.build_sample_xs(self._pieces(), 10, None, None)
+        self.assertNotIn(-1.24, xs)
 
 
 if __name__ == "__main__":
