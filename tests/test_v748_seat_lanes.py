@@ -64,7 +64,11 @@ class V748SeatLaneTests(unittest.TestCase):
         fx = _load("v748_tight_margin_nofire_1_turn76.json")
         x, reason, chosen, an = _pipeline(_gs(fx))
         self.assertNotIn("SEAT_LANE", reason)
-        self.assertLessEqual(abs(x - fx["base_x"]), 0.011)
+        # soviet_now#941: this fixture's old base_x (-1.78) depended on the
+        # visual same-country fallback moving from the safe wall lane into a
+        # tight-margin unconfirmed NO lane. That fallback is intentionally
+        # suppressed now, so the pipeline keeps the safe x=-2.8 decision.
+        self.assertLessEqual(abs(x - (-2.8)), 0.011)
 
 
 if __name__ == "__main__":
