@@ -70,6 +70,71 @@ test('diagnostics expose lone-exposed burial fields additively', () => {
   assert.equal(typeof quiet.diagnostics.pairLaneBurials, 'number', 'existing fields unchanged');
 });
 
+// Distilled from the real game_0022 turn 10 board (2026-12-04
+// production history): the recorded/replayed decision drops next type 3 at x=2.75, which
+// merges once (type 3 + type 3 -> type 4) and the merged piece comes to rest
+// on an exposed lone type-1 piece. loneExposedBurialCount() exempts any move
+// with merges > 0 because an immediate merge is guaranteed progress, not a
+// burial placement, while burial_evidence countLoneExposedBurials() keeps its
+// raw geometric meaning and still counts 1 here. This pins the merge
+// exemption so a future change cannot silently demote merge moves as burials.
+const GAME_0022_TURN10_PIECES = [
+  { type: 6, x: 1.57, y: -0.18, r: 0.47, confidence: 0.45 },
+  { type: 6, x: -2.81, y: -0.32, r: 0.47, confidence: 0.45 },
+  { type: 7, x: 1.78, y: -0.67, r: 0.559, confidence: 0.8208186936764982 },
+  { type: 5, x: 0.63, y: 0.08, r: 0.414, confidence: 0.8007424073157494 },
+  { type: 6, x: -0.03, y: -0.37, r: 0.47, confidence: 0.45 },
+  { type: 3, x: 3.16, y: -0.58, r: 0.316, confidence: 0.8150407496444022 },
+  { type: 2, x: 0.97, y: -0.75, r: 0.259, confidence: 0.8095129344035762 },
+  { type: 2, x: -0.14, y: -0.9, r: 0.259, confidence: 0.45 },
+  { type: 1, x: 2.62, y: -0.81, r: 0.207, confidence: 0.8045489545478401 },
+  { type: 1, x: -0.85, y: -0.21, r: 0.207, confidence: 0.7588188298000014 },
+  { type: 1, x: -0.95, y: 0.27, r: 0.207, confidence: 0.45 },
+  { type: 1, x: -2.01, y: -0.63, r: 0.207, confidence: 0.45 },
+  { type: 3, x: -2, y: -0.95, r: 0.316, confidence: 0.45 },
+];
+// The recorded garbage mask is a uniform 28-column wall at top=-1.1956.
+const GAME_0022_TURN10_COLUMNS = Array.from({ length: 28 }, (_, i) => {
+  const left = -3.5 + i * 0.25;
+  return { left, right: left + 0.25, top: -1.1955555555555555 };
+});
+const game0022Turn10Board = () => {
+  const next = { type: 3, r: TYPE_RADII[3], confidence: 0.82 };
+  const following = { type: 6, r: TYPE_RADII[6], confidence: 0.84 };
+  return board(GAME_0022_TURN10_PIECES.map(p => ({ ...p })), next, {
+    nextPieces: [next, following],
+    garbage: { ratio: 0.3223577235772358, height: -1.1955555555555555, gauge: 0, columns: GAME_0022_TURN10_COLUMNS },
+  });
+};
+
+test('merge-exempt collateral burial: an immediate merge is not demoted even when raw geometry counts a burial (game_0022 turn 10)', () => {
+  const pieces = GAME_0022_TURN10_PIECES.map(p => ({ ...p }));
+  const next = { type: 3, r: TYPE_RADII[3], confidence: 0.82 };
+  const decision = decide(game0022Turn10Board());
+  assert.ok(decision.diagnostics.merges > 0,
+    `expected the recorded merge move to be taken, got x=${decision.x} merges=${decision.diagnostics.merges}`);
+  assert.equal(decision.diagnostics.loneExposedBurials, 0,
+    'merge moves are exempt from lone-exposed burial ranking');
+  const raw = countLoneExposedBurials(
+    simulateDrop(pieces, next, decision.x, GAME_0022_TURN10_COLUMNS),
+    pieces,
+    exposedPairLanes(pieces),
+  );
+  assert.ok(raw >= 1,
+    'raw geometric baseline must still count the collateral burial (evidence meaning unchanged)');
+});
+
+test('a low-confidence lone piece does not trigger lone-exposed burial avoidance', () => {
+  const lone = confidence => [piece(9, 0, FLOOR + TYPE_RADII[9], { confidence })];
+  const next = piece(5);
+  const confident = decide(board(lone(0.9), next));
+  assert.equal(confident.diagnostics.loneExposedBurialAvoided, true);
+  const uncertain = decide(board(lone(0.5), next));
+  assert.equal(uncertain.diagnostics.loneExposedBurials, 0);
+  assert.equal(uncertain.diagnostics.loneExposedBurialAvoided, false,
+    'certainty < 0.6 pieces are not exposed, so no burial candidate exists to avoid');
+});
+
 test('burial_evidence replay counts lone-exposed burial on every move turn, not only lane turns', () => {
   const loneState = pieces => ({
     state: 'MOVE', pieces, next: piece(5), nextPieces: [piece(5)], hold: null, canHold: false,
