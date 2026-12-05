@@ -70,8 +70,8 @@ test('diagnostics expose lone-exposed burial fields additively', () => {
   assert.equal(typeof quiet.diagnostics.pairLaneBurials, 'number', 'existing fields unchanged');
 });
 
-// Distilled from the real game_0022 turn 10 board (2026-10 production
-// history): the recorded/replayed decision drops next type 3 at x=2.75, which
+// Distilled from the real game_0022 turn 10 board (2026-12-04
+// production history): the recorded/replayed decision drops next type 3 at x=2.75, which
 // merges once (type 3 + type 3 -> type 4) and the merged piece comes to rest
 // on an exposed lone type-1 piece. loneExposedBurialCount() exempts any move
 // with merges > 0 because an immediate merge is guaranteed progress, not a
