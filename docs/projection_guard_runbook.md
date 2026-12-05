@@ -58,6 +58,16 @@ source する。**本番の git-less projection では判定不能を許可に�
 3. PR → CI green → main merge → docich `games/soviet_now` gitlink advance →
    production deploy。以降の improve は reviewed bytes を起点に再開する。
 
+### rollback episode の confirmation 勝者
+
+rollback episode で confirmation に勝った候補も、未 review のまま live へは入れない。
+projection guard が rc=3 で拒否した場合は、2026-12-05 以降は apply 基盤故障ではなく
+`upstream_pending` terminal として扱う。gate が quarantine した bytes を上記の PR 手順で
+upstream し、merge / gitlink advance / deploy が済むまでは同じ control で rollback
+episode を再開しない。control が別戦略へ変わった場合は latch を外して通常の退行検知へ
+戻る。atomic apply helper 不在・copy 失敗・hash 不一致などの運用故障は従来どおり
+apply rejection として扱い、2連続で episode を `infrastructure_failed` に止める。
+
 ## 本番 (production projection) への適用
 
 strict layer により、本番 projection では **.env の設定なしで enforce_reviewed** が

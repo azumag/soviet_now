@@ -418,8 +418,12 @@ def _select_post_russia_contact_candidate(
 
 
     pair_types = (15,) if type15_count >= 2 else (14, 13, 12)
-    selected_pair = None
-    selected_type = None
+    # issue #890 target_occluded 対策: 従来は pair_type ごとに最良 1 ペアだけを
+    # 見て、そこが全レーン遮蔽されると即座に棄却していた。同 type 内の次点ペアと
+    # 次の pair_type へ順にフォールバックし、確証ある安全レーンが見つかるまで
+    # 探索する（安全条件 landing_hit_id / merge_grade / deadline / margin は
+    # _lane_for と safe_no_merge の定義どおり一切緩めない）。
+    ordered_options = []
     for pair_type in pair_types:
         same_type = [
             piece for piece in pieces
@@ -446,21 +450,25 @@ def _select_post_russia_contact_candidate(
                 pair_options.append(
                     (gap + max(0.0, pair_top - 1.15) * 0.35, pair_top, first, second)
                 )
-        if pair_options:
-            _, _, first, second = min(pair_options, key=lambda item: item[:2])
-            selected_pair = (first, second)
-            selected_type = pair_type
-            break
+        pair_options.sort(key=lambda item: item[:2])
+        for _, _, first, second in pair_options:
+            ordered_options.append((pair_type, first, second))
 
-    if selected_pair is None:
+    # ペア候補の総当たり上限。通常は先頭ペアで決まるため、フォールバックが
+    # 必要な局面だけ数ペア余分に評価する。
+    _MAX_PAIR_ATTEMPTS = 6
+    if not ordered_options:
         return None
+    _, primary_first, primary_second = ordered_options[0]
 
-    first, second = selected_pair
-    # The higher piece is normally less buried.  At equal height, choose the
-    # outer piece so the wall-side impact pushes material toward board center.
-    first_key = (_as_float(first.get("y"), -10.0), abs(_as_float(first.get("x"), 0.0)))
-    second_key = (_as_float(second.get("y"), -10.0), abs(_as_float(second.get("x"), 0.0)))
-    target, other = (first, second) if first_key >= second_key else (second, first)
+    def _pair_target_other(first, second):
+        # The higher piece is normally less buried.  At equal height, choose
+        # the outer piece so the wall-side impact pushes toward board center.
+        first_key = (_as_float(first.get("y"), -10.0), abs(_as_float(first.get("x"), 0.0)))
+        second_key = (_as_float(second.get("y"), -10.0), abs(_as_float(second.get("x"), 0.0)))
+        return (first, second) if first_key >= second_key else (second, first)
+
+    target, other = _pair_target_other(primary_first, primary_second)
 
     safe_no_merge = [
         candidate for candidate in results
@@ -528,10 +536,19 @@ def _select_post_russia_contact_candidate(
     # New analyzer results expose the first shape-aware collision target.
     # Require the setup drop to actually hit the mobile piece.  When the
     # primary member has no confirmed lane, pushing the partner toward it
-    # closes the same gap — try both directions before giving up.
-    selected = _lane_for(target, other)
-    if selected is None:
-        selected = _lane_for(other, target)
+    # closes the same gap — try both directions before giving up.  When the
+    # whole pair is occluded (issue #890 target_occluded), fall through to
+    # the next-best pair options instead of rejecting immediately.
+    selected = None
+    selected_type = None
+    for option_type, option_first, option_second in ordered_options[:_MAX_PAIR_ATTEMPTS]:
+        option_target, option_other = _pair_target_other(option_first, option_second)
+        selected = _lane_for(option_target, option_other)
+        if selected is None:
+            selected = _lane_for(option_other, option_target)
+        if selected is not None:
+            selected_type = option_type
+            break
 
     if selected is None:
         if any("landing_hit_id" in candidate for candidate in safe_no_merge):
@@ -559,6 +576,8 @@ def _select_post_russia_contact_candidate(
         )
         if abs(_as_float(selected.get("x"), 0.0) - shot_x) > 0.75:
             return None
+        # 旧ペイロード互換フォールバックは最良ペア固定で発火する。
+        selected_type = ordered_options[0][0]
 
     if selected_type == 15:
         reason = "SOVIET_T15_CONTACT_SHOT"

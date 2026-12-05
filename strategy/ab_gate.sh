@@ -217,8 +217,30 @@ _ab_start_from_bundle_locked() {
 	# 実験の正準指標と判定規則を開始時に固定する。途中の .env 変更で事前登録を
 	# 書き換えない。旧 state は tools/ab_decide.py が legacy としてそのまま再生する。
 	primary=$(_ab_env_value AB_GATE_PRIMARY)
+	# issue #866: score を主要指標に選べる (eval|score のみ受理。typo は eval へ。
+	# 未知値を state に書くと state_primary が黙って legacy score へ倒すため)。
+	case "$primary" in "" | eval | score) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → eval"; primary="eval" ;; esac
 	[ -n "$primary" ] || primary="eval"
 	primary_sd=$(_ab_env_value AB_GATE_SD)
+	# issue #866: AB_GATE_SD 未指定なら開始時に帳簿から per-game SD を実測較正する
+	# (tools/ab_calibrate.py。eval は現行 objective schema version の行のみ使用し、
+	# 旧スケールの固定値を閾値にしない)。明示指定は較正より優先。較正不能時は
+	# primary_sd を空のまま残し、primary_sd_source で判別できるようにする。
+	local primary_sd_source="" primary_calib=""
+	if [ -n "$primary_sd" ]; then
+		primary_sd_source="env"
+	else
+		local _ab_root="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+		primary_calib=$(python3 "$_ab_root/tools/ab_calibrate.py" --primary "$primary" --json 2>/dev/null || echo "")
+		local _cal_sd
+		_cal_sd=$(printf '%s' "$primary_calib" | python3 -c 'import sys,json; d=json.load(sys.stdin); v=(d.get(sys.argv[1]) or {}).get("sd"); print("" if v is None else v)' "$primary" 2>/dev/null || echo "")
+		if [ -n "$_cal_sd" ]; then
+			primary_sd="$_cal_sd"
+			primary_sd_source="measured"
+		else
+			primary_sd_source="unmeasured_default"
+		fi
+	fi
 	looks=$(_ab_env_value AB_GATE_LOOKS)
 	[ -n "$looks" ] || looks="19,37"
 	maxb=$(_ab_env_value AB_GATE_MAX_BLOCKS)
@@ -228,7 +250,7 @@ _ab_start_from_bundle_locked() {
 	rm -f "$AB_ABORT_FILE"
 	: >"$AB_GAMES_FILE"
 	AB_A_BUNDLE="$bundle_a" AB_B_BUNDLE="$bundle_b" \
-		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" <<'PY' || return 1
+		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" "$primary_sd_source" "$primary_calib" <<'PY' || return 1
 import json, os, sys, time
 
 def _count(p):
@@ -264,6 +286,16 @@ def _looks(v):
     except Exception:
         return [19, 37]
 
+def _calibration_detail(raw, primary):
+    try:
+        d = json.loads(raw) if raw else {}
+        return (d.get(primary) or None) if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+_cal_detail = _calibration_detail(sys.argv[16] if len(sys.argv) > 16 else "",
+                                  sys.argv[10] if len(sys.argv) > 10 else "")
+
 # 2026-08-31 の合成 A/A 較正: 旧 k>=6/UCB90 は帰無でも score 37.5%、
 # merges_per_turn 41.2% を誤停止。新規 A/B は k>=10/UCB99 に固定する。
 # rule v3 (2026-10-26): T15 到達ガードを件数差 (B < A-1) から片側 Fisher (p<0.05) に変更。
@@ -294,6 +326,9 @@ st = {"a_hash": sys.argv[2], "b_hash": sys.argv[3], "pattern": sys.argv[4], "alt
       # 判定・表示が使う正準指標 (eval | score) と per-game SD。全ツールがこれを読む。
       "primary": (sys.argv[10] if len(sys.argv) > 10 else "") or "eval",
       "primary_sd": _num(sys.argv[11] if len(sys.argv) > 11 else ""),
+      # issue #866: SD の出所を明示 (env 明示 / 帳簿実測 / 未較正で指標別既定)。
+      "primary_sd_source": sys.argv[15] if len(sys.argv) > 15 else "",
+      "primary_calibration": _cal_detail,
       "decision_rule_version": 3, "decision_rule": decision_rule,
       # 腕ごとの追加環境変数 ("KEY=VALUE KEY2=VALUE2"、既定は空)。解析器モード等の A/B に使う。
       "a_env": os.environ.get("AB_A_ENV", ""), "b_env": os.environ.get("AB_B_ENV", ""),
@@ -304,7 +339,7 @@ PY
 	./set_toggle.sh REGRESSION_DISABLED=1 >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_ALT_STRATEGY=$AB_ALT_FILE" >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_PATTERN=$pattern" >/dev/null 2>&1 || { log "[AB] set_toggle 失敗"; return 1; }
-	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} rule=v2:k10/UCB99"
+	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} primary=$primary sd=${primary_sd:-default}($primary_sd_source) rule=v2:k10/UCB99"
 	command -v _ab_status_publish_async >/dev/null 2>&1 && _ab_status_publish_async "start"
 	return 0
 }
@@ -353,9 +388,47 @@ _ab_append_change_log() {
 	fi
 }
 
+
+# rollback episode の候補が confirmation に勝った後で projection guard に
+# 止められた場合は、gate が quarantine した bytes を reviewed deploy 経路へ
+# 引き渡す正常な terminal として扱う。live は A のまま変えず、性能敗北や
+# apply基盤故障とも区別する。rollback実験でなければ fail-closed のまま返す。
+_ab_handle_rollback_upstream_handoff() {
+	local detail="$1"
+	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		command -v _rollback_episode_note_upstream_handoff >/dev/null 2>&1 && _rollback_episode_note_upstream_handoff "$b" "$detail" || true
+		winner="A"
+		win_hash="$a"
+		rollback_apply_failure=1
+		reason="${reason};rollback_upstream_pending:${detail}"
+		log "[AB] rollback episode候補は confirmation 通過済みだが未reviewのため live へは入れない → quarantine を reviewed deploy 経路へ引き渡し: ${b:0:12} ($detail)"
+		return 0
+	fi
+	return 1
+}
+
+# rollback episode の候補が confirmation に勝った後で本番 apply gate/applyに
+# 拒否された場合は、性能敗北と区別して候補だけを外し、通常の finish(A) 後処理へ
+# 進める。projection guard の reviewed deploy handoff は上の専用経路を使い、
+# ここでは apply helper不在・atomic copy失敗・hash不一致などの運用故障だけを扱う。
+# rollback実験でなければ従来どおり fail-closed のまま返す。
+_ab_handle_rollback_apply_failure() {
+	local detail="$1"
+	if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		command -v _rollback_episode_note_apply_rejection >/dev/null 2>&1 && _rollback_episode_note_apply_rejection "$b" "$detail" || true
+		winner="A"
+		win_hash="$a"
+		rollback_apply_failure=1
+		reason="${reason};rollback_apply_rejected:${detail}"
+		log "[AB] rollback episode候補は apply 拒否のため採用できない → 性能敗北とは別に除外: ${b:0:12} ($detail)"
+		return 0
+	fi
+	return 1
+}
+
 # A/B を終了し、勝者を root にする (B) か棄却する (A)。記録は tmp/history へ移動。
 _ab_finish() {
-	local winner="$1" reason="${2:-}" a b ts win_hash root_after change_log_base=""
+	local winner="$1" reason="${2:-}" a b ts win_hash root_after change_log_base="" rollback_apply_failure=0
 	[ "$winner" = "A" ] || [ "$winner" = "B" ] || { log "[AB] finish: winner は A|B"; return 1; }
 	[ -f "$AB_STATE_FILE" ] || { log "[AB] finish: 状態なし"; return 1; }
 	a=$(_ab_state_get a_hash)
@@ -414,24 +487,52 @@ _ab_finish() {
 		if [ -d "$AB_ALT_HELPERS_DIR" ]; then
 			if ! command -v strategy_runtime_atomic_apply_bundle_then >/dev/null 2>&1; then
 				log "[AB] bundle apply unavailable → B採用 fail-closed (docich#2487)"
-				return 1
+				_ab_handle_rollback_apply_failure "bundle_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
-				"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
-				"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" ||
-				{ log "[AB] root+helpers 差し替え失敗 (projection guard or apply)"; return 1; }
+			local bundle_apply_rc=0
+			if [ "$winner" = "B" ]; then
+				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
+					"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
+					"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" || bundle_apply_rc=$?
+			fi
+			if [ "$bundle_apply_rc" -ne 0 ]; then
+				log "[AB] root+helpers 差し替え失敗 (projection guard or apply, rc=${bundle_apply_rc})"
+				if [ "$bundle_apply_rc" -eq "${_STRATEGY_RUNTIME_GUARD_REFUSED:-3}" ] \
+					&& _ab_handle_rollback_upstream_handoff "bundle_projection_guard_refused"; then
+					:
+				else
+					_ab_handle_rollback_apply_failure "bundle_apply_rejected" || return 1
+				fi
+			fi
 		else
 			if ! command -v strategy_runtime_atomic_apply >/dev/null 2>&1; then
 				log "[AB] atomic apply unavailable → B採用 fail-closed (docich#2487)"
-				return 1
+				_ab_handle_rollback_apply_failure "atomic_apply_unavailable" || return 1
 			fi
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
-			AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" ||
-				{ log "[AB] root 差し替え失敗 (projection guard or apply)"; return 1; }
+			local atomic_apply_rc=0
+			if [ "$winner" = "B" ]; then
+				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" || atomic_apply_rc=$?
+			fi
+			if [ "$atomic_apply_rc" -ne 0 ]; then
+				log "[AB] root 差し替え失敗 (projection guard or apply, rc=${atomic_apply_rc})"
+				if [ "$atomic_apply_rc" -eq "${_STRATEGY_RUNTIME_GUARD_REFUSED:-3}" ] \
+					&& _ab_handle_rollback_upstream_handoff "atomic_projection_guard_refused"; then
+					:
+				else
+					_ab_handle_rollback_apply_failure "atomic_apply_rejected" || return 1
+				fi
+			fi
 		fi
+		if [ "$winner" = "B" ]; then
 		root_after=$(_ab_hash "${STRATEGY_FILE:-strategy.py}")
-		[ "$root_after" = "$b" ] || { log "[AB] 差し替え後 hash 不一致 ($root_after != $b)"; return 1; }
+		if [ "$root_after" != "$b" ]; then
+			log "[AB] 差し替え後 hash 不一致 ($root_after != $b)"
+			_ab_handle_rollback_apply_failure "apply_hash_mismatch" || return 1
+		fi
+		fi
+		if [ "$winner" = "B" ]; then
 		if [ -n "$change_log_base" ]; then
 			_ab_append_change_log "$winner" "$reason" "$a" "$b" "$change_log_base"
 		else
@@ -470,6 +571,7 @@ json.dump({"a_hash": sys.argv[2], "b_hash": sys.argv[3], "reason": sys.argv[4],
 PY
 		fi
 		log "[AB] finish: B 採用 root=${b:0:12} (revert=${a:0:12}) reason=$reason"
+		fi
 	else
 		win_hash="$a"
 		if [ -n "$b" ] && ! grep -qx "$b" "$AB_REJECTED_FILE" 2>/dev/null; then
@@ -494,8 +596,25 @@ PY
 		done
 		command -v _clear_accumulated_data >/dev/null 2>&1 && _clear_accumulated_data >/dev/null 2>&1 || true
 	fi
-	command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
-	command -v _promote_current_strategy_to_anchor >/dev/null 2>&1 && _promote_current_strategy_to_anchor "$win_hash" >/dev/null 2>&1 || true
+	if [ "$winner" = "B" ] && command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 && _rollback_episode_state_is_experiment; then
+		# rollback候補は過去成績をseedしない。confirmation標本で勝ったことが採用根拠なので、
+		# 採用後のcurrent_runもfresh標本だけで育てる。
+		if command -v _reset_current_strategy_run >/dev/null 2>&1; then
+			_reset_current_strategy_run "$win_hash" >/dev/null 2>&1 || true
+			log "[AB] rollback episode adopt: current_run fresh reset hash=${win_hash:0:12}"
+		else
+			command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
+		fi
+	elif [ "$rollback_apply_failure" = "1" ]; then
+		# apply不可でAに残っただけなので、Aの勝利としてcurrent_runを巻き戻したり
+		# anchorへ昇格したりしない。Aの計測は継続させる。
+		log "[AB] rollback apply rejection: current_run/anchor update skipped for A=${a:0:12}"
+	else
+		command -v _seed_current_strategy_run_from_rolling >/dev/null 2>&1 && _seed_current_strategy_run_from_rolling "$win_hash" >/dev/null 2>&1 || true
+	fi
+	if [ "$rollback_apply_failure" != "1" ]; then
+		command -v _promote_current_strategy_to_anchor >/dev/null 2>&1 && _promote_current_strategy_to_anchor "$win_hash" >/dev/null 2>&1 || true
+	fi
 	command -v _refresh_best_strategy_anchor >/dev/null 2>&1 && _refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
 	# 時間順ゲートは開始前の設定へ (gate 運用中は 1 のまま = 事実上無効)
 	local reg_before
@@ -513,6 +632,9 @@ st.update({"winner": sys.argv[3], "reason": sys.argv[4], "finished_at": time.str
 with open(sys.argv[5], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(st, ensure_ascii=False) + "\n")
 PY
+	if command -v _rollback_episode_after_finish >/dev/null 2>&1; then
+		_rollback_episode_after_finish "$winner" "$a" "$b" "$reason" || true
+	fi
 	# A queued candidate belongs to the next cycle; never delete it here.
 	# Retire state last: its presence blocks improvement until cleanup is done.
 	mv "$AB_GAMES_FILE" "$AB_HISTORY_DIR/ab_${ts}_games.jsonl" || return 1
@@ -527,6 +649,11 @@ PY
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
 	[ -f "$AB_STATE_FILE" ] && return 0
+	# rollback episode active時は、空いている candidate slotへ次のrollback候補を補充する。
+	# 改善候補が既に入っている場合は上書きせず、通常候補の実験を先に終える。
+	if command -v _rollback_episode_prepare_candidate >/dev/null 2>&1; then
+		_rollback_episode_prepare_candidate || true
+	fi
 	_ab_gate_candidate_pending || return 0
 	local base root cand
 	base=$(_ab_meta_get base_hash)
@@ -567,6 +694,9 @@ PY
 	pattern=$(_ab_env_value SOREN_AB_PATTERN)
 	[ -n "$pattern" ] || pattern="ABBA"
 	if _ab_start_from_bundle "$AB_CANDIDATE_DIR" "$pattern"; then
+		if command -v _rollback_episode_tag_state >/dev/null 2>&1; then
+			_rollback_episode_tag_state || true
+		fi
 		_ab_gate_release_prediction_boundary
 		mkdir -p "$AB_HISTORY_DIR"
 		mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
@@ -576,6 +706,9 @@ PY
 		if [ "$start_rc" -eq 75 ]; then
 			log "[AB-GATE] 改善起動と競合中 → 候補を保持して次の境界へ延期"
 			return 0
+		fi
+		if [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; then
+			command -v _rollback_episode_mark_eliminated >/dev/null 2>&1 && _rollback_episode_mark_eliminated "$cand" "ab_start_failed" >/dev/null 2>&1 || true
 		fi
 		log "[AB-GATE] A/B 開始失敗 → 候補を破棄"
 		rm -rf "$AB_CANDIDATE_DIR"

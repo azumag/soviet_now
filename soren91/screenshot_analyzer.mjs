@@ -14,6 +14,13 @@ import { gateObservation, usableCalibration } from './observation_guard.mjs';
 import { detectHudPieces, detectCurrentPiece, extractSpriteComponents,
   classifySpriteComponent } from './sprite_perception.mjs';
 
+// A located cursor whose type could not be assigned. Its pixels are still the
+// controllable piece, never physical occupancy. Clipped / un-isolated
+// components are excluded on purpose: they may overlap the HUD line or a real
+// supported piece.
+const UNTYPED_CURRENT_REASONS = new Set(['ambiguous-flag', 'empty-sprite',
+  'single-colour-fragment', 'invalid-sprite', 'no-templates']);
+
 // ピースタイプごとの半径 (ゲーム座標単位)
 // 型番号 → 半径のマッピング (ゲーム内データから抽出)
 const TYPE_RADII = {
@@ -221,26 +228,44 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
     return gateObservation({ state: sceneState === 'MOVE' ? 'DROP' : sceneState,
       pieces: [], next: null, nextPieces: [null, null, null], hold: null,
       garbage: { ratio: 0, height: -5, gauge: 0, columns: [] }, rank: null,
-      confidence: 0, perception: { reason: 'uncalibrated' }, }, calibration);
+      confidence: 0, lossOverlay: false, currentDetection: null,
+      perception: { reason: 'uncalibrated' }, }, calibration);
   }
   const state = sceneState === 'MOVE' && hasReadyBanner(data, width, height, calibration) ? 'WAITING' : sceneState;
+  // A finished round keeps a dark-red overlay above the deadline while the
+  // result screen is still pending. The state stays MOVE/DROP (the round-end
+  // transition is unchanged); only the bounded escape reads this signal so it
+  // never blind-drops onto a board that is already over.
+  const lossOverlay = state === 'WAITING' ? false : detectLossOverlay(data, width, height, calibration);
 
   // The controllable piece is in the arena above the deadline, independently
   // of the three horizontal future icons in the HUD. Only its identified
   // pixels are removed from physical occupancy; high stack pieces remain.
   const currentObservation = state === 'MOVE'
     ? detectCurrentPiece(data, width, height, calibration) : null;
+  // Persist why the controllable piece was or was not identified. The bounded
+  // escape only sees `unknown-current`; without this field a live recognition
+  // stall cannot be diagnosed from saved history (missing vs clipped vs not
+  // isolated all have different causes). Observability only, no decision use.
+  const currentDetection = state === 'MOVE' ? (currentObservation?.reason ?? null) : null;
   const current = canonicalPreview(currentObservation?.piece);
   if (current && Number.isFinite(currentObservation?.component?.centerY)) {
     current.y = -5 + (board.bottom - currentObservation.component.centerY) / board.height * 8.32;
   }
-  const excludedPixels = current && currentObservation?.component?.pixels
+  // 2026-12-02: an untyped cursor (ambiguous flag match) left its colour
+  // fragments in physical occupancy — 3-4 fake pieces at y≈4.0-4.6 that made
+  // every candidate look fatal (risk=2, games 10 and 12). Subtract the located
+  // sprite in that case too; the type stays unknown for the strategy.
+  const untypedCurrent = !current && !currentObservation?.sideContact
+    && UNTYPED_CURRENT_REASONS.has(currentObservation?.reason);
+  const excludedPixels = (current || untypedCurrent) && currentObservation?.component?.pixels
     ? new Set(currentObservation.component.pixels) : null;
 
   // 2. 物理盤面のピース検出
-  const pieces = state === 'MOVE' || state === 'DROP'
+  const detectedPieces = state === 'MOVE' || state === 'DROP'
     ? detectPieces(data, width, height, calibration, excludedPixels)
     : [];
+  const pieces = dropCursorFragments(detectedPieces, currentObservation?.component, board);
 
   const hudObservation = state === 'MOVE'
     ? detectHudPieces(data, width, height, calibration) : null;
@@ -289,6 +314,8 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
     holdObservedEmpty: hudObservation?.holdObservedEmpty === true,
     garbage,          // { ratio: 0-1, height: ゲーム座標でのおじゃまの高さ, gauge: 0-1 おじゃまゲージレベル }
     confidence: Math.round(confidence * 100) / 100,
+    lossOverlay,
+    currentDetection,
   }, calibration);
 }
 
@@ -507,6 +534,69 @@ function detectGameState(data, width, height, board) {
   }
 
   return 'WAITING';
+}
+
+/**
+ * 敗北オーバーレイ（盤面上部の暗赤色帯）を検出する。
+ *
+ * ゲーム終了直後は現在ピースが無く、ランキング画面が届くまで数秒かかる。
+ * この待機フレームを `unknown-current`（認識保留）と誤認すると bounded escape が
+ * 終了済みの盤面へ盲目投下してしまう（2026-11-27 の実測: escape 12回中5回）。
+ * 状態遷移は変えず、escape の入力を止めるためだけの補助信号として返す。
+ *
+ * 通常プレイの deadline 帯は暗い中立色で、暗赤色の比率は 0.01-0.11。
+ * 敗北フレームは 0.88-1.00 だったため、保守的に 0.6 以上で判定する。
+ */
+export function detectLossOverlay(data, width, height, calibration) {
+  const board = calibration?.board;
+  const arena = calibration?.arena || board;
+  if (!board || !arena) return false;
+  if (![board.left, board.right, board.top, board.bottom, arena.top].every(Number.isFinite)) return false;
+  if (!data || !Number.isInteger(width) || !Number.isInteger(height)
+      || data.length !== width * height * 4) return false;
+  const left = Math.round(board.left + 3);
+  const right = Math.round(board.right - 3);
+  const top = Math.round(arena.top + 2);
+  const bottom = Math.round(board.top - 2);
+  if (!(right - left >= 8 && bottom - top >= 4)) return false;
+
+  let darkRed = 0;
+  let neutral = 0;
+  let samples = 0;
+  for (let y = top; y < bottom; y += 2) {
+    for (let x = left; x < right; x += 2) {
+      const index = (y * width + x) * 4;
+      const r = data[index];
+      const g = data[index + 1];
+      const b = data[index + 2];
+      const brightness = (r + g + b) / 3;
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      samples += 1;
+      if (r > g + 18 && r > b + 18 && brightness < 150) darkRed += 1;
+      else if (spread < 22 && brightness < 90) neutral += 1;
+    }
+  }
+  if (samples === 0) return false;
+  return darkRed / samples >= 0.6 && neutral / samples <= 0.2;
+}
+
+/**
+ * Colour fragments of the located cursor can survive the pixel exclusion and be
+ * classified as separate board pieces above the deadline (2026-12-02 games 10
+ * and 12: 3-4 fake pieces at y≈4.0-4.6 that made every candidate look fatal).
+ * A piece whose centre lies inside the cursor component and whose top is above
+ * the deadline is part of that sprite, never physical occupancy. Real settled
+ * pieces live below the deadline, so they are never removed here.
+ */
+function dropCursorFragments(pieces, component, board) {
+  const bounds = component?.bounds;
+  if (!bounds || !board?.width || !board?.height) return pieces;
+  const left = (bounds.left - board.left) / board.width * 7 - 3.5;
+  const right = (bounds.right - board.left) / board.width * 7 - 3.5;
+  const top = -5 + (board.bottom - bounds.top) / board.height * 8.32;
+  const bottom = -5 + (board.bottom - bounds.bottom) / board.height * 8.32;
+  return pieces.filter(p => !(p.x >= left && p.x <= right
+    && p.y >= bottom && p.y <= top && p.y + p.r > 3.32));
 }
 
 /**

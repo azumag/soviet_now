@@ -995,13 +995,17 @@ _refresh_best_strategy_anchor() {
 	[ -f "$ROLLING_SCORES_FILE" ] || return 0
 	_backfill_hash_archive_from_known_versions >/dev/null 2>&1 || true
 	local current_hash="${1:-}"
+	# 第2引数は rollback terminal anchor の保護判定だけに使う live hash。
+	# 第1引数 current_hash は従来どおり ranking 除外用なので、本番の退行判定では
+	# live hash を第1引数へ混ぜない（建国優先の現行戦略を候補から外さない）。
+	local live_hash="${2:-$current_hash}"
 	python3 - "$ROLLING_SCORES_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" "$STRATEGY_HASH_ARCHIVE_DIR" "$REJECTED_HASHES_FILE" \
 		"${DIVERSITY_PREMIUM_ENABLED:-0}" "${DIVERSITY_PREMIUM_WEIGHT:-300}" "${EXPLORE_GAP_MAX_RATIO:-0.07}" \
 		"${TABU_ENABLED:-0}" "${TABU_SIGNATURES_FILE:-tmp/state/tabu_signatures.jsonl}" "${TABU_DISTANCE_THRESHOLD:-0.15}" \
 		"${BEHAVIOR_SIGNATURES_FILE:-tmp/state/behavior_signatures.json}" "${LAST_ANCHOR_CHANGE_FILE:-tmp/state/last_anchor_change.md}" \
 		"$(pwd)" "${OBJECTIVE_ANCHOR_PRIORITY_ENABLED:-0}" "${OBJECTIVE_ANCHOR_MIN_COMP_RATIO:-0.90}" "${OBJECTIVE_ANCHOR_MAX_COMP_GAP:-1500}" \
 		"${STRATEGY_HASH_PERMANENT_ARCHIVE_DIR:-strategy_versions_archive/by_hash}" "${WILDCARD_ORIGIN_FILE:-tmp/state/wildcard_origin.json}" \
-		"${OBJECTIVE_FRONTIER_MIN_GAMES:-2}" <<'PY'
+		"${OBJECTIVE_FRONTIER_MIN_GAMES:-2}" "$live_hash" <<'PY'
 import json
 import math
 import os
@@ -1038,6 +1042,7 @@ objective_anchor_max_comp_gap = float(sys.argv[22]) if len(sys.argv) > 22 else 1
 permanent_archive_dir = sys.argv[23] if len(sys.argv) > 23 else ""
 wildcard_origin_file = sys.argv[24] if len(sys.argv) > 24 else ""
 objective_frontier_min_games = int(sys.argv[25]) if len(sys.argv) > 25 else 2
+live_hash = sys.argv[26] if len(sys.argv) > 26 else current_hash
 
 # lib.behavior_signature の import (帯域脱出機構 ON 時のみ必要)
 _compute_signature = None
@@ -1453,10 +1458,21 @@ else:
         _sa_find_path(existing_hash, existing_archive_dirs, archive_is_runtime_stable)
     )
     existing_rejected = bool(existing_hash) and existing_hash in rejected
+    rollback_terminal = bool(existing.get("rollback_episode_terminal"))
+    # rollback episode で archive候補が全敗した terminal anchor は、同じ control が
+    # live の間は rolling の旧成績や rejected 記録で即座に入れ替えない。episodeは
+    # 現在環境のA/Bで候補劣後を確認済みであり、旧rollingだけでCへ戻すと同じ
+    # 粛清カスケードが再発する。control が別戦略へ変わった後は通常の再計算へ戻す。
+    # live_hash が取れない呼び出しでは保守的に保護する。
+    rollback_terminal_protected = rollback_terminal and (
+        not live_hash or existing_hash == live_hash
+    )
     if not existing_has_file:
         replace = True
     elif existing_live is None:
         replace = True
+    elif rollback_terminal_protected:
+        replace = False
     elif existing_rejected:
         replace = True
     elif current_hash and existing_hash == current_hash:
@@ -1652,7 +1668,7 @@ PY
 _branch_transition_after_improve() {
 	local base_hash="$1" new_hash="$2"
 	[ -n "$new_hash" ] || return 1
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "" "$new_hash" >/dev/null 2>&1 || true
 	python3 - "$ACTIVE_BRANCH_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$base_hash" "$new_hash" "$(date +%s)" <<'PY' 2>/dev/null
 import json
 import math
@@ -3511,11 +3527,31 @@ check_regression() {
 		log "[REGRESSION] disabled (REGRESSION_DISABLED=1)"
 		return 1
 	fi
+	# rollback episode 中は control を固定したまま候補トーナメントへ進める。
+	# ここで通常粛清を再発火させると、候補A/B開始前に同じ control が何度も
+	# 粛清されて episode が多重化するため、episode 側が閉じるまで抑制する。
+	if command -v _rollback_episode_active >/dev/null 2>&1 && _rollback_episode_active; then
+		log "[REGRESSION] rollback episode active → 通常粛清を一時停止"
+		return 1
+	fi
+	# apply gate異常で停止した episode は、運用復旧（状態削除または修正deploy）
+	# まで同じ退行で自動再開しない。再開すると残り候補も同じ障害で消える。
+	if command -v _rollback_episode_apply_blocked >/dev/null 2>&1 && _rollback_episode_apply_blocked; then
+		log "[REGRESSION] rollback apply blocked → 運用復旧まで粛清rollbackを停止"
+		return 1
+	fi
+	# confirmation勝者が reviewed deploy 待ちの間も、同じ control で rollback
+	# episode を再開しない。quarantine bytes の PR/deploy が進むか、通常改善で
+	# control が変わるまで待つ latch である。
+	if command -v _rollback_episode_upstream_pending >/dev/null 2>&1 && _rollback_episode_upstream_pending; then
+		log "[REGRESSION] rollback winner upstream pending → reviewed deploy待ちで粛清rollbackを停止"
+		return 1
+	fi
 	# ------------------------
 	_prune_expired_rejected_hashes >/dev/null 2>&1 || true
 	local strategy_hash
 	strategy_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "unknown")
-	_refresh_best_strategy_anchor "" >/dev/null 2>&1 || true
+	_refresh_best_strategy_anchor "" "$strategy_hash" >/dev/null 2>&1 || true
 
 	local result
 	result=$(
@@ -5230,6 +5266,40 @@ PY
 		local rollback_game_num rollback_analysis_summary
 		rollback_game_num=$(cat "$GAME_COUNT_FILE" 2>/dev/null || echo 0)
 
+		# 新規: rollback先を無検証で live へコピーしない。現行 strategy を control
+		# として残し、選ばれた rollback archive を B 候補として既存の
+		# interleaving A/B + independent confirmation へ投入する。候補スロットが
+		# 改善候補で占有中なら episode だけ開始し、次の試合境界で投入する。
+		local rollback_episode_gate_available=0
+		if command -v _ab_gate_enabled >/dev/null 2>&1 && command -v _ab_gate_dry_run >/dev/null 2>&1; then
+			if _ab_gate_enabled && ! _ab_gate_dry_run; then
+				rollback_episode_gate_available=1
+			fi
+		fi
+		if [ "${ROLLBACK_EPISODE_ENABLED:-1}" = "1" ] && [ "$rollback_episode_gate_available" = "1" ] \
+			&& command -v _rollback_episode_write >/dev/null 2>&1 \
+			&& command -v _rollback_episode_emit_candidate >/dev/null 2>&1; then
+			if _rollback_episode_write "$strategy_hash" "$result"; then
+				_rollback_episode_emit_candidate "$strategy_hash" "$rollback_file" "$rollback_hash" "$rollback_note"
+				local episode_emit_rc=$?
+				if [ "$episode_emit_rc" -eq 0 ] || [ "$episode_emit_rc" -eq 75 ]; then
+					REGRESSION_ROLLBACK_DONE=1
+					REGRESSION_ROLLBACK_HASH=""
+					REGRESSION_ROLLBACK_RESULT="$result"
+					log "[REGRESSION] rollback episode開始: control=${strategy_hash:0:12} candidate=${rollback_hash:0:12} (${rollback_note}) liveは変更しない"
+					if [ -x ./overlay_notify.sh ]; then
+						./overlay_notify.sh rollback "粛清 rollback検証 (game ${rollback_game_num})" "粛清: 現行 ${strategy_hash:0:8} をcontrolに rollback候補 ${rollback_hash:0:8} をA/B検証" "warn" >/dev/null 2>&1 || true
+					fi
+					return 0
+				fi
+				_rollback_episode_close "failed" "initial_candidate_emit_failed" 2>/dev/null || true
+				log "[REGRESSION] rollback episode候補投入失敗 → liveは変更せず次周期へ"
+				return 0
+			fi
+			log "[REGRESSION] rollback episode状態作成失敗 → liveは変更せず次周期へ"
+			return 0
+		fi
+
 		_regression_rollback_apply "$rollback_file" || return 1
 		# 旧実装はここでコピー後に validate_strategy を走らせ、失敗しても
 		# policy 名目で続行する fail-open だった。検証は
@@ -5347,7 +5417,7 @@ PY
 				log "[CURRENT-RUN] rollback seed missing -> reset: hash=${rolled_hash}"
 			fi
 		fi
-		(_refresh_best_strategy_anchor "" >/dev/null 2>&1) &
+		(_refresh_best_strategy_anchor "" "$rolled_hash" >/dev/null 2>&1) &
 		_wait_pid_with_timeout "$!" "${ROLLBACK_ANCHOR_REFRESH_TIMEOUT_SEC:-30}" "rollback_anchor_refresh" || true
 		if [ -n "$rollback_analysis_summary" ]; then
 			{

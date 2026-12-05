@@ -450,7 +450,7 @@ def calc_reactor_state(pieces, shapes=None):
     }
 
 
-def build_sample_xs(pieces, next_type, deadline_radii=None):
+def build_sample_xs(pieces, next_type, deadline_radii=None, next_r=None):
     """基本サンプル + 併合ターゲット座標の精密サンプルを生成"""
     xs = set(BASE_XS)
     top_edge_y = max(
@@ -468,6 +468,37 @@ def build_sample_xs(pieces, next_type, deadline_radii=None):
             candidate = round(tx + offset * 0.05, 2)
             if DROP_X_MIN <= candidate <= DROP_X_MAX:
                 xs.add(candidate)
+    # 接触ショット用レーンサンプル (issue #890 x_step_shortage 対策):
+    # 押し合い候補ピース (type 12-15) の外側レーン shot_x =
+    # pusher.x ± (pusher.r + max(0.35, next_r)) は基本 0.2 刻みグリッドに
+    # 乗らないことが多く、strategy._lane_for の ±0.75 窓内に
+    # landing_hit_id 確証つき候補が生成されず棄却されていた。
+    # next_type < 6 では strategy 側ゲートで発火しないため、
+    # その場合はサンプルを増やさない (解析コスト抑制)。
+    if next_r is not None and next_type >= 6:
+        lane_pad = max(0.35, float(next_r))
+        contact_groups = {}
+        for p in pieces:
+            p_type = p.get("type")
+            if p_type in (12, 13, 14, 15):
+                contact_groups.setdefault(p_type, []).append(p)
+        for group in contact_groups.values():
+            if len(group) < 2:
+                continue
+            for p in group:
+                px = float(p.get("x", 0.0) or 0.0)
+                pr = max(0.1, float(p.get("r", 1.0) or 1.0))
+                for q in group:
+                    if q is p:
+                        continue
+                    qx = float(q.get("x", 0.0) or 0.0)
+                    # strategy._lane_for と同じ向き: 相方と反対側からの押し込み
+                    direction = 1.0 if px >= qx else -1.0
+                    lane_x = px + direction * (pr + lane_pad)
+                    for offset in range(-7, 8):
+                        candidate = round(lane_x + offset * 0.05, 2)
+                        if DROP_X_MIN <= candidate <= DROP_X_MAX:
+                            xs.add(candidate)
     return sorted(xs)
 
 
@@ -940,7 +971,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
     same_type = [p for p in pieces if p["type"] == next_type]
     target_ids = {p["id"] for p in same_type}
     if sample_xs_override is None:
-        sample_xs = build_sample_xs(pieces, next_type, deadline_eff_radii)
+        sample_xs = build_sample_xs(pieces, next_type, deadline_eff_radii, next_r)
     else:
         if not isinstance(sample_xs_override, (list, tuple)):
             raise ValueError("sample_xs_override must be a list or tuple")

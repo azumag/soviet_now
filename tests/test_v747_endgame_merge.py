@@ -1,6 +1,7 @@
 """v747: 終盤の併合優先。実試合 (2026-08-27 22:34, 152 手) の終盤局面を fixture にし、フルパイプライン
 (decide → enforce_deadline_safety → apply_strategy_final_decision) で
- (1) 超過フラグ付きでも DIRECT 併合候補が選ばれ (DEADLINE_GUARD_DIRECT_MERGE_CROSSING)、ランナーが差し戻さないこと、
+ (1) 併合後も deadline を超える DIRECT 併合候補は、戦略が DEADLINE_GUARD_DIRECT_MERGE_CROSSING を
+     選んでもランナーが deadline 内の安全候補へ差し替えること（#6097 で v747 から変更）、
  (2) 非超過候補が無い局面で露出同型へ直落としすること (OPEN_TWIN_MERGE_DESPERATE)、
  (3) 併合候補も露出同型も無い局面では着手が変わらないこと、を確認する。"""
 import json
@@ -48,13 +49,17 @@ class V747EndgameMergeTests(unittest.TestCase):
     def test_strategy_declares_direct_cross_allowance(self):
         self.assertTrue(getattr(strategy, "DEADLINE_ALLOW_DIRECT_CROSS", False))
 
-    def test_crossing_direct_merge_is_taken_and_survives_runtime(self):
+    def test_crossing_direct_merge_result_is_overridden_when_merge_result_crosses(self):
         for name in ("v747_guard_direct_crossing_turn141.json", "v747_guard_direct_crossing_turn149.json"):
             fx = _load(name)
             x, reason, chosen, an = _pipeline(_gs(fx))
             self.assertIn("DEADLINE_GUARD_DIRECT_MERGE_CROSSING", reason, name)
-            self.assertEqual(chosen.get("merge_grade"), "DIRECT", name)
-            self.assertLessEqual(abs(x - fx["expect_x"]), 0.3, "%s: x=%.2f" % (name, x))
+            self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", reason, name)
+            self.assertIn("avoid_merge_result_deadline", reason, name)
+            self.assertNotEqual(chosen.get("merge_grade"), "DIRECT", name)
+            self.assertFalse(chosen.get("crosses_deadline"), name)
+            self.assertFalse(chosen.get("merge_result_crosses_deadline"), name)
+            self.assertLessEqual(float(chosen.get("risk_top_y_after_drop", 999.0)), float(chosen.get("deadline_y", 3.38)), name)
 
     def test_desperate_open_twin_drop(self):
         fx = _load("v747_desperate_open_twin_turn148.json")
