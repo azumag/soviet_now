@@ -1521,6 +1521,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             and abs(float(r.get("x", 0.0) or 0.0) - target_x)
             <= chosen_target_dx + 0.05
             and abs(float(r.get("x", 0.0) or 0.0)) <= 2.55
+            and visual_same_country_risk_acceptable(r)
         ]
         if not target_band:
             target_band = [
@@ -1530,6 +1531,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 and risk_top(r) <= min_pool_risk + 1.9
                 and abs(float(r.get("x", 0.0) or 0.0) - target_x)
                 <= chosen_target_dx + 0.15
+                and visual_same_country_risk_acceptable(r)
             ]
         if not target_band:
             return None
@@ -1588,12 +1590,14 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             for r in pool
             if abs(float(r.get("x", 0.0) or 0.0) - target_x) <= 1.10
             and abs(float(r.get("x", 0.0) or 0.0) - target_x) < chosen_dx
+            and visual_same_country_risk_acceptable(r)
         ]
         if not target_band:
             target_band = [
                 r
                 for r in pool
                 if abs(float(r.get("x", 0.0) or 0.0) - target_x) < chosen_dx
+                and visual_same_country_risk_acceptable(r)
             ]
         if not target_band:
             return None
@@ -2900,6 +2904,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                     if abs(float(r.get("x", 0.0) or 0.0) - target_x) <= 1.05
                     and abs(float(r.get("x", 0.0) or 0.0) - target_x) < current_dx
                     and risk_top(r) <= max(risk_top(replacement) + 0.8, min_risk_top + 1.7)
+                    and visual_same_country_risk_acceptable(r)
                 ]
                 if visual_band:
                     replacement = min(

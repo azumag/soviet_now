@@ -66,9 +66,10 @@ class V748SeatLaneTests(unittest.TestCase):
         self.assertNotIn("SEAT_LANE", reason)
         # soviet_now#941: this fixture's old base_x (-1.78) depended on the
         # visual same-country fallback moving from the safe wall lane into a
-        # tight-margin unconfirmed NO lane. That fallback is intentionally
-        # suppressed now, so the pipeline keeps the safe x=-2.8 decision.
-        self.assertLessEqual(abs(x - (-2.8)), 0.011)
+        # tight-margin unconfirmed NO lane. The nearest tight-margin lane is
+        # suppressed now, but the fallback may still use the next lane when it
+        # is in the same risk band; here that is x=-2.65.
+        self.assertLessEqual(abs(x - (-2.65)), 0.011)
 
 
 if __name__ == "__main__":

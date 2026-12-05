@@ -340,5 +340,45 @@ class DeadlinePostconditionOrderTests(unittest.TestCase):
         self.assertIn("visual_deadline_same_country", enforced["reason"])
 
 
+
+    def test_hard_visual_same_country_does_not_bypass_the_safe_choice_bound(self):
+        # Review regression for soviet_now#941: after the first visual pass is
+        # rejected and a buffered safer lane is selected, the hard visual pass
+        # must not reintroduce a lane above the same +0.20 risk bound.
+        pieces = [{"id": 2, "type": 8, "x": 2.0, "y": 0.5, "r": 0.660}]
+        for idx in range(38):
+            pieces.append({
+                "id": 100 + idx,
+                "type": 1,
+                "x": -3.0 + (idx % 7) * 0.9,
+                "y": -4.95,
+                "r": 0.207,
+            })
+        game_state = {"pieces": pieces, "next": {"type": 8, "r": 0.660}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.30,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": [{}, {}, {}]},
+            "results": [
+                _result(0.0, False, "NO", 2.65),
+                _result(-0.5, False, "NO", 2.62),
+                _result(2.0, False, "NO", 2.88),
+            ],
+        }
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": 0.0, "reason": "HIGH_TOWER"},
+            analysis,
+            game_state,
+        )
+
+        self.assertAlmostEqual(enforced["x"], -0.5)
+        self.assertNotIn("visual_same_country_hard", enforced["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
