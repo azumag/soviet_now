@@ -1462,6 +1462,23 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             ),
         )
 
+    def visual_same_country_risk_acceptable(candidate):
+        """Bound visual same-type rerouting when the current lane is already safe.
+
+        The visual fallback is only inferring a merge that the analyzer did not
+        confirm.  It remains useful when the current candidate already crosses
+        the deadline, but it must not trade a non-crossing NO landing for a
+        crossing one, or for another unconfirmed NO lane whose own optimistic
+        risk estimate is clearly higher (soviet_now#941).
+        """
+        if not isinstance(candidate, dict):
+            return False
+        if chosen.get("crosses_deadline", False):
+            return True
+        if candidate.get("crosses_deadline", False):
+            return False
+        return risk_top(candidate) <= risk_top(chosen) + 0.20
+
     def visual_same_country_replacement():
         """Fallback for visually obvious same-country merges missed by analysis.
 
@@ -1516,7 +1533,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             ]
         if not target_band:
             return None
-        return min(
+        replacement = min(
             target_band,
             key=lambda r: (
                 abs(float(r.get("x", 0.0) or 0.0) - target_x),
@@ -1524,6 +1541,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 risk_top(r),
             ),
         )
+        return replacement if visual_same_country_risk_acceptable(replacement) else None
 
     def visual_deadline_same_country_replacement():
         """Hard invariant for deadline boards with visually reachable merges.
@@ -1579,7 +1597,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             ]
         if not target_band:
             return None
-        return min(
+        replacement = min(
             target_band,
             key=lambda r: (
                 abs(float(r.get("x", 0.0) or 0.0) - target_x),
@@ -1587,6 +1605,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 risk_top(r) if target_y < deadline_y - 2.0 else 0.0,
             ),
         )
+        return replacement if visual_same_country_risk_acceptable(replacement) else None
 
     reason_text = str(decision.get("reason", "") or "")
     decision_tags = reason_tag_lib.tags_for_decision(decision)

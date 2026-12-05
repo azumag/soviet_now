@@ -257,5 +257,88 @@ class DeadlinePostconditionOrderTests(unittest.TestCase):
 
         self.assertEqual(enforced, decision)
 
+
+    def test_visual_same_country_does_not_trade_a_safe_choice_for_a_worse_no_merge(self):
+        # soviet_now#941: the visual fallback may chase an unconfirmed same-type
+        # target, but it must not move away from a deadline-safe NO landing when
+        # even the analyzer says that target leaves a clearly higher board.
+        pieces = [
+            {"id": 1, "type": 1, "x": -0.6, "y": 1.5, "r": 0.207},
+            {"id": 2, "type": 8, "x": 2.4, "y": 1.1, "r": 0.660},
+        ]
+        for idx in range(35):
+            pieces.append({
+                "id": 100 + idx,
+                "type": 1,
+                "x": -3.0 + (idx % 7) * 0.9,
+                "y": -4.9,
+                "r": 0.207,
+            })
+        game_state = {"pieces": pieces, "next": {"type": 8, "r": 0.660}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.30,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": [{}, {}, {}]},
+            "results": [
+                _result(-0.6, False, "NO", 2.3),
+                _result(2.4, False, "NO", 2.6),
+            ],
+        }
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": -0.6, "reason": "HIGH_TOWER"},
+            analysis,
+            game_state,
+        )
+
+        self.assertAlmostEqual(enforced["x"], -0.6)
+        self.assertNotIn("visual_deadline_same_country", enforced["reason"])
+        self.assertNotIn("visual_same_country", enforced["reason"])
+
+    def test_visual_same_country_still_accepts_a_comparable_merge_lane(self):
+        # The guard above is a safety bound, not a removal of the visual escape:
+        # when the target's predicted top is within the same narrow risk band,
+        # the visible same-type lane remains available.
+        pieces = [
+            {"id": 1, "type": 1, "x": -0.6, "y": 1.5, "r": 0.207},
+            {"id": 2, "type": 8, "x": 2.4, "y": 1.1, "r": 0.660},
+        ]
+        for idx in range(35):
+            pieces.append({
+                "id": 100 + idx,
+                "type": 1,
+                "x": -3.0 + (idx % 7) * 0.9,
+                "y": -4.9,
+                "r": 0.207,
+            })
+        game_state = {"pieces": pieces, "next": {"type": 8, "r": 0.660}}
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.30,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": [{}, {}, {}]},
+            "results": [
+                _result(-0.6, False, "NO", 2.3),
+                _result(2.4, False, "NO", 2.45),
+            ],
+        }
+
+        enforced = sr.enforce_deadline_safety(
+            {"x": -0.6, "reason": "HIGH_TOWER"},
+            analysis,
+            game_state,
+        )
+
+        self.assertAlmostEqual(enforced["x"], 2.4)
+        self.assertIn("visual_deadline_same_country", enforced["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
