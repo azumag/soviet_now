@@ -1583,7 +1583,7 @@ async function closeGameOnlyRuntime(runtime = {}) {
   // for X-Frame-Options bypass, installed via installDirectOverlay into this
   // game page only).  Neither serves the common path: the shared overlay owns
   // a SEPARATE proxy instance on the same configured port inside the
-  // shared_overlay.mjs process (:8092 health gate), plus independent common
+  // docich-shared-overlay service (:8092 health gate), plus independent common
   // audio/encoder workers.  Closing these two owned server objects therefore
   // never closes the common overlay/audio/encoder.  Common-proxy/server close
   // scope is unchanged: only the exact objects in `runtime` are closed, never

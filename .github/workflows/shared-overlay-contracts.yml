@@ -6,9 +6,6 @@ on:
       - '.node-version'
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
-      - 'start_shared_overlay_service.sh'
-      - 'shared_overlay.mjs'
-      - 'lib/shared_overlay.mjs'
       - 'lib/direct_overlay.mjs'
       - 'lib/direct_broadcast_overlay.mjs'
       - 'lib/direct_stream.py'
@@ -33,10 +30,6 @@ on:
       - 'lib/twica_legacy_owner.mjs'
       - 'direct_stream.sh'
       - 'game_lifecycle_control.sh'
-      - 'deploy/soren-shared-overlay/**'
-      - 'tests/test_shared_overlay.mjs'
-      - 'tests/test_shared_overlay_geometry_delegate.mjs'
-      - 'tests/test_shared_overlay_context_delegate.mjs'
       - 'tests/test_direct_overlay.mjs'
       - 'tests/test_direct_overlay_stage_delegate.mjs'
       - 'tests/test_direct_overlay_installer_delegate.mjs'
@@ -46,7 +39,6 @@ on:
       - 'tests/test_twica_overlay_layout.mjs'
       - 'tests/test_twica_overlay_proxy.mjs'
       - 'tests/test_twica_legacy_owner.mjs'
-      - 'tests/test_shared_overlay_service.sh'
       - 'tests/test_game_lifecycle.sh'
   push:
     branches: [main]
@@ -54,9 +46,6 @@ on:
       - '.node-version'
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
-      - 'start_shared_overlay_service.sh'
-      - 'shared_overlay.mjs'
-      - 'lib/shared_overlay.mjs'
       - 'lib/direct_overlay.mjs'
       - 'lib/direct_broadcast_overlay.mjs'
       - 'lib/direct_stream.py'
@@ -81,10 +70,6 @@ on:
       - 'lib/twica_legacy_owner.mjs'
       - 'direct_stream.sh'
       - 'game_lifecycle_control.sh'
-      - 'deploy/soren-shared-overlay/**'
-      - 'tests/test_shared_overlay.mjs'
-      - 'tests/test_shared_overlay_geometry_delegate.mjs'
-      - 'tests/test_shared_overlay_context_delegate.mjs'
       - 'tests/test_direct_overlay.mjs'
       - 'tests/test_direct_overlay_stage_delegate.mjs'
       - 'tests/test_direct_overlay_installer_delegate.mjs'
@@ -94,7 +79,6 @@ on:
       - 'tests/test_twica_overlay_layout.mjs'
       - 'tests/test_twica_overlay_proxy.mjs'
       - 'tests/test_twica_legacy_owner.mjs'
-      - 'tests/test_shared_overlay_service.sh'
       - 'tests/test_game_lifecycle.sh'
 
 permissions:
@@ -114,22 +98,15 @@ jobs:
           node-version-file: '.node-version'
       - name: Install Node dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Syntax check the shared overlay service surface
+      - name: Syntax check the direct overlay service surface
         run: |
-          bash -n start_shared_overlay_service.sh
           bash -n game_lifecycle_control.sh
           bash -n direct_stream.sh
-          bash -n tests/test_shared_overlay_service.sh
-          node --check shared_overlay.mjs
-          node --check lib/shared_overlay.mjs
           node --check lib/direct_overlay.mjs
           node --check lib/twica_legacy_owner.mjs
-      - name: Run shared and TwiCa overlay regressions
+      - name: Run direct and TwiCa overlay regressions
         run: >-
           node --test
-          tests/test_shared_overlay.mjs
-          tests/test_shared_overlay_geometry_delegate.mjs
-          tests/test_shared_overlay_context_delegate.mjs
           tests/test_direct_overlay.mjs
           tests/test_direct_overlay_stage_delegate.mjs
           tests/test_direct_overlay_installer_delegate.mjs
@@ -153,8 +130,6 @@ jobs:
           python3 -m unittest tests.test_direct_stream_monitor_policy_delegate
           python3 -m unittest tests.test_direct_stream_config_delegate
           python3 -m unittest discover -s tests -p test_hanjuku_gap_full_visibility.py
-      - name: Run shared overlay service lifecycle regression
-        run: bash tests/test_shared_overlay_service.sh
       - name: Install isolated Chromium for overlay geometry regression
         run: npx playwright install --with-deps chromium
       - name: Check approved design with synthetic states and cropped surfaces
