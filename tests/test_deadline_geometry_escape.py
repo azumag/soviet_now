@@ -103,6 +103,44 @@ class DeadlineGeometryEscapeTests(unittest.TestCase):
         self.assertIn("visual_deadline_same_country", str(out.get("reason", "")))
         self.assertNotIn("geometry_deadline_escape", str(out.get("reason", "")))
 
+
+    def test_geometry_escape_rejects_wall_rotation_deadline_candidate(self):
+        board = {
+            "pieces": [{"x": 0.0, "y": 2.8, "r": 0.5, "type": 1}],
+            "next": {"type": 2, "r": 0.5},
+        }
+
+        def candidate(x, risk, *, wall=False):
+            row = {
+                "x": x,
+                "merge_grade": "NO",
+                "crosses_deadline": True,
+                "risk_top_y_after_drop": risk,
+            }
+            if wall:
+                row["wall_rotation_risk"] = True
+                row["edge_vertical_top_y"] = 3.60
+            return row
+
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 2.8,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [
+                candidate(0.0, 1.0),
+                candidate(1.0, 1.0, wall=True),
+                candidate(2.0, 5.0),
+            ],
+        }
+        out = sr.enforce_deadline_safety(
+            {"x": 0.0, "reason": "HIGH_TOWER"}, analysis, board)
+        self.assertAlmostEqual(float(out["x"]), 2.0, places=3)
+        self.assertIn("geometry_deadline_escape", str(out.get("reason", "")))
+
     def test_all_crossing_analysis_still_uses_deadline_legal_geometry(self):
         analysis = _analysis(True)
         # Make the analyzer's risk ordering prefer the incident x; the final
