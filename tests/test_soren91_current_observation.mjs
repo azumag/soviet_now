@@ -397,3 +397,15 @@ test('executeHold aiming uses the safe game X coordinate and keeps centre fallba
   assert.equal(holdClickBoardX(4, cal, dropper), cal.board.left + 40);
   assert.equal(holdClickBoardX(null, cal, dropper), cal.board.left + Math.floor(cal.board.width / 2));
 });
+
+test('same-type vertical current motion is exposed for escape suppression', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const make = y => {
+    const nextPieces = [preview(1, { y }), preview(1), preview(1)];
+    return observation([1, 1, 1], 0, { next: nextPieces[0], nextPieces });
+  };
+  gateObservation(make(0), cal, 1000);
+  const moving = gateObservation(make(1), cal, 4000);
+  assertBlocked(moving, 'board-moving');
+  assert.equal(moving.perception.sameTypeVerticalMotion, true);
+}));
