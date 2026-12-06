@@ -188,7 +188,7 @@ _now() {
 }
 
 _status_json() {
-	if [ -n "${STREAM_NOON_AUDIT_STATUS_CMD+x}" ]; then
+	if [ -n "${STREAM_NOON_AUDIT_STATUS_CMD:-}" ]; then
 		bash -c "$STREAM_NOON_AUDIT_STATUS_CMD" 2>/dev/null
 	else
 		env PYTHONPATH="${DOCICH_ROOT:-/home/ubuntu/docich}/src" 			python3 -m docich.stream_supervisor --root "$SCRIPT_DIR" status 2>/dev/null
