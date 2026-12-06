@@ -1480,6 +1480,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             for marker in (
                 "pre_russia", "first_russia", "second_russia",
                 "preserve_non_edge", "visual_same_country",
+                "visual_deadline_same_country",
             )
         )
         if specialized_lane_contract:
