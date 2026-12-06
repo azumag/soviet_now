@@ -61,7 +61,6 @@ NOW_CMD="${STREAM_NOON_AUDIT_NOW_CMD:-date +%s}"
 # command is owner-independent. Stop/run/pause marker depend on who owns the
 # encoder (docich ADR 0007) and are resolved by _apply_owner_defaults; explicit
 # STREAM_NOON_AUDIT_* variables always win.
-STATUS_CMD="${STREAM_NOON_AUDIT_STATUS_CMD:-env PYTHONPATH=${DOCICH_ROOT:-/home/ubuntu/docich}/src python3 -m docich.stream_supervisor --root "$SCRIPT_DIR" status}"
 STOP_CMD=""
 RUN_CMD=""
 STREAM_PAUSE_MARKER=""
@@ -188,9 +187,17 @@ _now() {
 	$NOW_CMD 2>/dev/null || date +%s
 }
 
+_status_json() {
+	if [ -n "${STREAM_NOON_AUDIT_STATUS_CMD+x}" ]; then
+		bash -c "$STREAM_NOON_AUDIT_STATUS_CMD" 2>/dev/null
+	else
+		env PYTHONPATH="${DOCICH_ROOT:-/home/ubuntu/docich}/src" 			python3 -m docich.stream_supervisor --root "$SCRIPT_DIR" status 2>/dev/null
+	fi
+}
+
 _status_field() {
 	local key="$1" val=""
-	val=$($STATUS_CMD 2>/dev/null | python3 -c 'import json,sys
+	val=$(_status_json | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
     v = d.get(sys.argv[1], "")
@@ -432,7 +439,7 @@ _audit_once() {
 	# .env), so resolve it before choosing which pause marker applies.
 	if ! _refresh_owner; then
 		decision="skipped_bad_owner"
-		detail="DOCICH_STREAM_OWNER が soren か docich でないため配信に触れない"
+		detail="DOCICH_STREAM_OWNER が docich でないため配信に触れない"
 	elif _stream_intentionally_paused; then
 		decision="skipped_paused"
 		detail="stream pause marker 存在 (意図的停止のため触れない)"
