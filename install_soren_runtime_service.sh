@@ -257,6 +257,13 @@ if [ -e tmp/stop ]; then
 	echo "runtime stop sentinel is present; refusing to migrate a deliberately stopped runtime" >&2
 	exit 2
 fi
+# Validate the exact supervisor configuration before stopping the manual runtime.
+# A retired SOREN_STREAM_BACKEND=obs in .env must fail here, not after the old
+# supervisor has been stopped.
+if ! SOREN_ENV_FILE="$ENV_FILE" ./start_all.sh --print-worker-config >/dev/null; then
+	echo "runtime configuration failed validation; refusing to migrate" >&2
+	exit 2
+fi
 sudo -n true
 
 RUNTIME_WAS_ACTIVE=0

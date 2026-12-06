@@ -251,6 +251,14 @@ esac
         self.assertIn("refusing to migrate a deliberately stopped runtime", source)
         self.assertLess(source.index(guard), source.index("sudo loginctl enable-linger"))
 
+    def test_installer_validates_supervisor_config_before_stopping_manual_runtime(self) -> None:
+        source = INSTALLER.read_text(encoding="utf-8")
+        preflight = 'SOREN_ENV_FILE="$ENV_FILE" ./start_all.sh --print-worker-config'
+        self.assertIn(preflight, source)
+        self.assertIn("runtime configuration failed validation; refusing to migrate", source)
+        self.assertLess(source.index(preflight), source.index("sudo -n true"))
+        self.assertLess(source.index(preflight), source.index("MUTATION_STARTED=1"))
+
     def test_migration_wait_uses_pidfile_ownership_and_tolerates_zombie_reaping(self) -> None:
         source = INSTALLER.read_text(encoding="utf-8")
         self.assertIn('owner=$(cat tmp/state/start_all.pid', source)
