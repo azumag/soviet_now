@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install the boot-persistent Soren supervisor and safely migrate the currently
-# running manual supervisor. OBS is not restarted during this migration.
+# running manual supervisor.
 
 set -euo pipefail
 
@@ -10,8 +10,6 @@ cd "$SCRIPT_DIR"
 RUNTIME_UNIT="soren-runtime.service"
 RUNTIME_UNIT_SOURCE="$SCRIPT_DIR/deploy/soren-runtime/soren-runtime.service"
 RUNTIME_UNIT_TARGET="/etc/systemd/system/$RUNTIME_UNIT"
-OBS_DROPIN_SOURCE="$SCRIPT_DIR/deploy/soren-runtime/obs-backend.conf"
-OBS_DROPIN_TARGET="/etc/systemd/system/obs.service.d/stream-backend.conf"
 EXPECTED_REPO="${SOREN_RUNTIME_REPO:-/home/ubuntu/soren}"
 EXPECTED_USER="${SOREN_RUNTIME_USER:-ubuntu}"
 EXPECTED_UID="${SOREN_RUNTIME_UID:-1001}"
@@ -32,32 +30,24 @@ usage() {
 }
 
 backend_name() {
-	if SOREN_ENV_FILE="$ENV_FILE" ./stream_backend_condition.sh obs >/dev/null 2>&1; then
-		printf '%s\n' obs
-	elif SOREN_ENV_FILE="$ENV_FILE" ./stream_backend_condition.sh ffmpeg >/dev/null 2>&1; then
-		printf '%s\n' ffmpeg
-	else
-		printf '%s\n' invalid
-	fi
+	printf '%s\n' ffmpeg
 }
 
 print_config() {
-	python3 - "$EXPECTED_REPO" "$RUNTIME_UNIT_TARGET" "$OBS_DROPIN_TARGET" "$EXPECTED_USER" "$EXPECTED_UID" "$(backend_name)" "$PULSE_CLIENT_CONF_TARGET" <<'PY'
+	python3 - "$EXPECTED_REPO" "$RUNTIME_UNIT_TARGET" "$EXPECTED_USER" "$EXPECTED_UID" "$(backend_name)" "$PULSE_CLIENT_CONF_TARGET" <<'PY'
 import json
 import sys
 
 print(json.dumps({
     "repo": sys.argv[1],
     "runtime_unit": sys.argv[2],
-    "obs_backend_dropin": sys.argv[3],
-    "runtime_user": sys.argv[4],
-    "runtime_uid": int(sys.argv[5]),
-    "selected_backend": sys.argv[6],
+    "runtime_user": sys.argv[3],
+    "runtime_uid": int(sys.argv[4]),
+    "selected_backend": sys.argv[5],
     "pulse_sink": "soren_null",
-    "pulse_client_conf": sys.argv[7],
+    "pulse_client_conf": sys.argv[6],
     "pulse_user_units": ["pulseaudio.socket", "pulseaudio.service"],
     "stream_credentials_read": False,
-    "obs_restarted_during_migration": False,
 }, sort_keys=True))
 PY
 }
@@ -67,7 +57,6 @@ status() {
 	if command -v systemctl >/dev/null 2>&1; then
 		printf 'runtime_enabled=%s\n' "$(systemctl is-enabled "$RUNTIME_UNIT" 2>/dev/null || true)"
 		printf 'runtime_active=%s\n' "$(systemctl is-active "$RUNTIME_UNIT" 2>/dev/null || true)"
-		printf 'obs_active=%s\n' "$(systemctl is-active obs.service 2>/dev/null || true)"
 	fi
 	printf 'pulse_client_conf=%s\n' "$(pulse_client_conf_state)"
 	printf 'pulse_user_units=%s\n' "$(pulse_user_units_state)"
@@ -233,9 +222,7 @@ if [ "$(id -u "$EXPECTED_USER" 2>/dev/null || true)" != "$EXPECTED_UID" ]; then
 fi
 for file in \
 	"$RUNTIME_UNIT_SOURCE" \
-	"$OBS_DROPIN_SOURCE" \
 	"$PULSE_CLIENT_CONF_SOURCE" \
-	stream_backend_condition.sh \
 	wait_soren_runtime_prereqs.sh \
 	wait_soren_bgm_pulse.sh \
 	start_all.sh \
@@ -244,7 +231,6 @@ for file in \
 	soviet_local.mjs \
 	generate_status_overlay.sh \
 	generate_show_status_overlay.sh \
-	obs_control.sh \
 	"$ENV_FILE"; do
 	[ -f "$file" ] || {
 		echo "missing runtime asset" >&2
@@ -267,21 +253,12 @@ for command_name in sudo systemctl loginctl install pactl xdpyinfo python3 node 
 		exit 2
 	}
 done
-if [ "$(backend_name)" = invalid ]; then
-	echo "runtime backend is invalid" >&2
-	exit 2
-fi
 if [ -e tmp/stop ]; then
 	echo "runtime stop sentinel is present; refusing to migrate a deliberately stopped runtime" >&2
 	exit 2
 fi
 sudo -n true
 
-OBS_WAS_LIVE=0
-if systemctl is-active --quiet obs.service \
-	&& [ "$(./obs_control.sh stream-status 2>/dev/null || true)" = "streaming=on" ]; then
-	OBS_WAS_LIVE=1
-fi
 RUNTIME_WAS_ACTIVE=0
 if systemctl is-active --quiet "$RUNTIME_UNIT"; then
 	RUNTIME_WAS_ACTIVE=1
@@ -291,11 +268,9 @@ if [ "$(loginctl show-user "$EXPECTED_USER" -p Linger --value 2>/dev/null || tru
 	LINGER_WAS_ENABLED=1
 fi
 
-chmod 0755 stream_backend_condition.sh wait_soren_runtime_prereqs.sh wait_soren_bgm_pulse.sh
+chmod 0755 wait_soren_runtime_prereqs.sh wait_soren_bgm_pulse.sh
 sudo loginctl enable-linger "$EXPECTED_USER"
 sudo install -o root -g root -m 0644 "$RUNTIME_UNIT_SOURCE" "$RUNTIME_UNIT_TARGET"
-sudo install -d -o root -g root -m 0755 /etc/systemd/system/obs.service.d
-sudo install -o root -g root -m 0644 "$OBS_DROPIN_SOURCE" "$OBS_DROPIN_TARGET"
 sudo systemctl daemon-reload
 sudo systemctl enable "$RUNTIME_UNIT" >/dev/null
 
@@ -451,15 +426,7 @@ done
 	false
 }
 
-if [ "$OBS_WAS_LIVE" -eq 1 ]; then
-	if ! systemctl is-active --quiet obs.service \
-		|| [ "$(./obs_control.sh stream-status 2>/dev/null || true)" != "streaming=on" ]; then
-		echo "OBS continuity was lost during runtime migration" >&2
-		false
-	fi
-fi
-
 trap - ERR INT TERM
-printf 'runtime_migration=ok backend=%s main_pid=%s obs_continuity=%s linger=enabled pulse_client_conf=%s pulse_socket=%s\n' \
-	"$(backend_name)" "$main_pid" "$OBS_WAS_LIVE" "$(pulse_client_conf_state)" "$(pulse_socket_state)"
+printf 'runtime_migration=ok backend=%s main_pid=%s linger=enabled pulse_client_conf=%s pulse_socket=%s\n' \
+	"$(backend_name)" "$main_pid" "$(pulse_client_conf_state)" "$(pulse_socket_state)"
 status

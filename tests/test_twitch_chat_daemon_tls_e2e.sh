@@ -64,12 +64,6 @@ setup_daemon_copy() {
     cp "$ROOT/twitch_chat_daemon.sh" "$dest/"
     cp "$ROOT/lib/twitch_command_registry.sh" "$ROOT/lib/twitch_tls_transport.sh" "$dest/lib/"
     cp "$ROOT/lib/outbound_queue.sh" "$dest/lib/" 2>/dev/null || true
-    cat > "$dest/obs_control.sh" <<EOF
-#!/bin/bash
-echo "\$(date +%s) obs_control.sh \$*" >> "\$SPY_LOG"
-echo "stream-start:started"
-exit 0
-EOF
     cat > "$dest/twitch_clip.sh" <<EOF
 #!/bin/bash
 echo "\$(date +%s) twitch_clip.sh \$*" >> "\$SPY_LOG"
@@ -80,7 +74,7 @@ EOF
 echo "\$(date +%s) repair_wave_link.sh \$*" >> "\$SPY_LOG"
 exit 0
 EOF
-    chmod +x "$dest/obs_control.sh" "$dest/twitch_clip.sh" "$dest/repair_wave_link.sh"
+    chmod +x "$dest/twitch_clip.sh" "$dest/repair_wave_link.sh"
 }
 
 spy_count() { grep -c "$1" "$SPY_LOG" 2>/dev/null || true; }

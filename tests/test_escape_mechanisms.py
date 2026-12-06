@@ -2025,10 +2025,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('use_system_chrome not in {"0", "1"}', parallel)
         self.assertIn("not explicit_chrome_path", parallel)
         self.assertIn('env["SOREN_CHROME_APP_PATH"] = chrome_app_path', parallel)
-        self.assertIn('os.environ.get("WILDCARD_PARALLEL_OBS_BROWSER_SOURCES", "1")', parallel)
         self.assertIn('[ "${POST_IMPROVE_PARAM_PARALLEL_ENABLED:-0}" = "1" ] || return 0', (REPO_ROOT / "eloop_improve.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_WINDOW_SOURCES="${WILDCARD_PARALLEL_OBS_WINDOW_SOURCES:-0}"', (REPO_ROOT / "eloop_improve.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_BROWSER_SOURCES="${WILDCARD_PARALLEL_OBS_BROWSER_SOURCES:-0}"', (REPO_ROOT / "eloop_improve.sh").read_text())
 
     def test_post_improve_param_parallel_blocks_main_and_respects_small_jobs(self):
         """post-improve 追加試行は改善扱いで本線を止める（条件付き挙動は実装に従う）。"""
@@ -2191,56 +2188,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
             self.assertTrue(newest.exists())
             self.assertTrue(ignored.exists())
 
-    def test_wildcard_parallel_overlay_uses_window_capture_tiles_not_embedded_previews(self):
-        """候補のライブ画面は OBS window-capture タイルで出す。overlay 自身は画面を
-        <img> 埋め込みしない（タイルは上位レイヤーなので埋め込み画像は隠れてしまう）。"""
-        parallel = (REPO_ROOT / "wildcard_parallel.py").read_text()
-        # live候補画面は OBS の window-capture source として strip の下に並べる
-        self.assertIn("def maybe_show_obs_candidate_source", parallel)
-        self.assertIn("obs_window_capture_source.sh", parallel)
-        # overlay HTML は screenshot を <img> 埋め込みしない（タイルに隠れるため）
-        self.assertNotIn('<img class="preview live-preview"', parallel)
-        self.assertNotIn('class="preview live-preview"', parallel)
 
-    def test_wildcard_parallel_cleanup_hides_obs_candidate_sources(self):
-        """OBSクラッシュ後も候補window-capture sourceをcleanupで非表示に戻す。"""
-        import wildcard_parallel
-
-        with tempfile.TemporaryDirectory() as td:
-            status = Path(td) / "status.json"
-            status.write_text(
-                json.dumps(
-                    {
-                        "params": {"jobs": 2},
-                        "candidates": [
-                            {"index": 0, "status": "accepted"},
-                            {"index": 5, "status": "running"},
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            calls = []
-
-            def fake_run(cmd, **kwargs):
-                calls.append((cmd, kwargs))
-                return subprocess.CompletedProcess(cmd, 0)
-
-            with mock.patch.object(wildcard_parallel.subprocess, "run", side_effect=fake_run):
-                with mock.patch.dict(
-                    os.environ,
-                    {
-                        "WILDCARD_PARALLEL_OBS_ENABLED": "1",
-                        "WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX": "wpCand",
-                        "WILDCARD_PARALLEL_OBS_CLEANUP_TIMEOUT_MS": "1200",
-                    },
-                    clear=False,
-                ):
-                    sources = wildcard_parallel.hide_wildcard_candidate_obs_sources(status, jobs=3, reason="test")
-
-            self.assertEqual([f"wpCand{i}" for i in range(1, 7)], sources)
-            self.assertEqual(["./obs_control.sh", "hide", "soren", *sources], calls[0][0])
-            self.assertEqual("1200", calls[0][1]["env"]["OBS_WEBSOCKET_TIMEOUT_MS"])
 
     def test_candidate_window_title_reaps_blank_tabs_for_obs_capture(self):
         """候補窓が OBS window-capture で映らない("target window not found") 根因は、
@@ -2578,37 +2526,6 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('export WILDCARD_PARALLEL_INFRA_CIRCUIT_MAX_SAME="${WILDCARD_PARALLEL_INFRA_CIRCUIT_MAX_SAME:-3}"', config)
         self.assertIn('"infra_circuit_open"', status)
 
-    def test_obs_control_supports_wildcard_parallel_transform(self):
-        """OBS helper は wildcardParallelOverlay を表示し、候補6面を3列x2行に配置できる。"""
-        eloop = (REPO_ROOT / "eloop_improve.sh").read_text()
-        parallel = (REPO_ROOT / "wildcard_parallel.py").read_text()
-        self.assertIn("wildcard_parallel_obs_show", eloop)
-        self.assertIn("wildcardParallelOverlay", eloop)
-        self.assertIn('WILDCARD_PARALLEL_OVERLAY_TITLE="POST-IMPROVE PARAM TUNING"', eloop)
-        self.assertIn("wildcardParallelCand", eloop)
-        self.assertIn("wildcardParallelCand", parallel)
-        self.assertIn('WILDCARD_PARALLEL_OBS_CANDIDATE_COLS', parallel)
-        self.assertIn("OBS_BOUNDS_SCALE_OUTER", parallel)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_W", eloop)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE", eloop)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE", eloop)
-        self.assertIn('candidate.index % cols', parallel)
-        self.assertIn('candidate.index // cols', parallel)
-        self.assertIn("本線は見えない裏で進ませない", loop := (REPO_ROOT / "soren_loop.sh").read_text())
-        self.assertIn("OBS_WINDOW_AUDIO_SOURCE", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn("OBS_WINDOW_AUDIO_SOURCE_ENABLED=0", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn("OBS_WINDOW_CAPTURE_AUDIO=0", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_WINDOW_SOURCES="${WILDCARD_PARALLEL_OBS_WINDOW_SOURCES:-0}"', eloop)
-        self.assertIn('"./obs_control.sh", "transform", scene, source', parallel)
-        self.assertIn("hide:\"$hide_sources,", eloop)
-        self.assertIn('hide_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"', eloop)
-        self.assertIn('show:"$overlay" hide:"$hide_sources,$cand_sources"', eloop)
-        self.assertNotIn('show:"$overlay","$status_source","$show_status_source"', eloop)
-        self.assertIn("wildcard_parallel_obs_restore", eloop)
-        self.assertIn('hide:"$overlay,$cand_sources"', eloop)
-        self.assertIn('show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"', eloop)
-        self.assertIn('"${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}"', eloop)
-        self.assertIn('"${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}"', eloop)
 
     def test_chrome_launch_serialized_cross_process(self):
         """全プロセスのChrome-for-Testing起動は単一ファイルロックで直列化される。
@@ -3665,9 +3582,7 @@ class TestDashboardGameoverDisplay(unittest.TestCase):
     def test_gameover_dashboard_show_is_synchronous_and_held_briefly(self):
         eloop = (REPO_ROOT / "eloop.sh").read_text()
         self.assertIn("./generate_dashboard.sh GAMEOVER", eloop)
-        self.assertIn("DASHBOARD_GAMEOVER_HOLD_SEC", eloop)
-        self.assertIn("sleep \"$_dashboard_hold_sec\"", eloop)
-        self.assertNotIn("obs_control.sh show \"${OBS_DASHBOARD_SCENE:-soren}\" \"${OBS_DASHBOARD_SOURCE:-dashboard}\" >/dev/null 2>&1 &", eloop)
+        self.assertNotIn("OBS_DASHBOARD_VISIBILITY_ENABLED", eloop)
 
 
 # --- Comment reply depth -------------------------------------------------------
@@ -8390,9 +8305,7 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn(".toast.chat .body", generator)
         self.assertIn("font-size: 22px", generator)
         self.assertIn("$CODEX_WORK_OVERLAY_STATE_FILE", notify)
-        self.assertIn("./obs_control.sh stack", notify)
         self.assertIn("generate_event_overlay.py", indicator)
-        self.assertIn("./obs_control.sh stack", indicator)
         self.assertIn("eventOverlay", agents)
         self.assertIn("./codex_work_indicator.sh start", agents)
         self.assertIn("./codex_work_indicator.sh stop", agents)
@@ -8401,8 +8314,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn('_w_text="${_w_body:-$_w_title}"', indicator)
         self.assertNotIn('現在、%sの作業を進めています', indicator)
         self.assertNotIn('詳細は「%s」です', indicator)
-        self.assertNotIn("./obs_control.sh show soren systemMsg", agents)
-        self.assertNotIn("./obs_control.sh hide soren systemMsg", agents)
 
     def test_game_result_overlay_title_includes_cycle_progress(self):
         eloop = (REPO_ROOT / "eloop.sh").read_text()
@@ -8437,9 +8348,7 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("improve_overlay.html", config)
         self.assertIn("_improve_overlay_show", improve)
         self.assertIn("_improve_overlay_watch_start", improve)
-        self.assertIn('obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE"', improve)
         self.assertIn("generate_improve_overlay.sh watch", improve)
-        self.assertIn('obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE"', monitor)
         self.assertIn("generate_improve_overlay.sh once", monitor)
         self.assertIn("meta http-equiv=\"refresh\"", overlay)
         self.assertIn("IMPROVE_AI_LOG_FILE", overlay)
@@ -8499,12 +8408,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("[ -f .env ] && set -a && . ./.env && set +a", overlay)
         self.assertIn("ansi_to_html", overlay)
         self.assertIn("STATUS_OVERLAY_RAW", overlay)
-        self.assertIn("obs_browser_source.sh ensure", overlay)
-        self.assertIn("apply_obs_transform", overlay)
-        self.assertIn("SetSceneItemTransform", overlay)
-        self.assertIn("OBS_BOUNDS_NONE", overlay)
-        self.assertIn("transformed:", overlay)
-        self.assertIn('${STATUS_OVERLAY_OBS_TRANSFORM_ENABLED:-0}" = "force"', overlay)
         self.assertIn("status_overlay_watch.pid", overlay)
         self.assertIn("status_overlay.log", overlay)
         self.assertIn("soren_status_overlay", overlay)
@@ -8513,7 +8416,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("tmux kill-session", overlay)
         self.assertIn("nohup", overlay)
         self.assertIn("start [interval_sec]", overlay)
-        self.assertIn("stop|ensure-obs", overlay)
         self.assertIn("width: {html.escape(width)}px", overlay)
         self.assertIn("height: {html.escape(height)}px", overlay)
         self.assertIn("--html-once", status_g)
@@ -8628,7 +8530,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("SHOW_STATUS_NO_FLICKER=1 ./show_status.sh --once", overlay)
         self.assertIn("SHOW_STATUS_OVERLAY_RAW", overlay)
         self.assertIn("ansi_to_html", overlay)
-        self.assertIn("obs_browser_source.sh ensure", overlay)
         self.assertIn("show_status_overlay_watch.pid", overlay)
         self.assertIn("show_status_overlay.log", overlay)
         self.assertIn("soren_show_status_overlay", overlay)
@@ -8637,7 +8538,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("tmux kill-session", overlay)
         self.assertIn("nohup", overlay)
         self.assertIn("start [interval_sec]", overlay)
-        self.assertIn("stop|ensure-obs", overlay)
         self.assertIn("width: {html.escape(width)}px", overlay)
         self.assertIn("height: {html.escape(height)}px", overlay)
         self.assertIn("--html-once", status)
@@ -8651,28 +8551,6 @@ class TestImproveOverlay(unittest.TestCase):
 # --- soren91 process launch ---------------------------------------------------
 
 class TestSoren91RunnerLaunch(unittest.TestCase):
-    def test_soren91_layout_switch_uses_status_overlays_instead_of_old_console_sources(self):
-        control = (REPO_ROOT / "soren91_control.sh").read_text()
-
-        self.assertIn("${SOREN91_OBS_SOURCE:-}", control)
-        self.assertIn('if [ -n "$SOREN91_OBS_INPUT_NAME" ] && [ "$SOREN91_OBS_INPUT_NAME" != "$game_source" ]; then', control)
-        self.assertIn('SOREN_GAME_OBS_SOURCE', control)
-        self.assertIn('SOREN_OBS_GAME_SOURCE_NAME:-sorengame', control)
-        self.assertIn("obs_window_capture_source.sh", control)
-        self.assertIn("'91人対戦|ソ連ゲーム91'", control)
-        self.assertIn("'Unity WebGL Player \\| soren-game'", control)
-        self.assertIn('china_show_sources="$game_source,$china_show_sources"', control)
-        self.assertIn("${STATUS_OVERLAY_SOURCE:-statsOverlay}", control)
-        self.assertIn("${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}", control)
-        self.assertIn("${OBS_DASHBOARD_SOURCE:-dashboard}", control)
-        self.assertIn('meriken_show_sources="$meriken_show_sources,$game_source"', control)
-        self.assertIn('[ "$SOREN91_OBS_INPUT_NAME" != "$game_source" ]', control)
-        self.assertIn('show:"$meriken_show_sources" $s91_show_op hide:"$meriken_hide_sources"', control)
-        self.assertNotIn('meriken_hide_sources="$game_source,$meriken_hide_sources"', control)
-        self.assertIn('show:"$status_source","$show_status_source","$china_show_sources" $s91_hide_op', control)
-        self.assertIn("改善中も stats/ops は監視用に維持", control)
-        self.assertNotIn("hide:console1,console2", control)
-        self.assertNotIn("show:console1,console2", control)
 
     def test_soren91_start_prefers_tmux_tty_runner(self):
         control = (REPO_ROOT / "soren91_control.sh").read_text()
@@ -8839,12 +8717,6 @@ class TestSoren91RunnerLaunch(unittest.TestCase):
         self.assertIn("await waitForCdpHttp(CDP_PORT);", local)
         self.assertIn("launchPersistentContextWithoutFocus(USER_DATA_DIR, launchArgs)", local)
         self.assertIn("args: launchArgs", local)
-        # The OBS game capture must bind ONLY to the "Google Chrome for Testing"
-        # window, never the user's personal "[Google Chrome]" (commit 7fd2ad123
-        # "never bind OBS game capture to personal Chrome"). The old permissive
-        # /\[Google Chrome(?: for Testing)?\]/ matched both and is forbidden.
-        self.assertIn(r"/\[Google Chrome for Testing\]/", local)
-        self.assertNotIn("Google Chrome(?: for Testing)?", local)
         self.assertNotIn(".bringToFront()", local)
         self.assertIn("SOREN_BROWSER_TAB_ACTIVATE:-0", (REPO_ROOT / "monitor_improve_runtime.sh").read_text())
         self.assertIn("skip_no_focus", (REPO_ROOT / "monitor_improve_runtime.sh").read_text())
@@ -13391,7 +13263,7 @@ PY
             runtime.index('rm -rf "$runtime_dir"'),
         )
 
-    def test_wildcard_parallel_obs_restores_after_nonzero_exit(self):
+    def test_wildcard_parallel_display_restores_after_nonzero_exit(self):
         improve = (REPO_ROOT / "eloop_improve.sh").read_text()
 
         self.assertIn("wildcard_parallel_restore_on_exit()", improve)
@@ -15393,64 +15265,6 @@ class TestWildcardParallelLinuxRuntime(unittest.TestCase):
                 self.assertNotIn(3, generations)
                 self.assertLessEqual(len(generations), 3)
 
-    def test_obs_disabled_gates_shell_restore_but_status_json_postprocess_remains(self):
-        """eloop側のOBS操作は opt-in。無効でも restored への status JSON 後処理は残る。"""
-        improve = (REPO_ROOT / "eloop_improve.sh").read_text()
-        config = (REPO_ROOT / "core" / "config.sh").read_text()
-
-        self.assertIn('export WILDCARD_PARALLEL_OBS_ENABLED="${WILDCARD_PARALLEL_OBS_ENABLED:-0}"', config)
-        self.assertIn("_wildcard_parallel_obs_enabled || return 0", improve)
-        self.assertIn("if _wildcard_parallel_obs_enabled && [ -x ./obs_control.sh ]; then", improve)
-        restore = improve.split("_wildcard_parallel_obs_restore() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertLess(restore.index("if _wildcard_parallel_obs_enabled"), restore.index("python3 - "))
-        self.assertLess(restore.index("fi"), restore.index("python3 - "))
-        self.assertIn('data["phase"] = "restored"', restore)
-
-        start = improve.index("_wildcard_parallel_obs_enabled() {")
-        end = improve.index("\n}\n\n_wildcard_parallel_cleanup_sessions", start) + len("\n}\n")
-        functions = improve[start:end]
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            status = root / "status.json"
-            status.write_text(json.dumps({"phase": "running", "candidates": []}), encoding="utf-8")
-            harness = root / "harness.sh"
-            harness.write_text(
-                functions
-                + "\nWILDCARD_PARALLEL_STATUS_FILE=\"$1\" _wildcard_parallel_obs_restore\n",
-                encoding="utf-8",
-            )
-            env = {**os.environ, "WILDCARD_PARALLEL_OBS_ENABLED": "0", "TMP_DEBUG_DIR": str(root)}
-            proc = subprocess.run(
-                ["bash", str(harness), str(status)],
-                cwd=root,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            restored = json.loads(status.read_text(encoding="utf-8"))
-            self.assertEqual(restored.get("phase"), "restored")
-            self.assertFalse((root / "obs_calls.log").exists())
-
-            obs_control = root / "obs_control.sh"
-            obs_control.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> obs_calls.log\n", encoding="utf-8")
-            obs_control.chmod(0o755)
-            status.write_text(json.dumps({"phase": "running", "candidates": []}), encoding="utf-8")
-            env["WILDCARD_PARALLEL_OBS_ENABLED"] = "1"
-            proc = subprocess.run(
-                ["bash", str(harness), str(status)],
-                cwd=root,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertTrue((root / "obs_calls.log").exists())
-            self.assertIn("batch", (root / "obs_calls.log").read_text(encoding="utf-8"))
 
     def test_bridge_failure_detail_prioritizes_fatal_lines_and_preserves_stderr(self):
         """末尾切り詰めで落ちる FATAL/CHECK/SIGTRAP 行を優先抽出し、stderr を保全する。"""
@@ -15512,24 +15326,6 @@ class TestWildcardParallelLinuxRuntime(unittest.TestCase):
                 proc.kill()
                 proc.wait(timeout=3)
 
-    def test_maybe_show_obs_candidate_source_is_noop_when_obs_disabled(self):
-        """Python側の window-capture/OBS 操作も既定では subprocess を起動しない。"""
-        import wildcard_parallel
-
-        candidate = wildcard_parallel.CandidateResult(
-            job_id="candidate",
-            index=0,
-            workdir=Path("/tmp/nonexistent-wildcard-candidate"),
-            strategy_path=Path("/tmp/nonexistent-wildcard-candidate/strategy.py"),
-            cdp_port=19320,
-        )
-        calls = []
-        with mock.patch.dict(os.environ, {"WILDCARD_PARALLEL_OBS_ENABLED": "0"}, clear=False):
-            with mock.patch.object(wildcard_parallel.subprocess, "run", side_effect=lambda *a, **k: calls.append(a[0])):
-                wildcard_parallel.maybe_show_obs_candidate_source(candidate)
-                hidden = wildcard_parallel.hide_wildcard_candidate_obs_sources(None, jobs=3, reason="test")
-        self.assertEqual(calls, [])
-        self.assertEqual(hidden, [])
 
 
 

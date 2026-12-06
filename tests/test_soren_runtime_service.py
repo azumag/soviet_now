@@ -6,11 +6,9 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CONDITION = REPO_ROOT / "stream_backend_condition.sh"
 PREREQS = REPO_ROOT / "wait_soren_runtime_prereqs.sh"
 INSTALLER = REPO_ROOT / "install_soren_runtime_service.sh"
 UNIT = REPO_ROOT / "deploy" / "soren-runtime" / "soren-runtime.service"
-OBS_DROPIN = REPO_ROOT / "deploy" / "soren-runtime" / "obs-backend.conf"
 CHAT_WORKER = REPO_ROOT / "workers" / "chat_worker.sh"
 # docich #2008: the shared PulseAudio permanence surface.
 BGM_UNIT = REPO_ROOT / "deploy" / "soren-bgm" / "soren-bgm.service"
@@ -75,39 +73,6 @@ def write_fake_xdpyinfo(fake_bin: Path) -> None:
 
 
 class SorenRuntimeServiceTests(unittest.TestCase):
-    @staticmethod
-    def _run_condition(env_file: Path, expected: str) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env["SOREN_ENV_FILE"] = str(env_file)
-        return subprocess.run(
-            ["bash", str(CONDITION), expected],
-            cwd=REPO_ROOT,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-
-    def test_backend_condition_defaults_to_obs_and_selects_exact_backend(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            missing = Path(temp_dir) / "missing.env"
-            self.assertEqual(self._run_condition(missing, "obs").returncode, 0)
-            self.assertEqual(self._run_condition(missing, "ffmpeg").returncode, 1)
-
-            env_file = Path(temp_dir) / ".env"
-            env_file.write_text("SOREN_STREAM_BACKEND='ffmpeg'\n", encoding="utf-8")
-            self.assertEqual(self._run_condition(env_file, "ffmpeg").returncode, 0)
-            self.assertEqual(self._run_condition(env_file, "obs").returncode, 1)
-
-    def test_backend_condition_rejects_invalid_value_without_disclosing_it(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            env_file = Path(temp_dir) / ".env"
-            secret_like = "invalid-sensitive-value"
-            env_file.write_text(f"SOREN_STREAM_BACKEND='{secret_like}'\n", encoding="utf-8")
-            result = self._run_condition(env_file, "obs")
-            self.assertEqual(result.returncode, 2)
-            self.assertNotIn(secret_like, result.stdout + result.stderr)
-
     def test_prerequisite_helper_idempotently_creates_sink_and_sets_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -169,23 +134,17 @@ esac
             self.assertIn("set-default-sink soren_null", calls)
             self.assertIn("set-default-source soren_null.monitor", calls)
 
-    def test_system_unit_orders_runtime_before_obs_and_uses_foreground_supervisor(self) -> None:
+
+    def test_system_unit_uses_foreground_supervisor_without_obs(self) -> None:
         unit = UNIT.read_text(encoding="utf-8")
-        dropin = OBS_DROPIN.read_text(encoding="utf-8")
         self.assertIn("Requires=xvfb.service", unit)
         self.assertIn("user@1001.service", unit)
         self.assertIn("ExecStartPre=/home/ubuntu/soren/wait_soren_runtime_prereqs.sh", unit)
         self.assertIn("ExecStart=/bin/bash /home/ubuntu/soren/start_all.sh --supervisor", unit)
         self.assertIn("Environment=SOREN_SOVIET_WATCHDOG_ENABLED=1", unit)
         self.assertIn("Environment=SOREN_STATUS_OVERLAY_WATCHERS_ENABLED=1", unit)
-        self.assertIn("ExecStopPost=-/usr/bin/tmux kill-session -t soren_bridge", unit)
-        self.assertIn("ExecStopPost=-/usr/bin/tmux kill-session -t soren_status_overlay", unit)
-        self.assertIn("ExecStopPost=-/usr/bin/tmux kill-session -t soren_show_status_overlay", unit)
         self.assertIn("KillMode=control-group", unit)
-        self.assertIn("After=soren-runtime.service", dropin)
-        self.assertIn("ExecCondition=/home/ubuntu/soren/stream_backend_condition.sh obs", dropin)
-        self.assertIn("ExecStart=\n", dropin)
-        self.assertIn("--startstreaming", dropin)
+        self.assertNotIn("obs.service", unit)
 
     def test_supervisor_treats_systemd_term_as_a_clean_stop(self) -> None:
         source = (REPO_ROOT / "start_all.sh").read_text(encoding="utf-8")
@@ -282,8 +241,8 @@ esac
         source = INSTALLER.read_text(encoding="utf-8")
         self.assertNotIn("push.conf", source)
         self.assertNotIn("stream key", source.lower())
-        self.assertIn("OBS_WAS_LIVE", source)
-        self.assertNotIn("systemctl restart obs.service", source)
+        self.assertNotIn("OBS_WAS_LIVE", source)
+        self.assertNotIn("obs.service", source)
 
     def test_installer_refuses_to_clear_a_preexisting_stop_request(self) -> None:
         source = INSTALLER.read_text(encoding="utf-8")

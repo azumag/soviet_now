@@ -45,12 +45,11 @@ def print_worker_config(
 
 
 class StartAllStreamBackendTests(unittest.TestCase):
-    def test_obs_is_the_safe_default(self) -> None:
+    def test_ffmpeg_is_the_only_backend_and_the_default(self) -> None:
         result = print_worker_config()
         self.assertEqual(result.returncode, 0, result.stderr)
         config = json.loads(result.stdout)
-        self.assertEqual(config["backend"], "obs")
-        # OBS 撤去後 (#3553 G2a): 削除済みのウォッチドッグは登録せず、encoder worker も無い。
+        self.assertEqual(config["backend"], "ffmpeg")
         self.assertNotIn("obs_capture_watchdog", config["workers"])
         self.assertNotIn("direct_stream", config["workers"])
         self.assertIn("soren_loop", config["workers"])
@@ -72,11 +71,11 @@ class StartAllStreamBackendTests(unittest.TestCase):
         config = json.loads(result.stdout)
         self.assertEqual(config["workers"].count("youtube_broadcast_guard"), 1)
 
-    def test_obs_never_starts_youtube_broadcast_guard(self) -> None:
+    def test_retired_obs_backend_fails_closed_before_supervisor_mutation(self) -> None:
         result = print_worker_config("obs", youtube_guard="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        config = json.loads(result.stdout)
-        self.assertNotIn("youtube_broadcast_guard", config["workers"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("obs is retired", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_invalid_youtube_guard_flag_fails_closed(self) -> None:
         result = print_worker_config("ffmpeg", youtube_guard="yes")
@@ -84,7 +83,7 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertIn("YOUTUBE_BROADCAST_GUARD_ENABLED must be 0 or 1", result.stderr)
 
     def test_improvement_daemon_is_always_supervised_exactly_once(self) -> None:
-        for backend in ("obs", "ffmpeg"):
+        for backend in ("ffmpeg",):
             with self.subTest(backend=backend):
                 result = print_worker_config(backend)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -94,17 +93,17 @@ class StartAllStreamBackendTests(unittest.TestCase):
     def test_unknown_backend_fails_before_supervisor_mutation(self) -> None:
         result = print_worker_config("unknown")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("must be obs or ffmpeg", result.stderr)
+        self.assertIn("must be ffmpeg", result.stderr)
 
     def test_linux_runtime_can_supervise_the_existing_bridge_watchdog(self) -> None:
-        result = print_worker_config("obs", bridge_watchdog="1")
+        result = print_worker_config("ffmpeg", bridge_watchdog="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         config = json.loads(result.stdout)
         self.assertEqual(config["workers"][0], "soviet_watchdog")
         self.assertIn("soren_loop", config["workers"])
 
     def test_invalid_bridge_watchdog_flag_fails_before_supervisor_mutation(self) -> None:
-        result = print_worker_config("obs", bridge_watchdog="yes")
+        result = print_worker_config("ffmpeg", bridge_watchdog="yes")
         self.assertEqual(result.returncode, 2)
         self.assertIn("SOREN_SOVIET_WATCHDOG_ENABLED must be 0 or 1", result.stderr)
 
@@ -115,7 +114,7 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertLess(source.index(watchdog_guard), source.index('pid=$(pgrep -f "$pattern"'))
 
     def test_linux_runtime_supervises_status_overlay_watchers_without_tmux(self) -> None:
-        result = print_worker_config("obs", bridge_watchdog="1", overlay_watchers="1")
+        result = print_worker_config("ffmpeg", bridge_watchdog="1", overlay_watchers="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         config = json.loads(result.stdout)
         self.assertIn("status_overlay_watch", config["workers"])
@@ -123,7 +122,7 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertIn("soviet_watchdog", config["workers"])
 
     def test_invalid_overlay_watchers_flag_fails_before_supervisor_mutation(self) -> None:
-        result = print_worker_config("obs", overlay_watchers="yes")
+        result = print_worker_config("ffmpeg", overlay_watchers="yes")
         self.assertEqual(result.returncode, 2)
         self.assertIn("SOREN_STATUS_OVERLAY_WATCHERS_ENABLED must be 0 or 1", result.stderr)
 

@@ -138,13 +138,8 @@ case "$UNIFIED_OVERLAY_ENABLED" in
 esac
 # 統合が有効でも旧2枚を裏で回す必要がある場合は別途 watch 起動するが supervisor 経由では管理しない
 
-STREAM_BACKEND="${SOREN_STREAM_BACKEND:-obs}"
+STREAM_BACKEND="${SOREN_STREAM_BACKEND:-ffmpeg}"
 case "$STREAM_BACKEND" in
-obs)
-	# OBS は撤去済み (docich #3553 G2a): obs_capture_watchdog.sh は存在しない。
-	# 旧モードとして値は受け付けるが、配信 encoder の worker は何も登録しない
-	# (配信は docich-stream.service が担う)。
-	;;
 ffmpeg)
 	# ADR 0007 (docich): exactly one side owns the encoder. Ownership is fixed to docich;
 	# this supervisor never starts the encoder.
@@ -174,8 +169,12 @@ ffmpeg)
 		;;
 	esac
 	;;
+obs)
+	echo "SOREN_STREAM_BACKEND=obs is retired; use docich-stream.service" >&2
+	exit 2
+	;;
 *)
-	echo "SOREN_STREAM_BACKEND must be obs or ffmpeg" >&2
+	echo "SOREN_STREAM_BACKEND must be ffmpeg" >&2
 	exit 2
 	;;
 esac
@@ -295,7 +294,6 @@ _pidfile_for_worker() {
 	poll_worker) _worker_lookup_value="tmp/state/poll_worker.pid" ;;
 	goal_worker) _worker_lookup_value="tmp/state/goal_worker.pid" ;;
 	improve_daemon) _worker_lookup_value="${IMPROVE_DAEMON_PID_FILE:-tmp/state/improve_daemon.pid}" ;;
-	obs_capture_watchdog) _worker_lookup_value="tmp/state/obs_capture_watchdog.pid" ;;
 	soviet_watchdog) _worker_lookup_value="tmp/state/.soviet_watchdog.lock/owner" ;;
 	status_overlay_watch) _worker_lookup_value="tmp/state/status_overlay_watch.pid" ;;
 	show_status_overlay_watch) _worker_lookup_value="tmp/state/show_status_overlay_watch.pid" ;;
@@ -342,7 +340,6 @@ _pattern_for_worker() {
 	poll_worker) _worker_lookup_value='[/ ]workers/poll_worker[.]sh([[:space:]]|$)' ;;
 	goal_worker) _worker_lookup_value='[/ ]workers/goal_worker[.]sh([[:space:]]|$)' ;;
 	improve_daemon) _worker_lookup_value='[/ ]improve_daemon[.]sh([[:space:]]|$)' ;;
-	obs_capture_watchdog) _worker_lookup_value='[/ ]obs_capture_watchdog[.]sh([[:space:]]|$)' ;;
 	soviet_watchdog) _worker_lookup_value='[/ ]soviet_watchdog[.]sh([[:space:]]|$)' ;;
 	status_overlay_watch) _worker_lookup_value='[/ ]generate_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	show_status_overlay_watch) _worker_lookup_value='[/ ]generate_show_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;

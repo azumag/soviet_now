@@ -960,7 +960,7 @@ while true; do
 		if command -v soren91_is_running >/dev/null 2>&1 && ! soren91_is_running 2>/dev/null; then
 			soren91_start 2>/dev/null || true
 		fi
-		command -v _soren91_switch_obs_layout >/dev/null 2>&1 && _soren91_switch_obs_layout meriken 2>/dev/null || true
+		command -v _soren91_switch_display_layout >/dev/null 2>&1 && _soren91_switch_display_layout meriken 2>/dev/null || true
 		log_pause_throttled "manual_meriken_mode" "[PAUSE] manual_meriken_mode: ゲームプレイ一時停止 (メリケンAI手動モード)"
 		sleep 10
 		continue
@@ -1049,7 +1049,7 @@ print('pause_detail=' + shlex.quote(str(data.get('detail') or '')))
 		if command -v soren91_is_running >/dev/null 2>&1 && ! soren91_is_running 2>/dev/null; then
 			soren91_start 2>/dev/null || true
 		fi
-		command -v _soren91_switch_obs_layout >/dev/null 2>&1 && _soren91_switch_obs_layout meriken 2>/dev/null || true
+		command -v _soren91_switch_display_layout >/dev/null 2>&1 && _soren91_switch_display_layout meriken 2>/dev/null || true
 		log_pause_throttled "improve_running" "[PAUSE] 改善中: ゲームプレイ一時停止 (メリケンAIが代打中)"
 		_run_improve_runtime_monitor
 		sleep "$_SOREN_IMPROVE_PAUSE_SEC"
