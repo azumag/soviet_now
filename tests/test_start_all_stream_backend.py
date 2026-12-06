@@ -54,6 +54,10 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertNotIn("direct_stream", config["workers"])
         self.assertIn("soren_loop", config["workers"])
 
+    def test_retired_encoder_backend_is_not_linux_only(self) -> None:
+        source = START_ALL.read_text(encoding="utf-8")
+        self.assertNotIn("SOREN_STREAM_BACKEND=ffmpeg is Linux-only", source)
+
     def test_ffmpeg_keeps_encoder_out_of_soren_supervisor(self) -> None:
         result = print_worker_config("ffmpeg")
         self.assertEqual(result.returncode, 0, result.stderr)

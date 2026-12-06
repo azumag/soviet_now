@@ -223,10 +223,6 @@ PY
 	exit 0
 	;;
 --daemon|daemon|start)
-	if [ "$STREAM_BACKEND" = "ffmpeg" ] && [ "$(uname -s)" != "Linux" ]; then
-		echo "SOREN_STREAM_BACKEND=ffmpeg is Linux-only" >&2
-		exit 2
-	fi
 	mkdir -p tmp/state logs 2>/dev/null || true
 	if [ -f "$PID_FILE" ]; then
 		old_pid=$(cat "$PID_FILE" 2>/dev/null || true)
@@ -265,10 +261,6 @@ PY
 	exit 0
 	;;
 --supervisor|"")
-	if [ "$STREAM_BACKEND" = "ffmpeg" ] && [ "$(uname -s)" != "Linux" ]; then
-		echo "SOREN_STREAM_BACKEND=ffmpeg is Linux-only" >&2
-		exit 2
-	fi
 	;;
 --help|-h)
 	echo "Usage: $0 [--daemon|--supervisor|--print-worker-config]"
