@@ -22,7 +22,7 @@ import {
 } from './realtime_io.mjs';
 import { LoopMetrics, writeMetricsAtomically } from './loop_metrics.mjs';
 import { holdClickBoardX } from './hold_input.mjs';
-import { createHoldEscapePolicy, createConnectionErrorProbe, holdEscapeObservationReason,
+import { createBoardMovingEscapePolicy, createHoldEscapePolicy, createConnectionErrorProbe, holdEscapeObservationReason,
   markDropSent as markObservationDropSent, markHoldSent as markObservationHoldSent, unknownFrameLimit,
   usableCalibration } from './observation_guard.mjs';
 import { rejectedFrameReason, saveRejectedFrame } from './rejected_frame_diagnostics.mjs';
@@ -1592,6 +1592,7 @@ async function gameLoop(page, calibration, gameNumber) {
   });
   // Bounded escape for a persistent recognition hold (docich#414).
   const holdEscape = createHoldEscapePolicy(process.env);
+  const boardMovingEscape = createBoardMovingEscapePolicy(process.env);
   let lossOverlaySkipLogged = false;
   // Bounded recovery probe for a connection-error dialog that the analyzer
   // still reads as a low-confidence DROP (see observation_guard).
@@ -1753,6 +1754,9 @@ async function gameLoop(page, calibration, gameNumber) {
           || gameoverDetectedThisTurn) {
         holdEscape.observe('non-move', Date.now()); // READY/matchmaking breaks a consecutive recognition hold.
         waitingCount++;
+        if (boardState.state === 'WAITING' && waitingCount === 1 && roundStartedAt !== null) {
+          console.log(`[game] In-round WAITING: reason=${boardState.perception?.reason ?? '?'} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'}`);
+        }
   if (awaitingFreshRoundAfterResult) {
           interRoundWaitingSeen = true;
         }
@@ -2014,8 +2018,34 @@ async function gameLoop(page, calibration, gameNumber) {
         } else if (!lossOverlay) {
           lossOverlaySkipLogged = false;
         }
+        const boardEscapeDue = boardMovingEscape.observe(
+          holdReason === 'board-moving' && escapeFrameHealthy && !lossOverlay && !!boardState.next,
+        );
+        if (boardEscapeDue) {
+          const { decide } = await loadStrategy(`./${currentStrategySnapshot.snapshotPath}`);
+          const escapeDecision = decide({ ...boardState, canHold: false });
+          const escapeX = Number.isFinite(escapeDecision?.x) ? escapeDecision.x : HOLD_ESCAPE_X;
+          console.log(`[game] Board-moving escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> strategy drop x=${escapeX}`);
+          await latency.measure('input', () => executeDrop(page, escapeX, calibration, observation));
+          boardMovingEscape.noteDrop();
+          holdEscape.noteDrop();
+          holdUsedThisTurn = false;
+          lastDropTime = performance.now();
+          latency.dropSent();
+          loopOutcome = 'drop-sent';
+          appendFileSync(historyFile, JSON.stringify({
+            turn,
+            timestamp: new Date().toISOString(),
+            state: boardState,
+            decision: { x: escapeX, reason: `board-moving-escape:${escapeDecision?.reason || 'strategy'}`, hold: false },
+          }) + '\n');
+          turn++;
+          try { writeFileSync('tmp/in_game', String(gameNumber)); } catch {}
+          consecutiveErrors = 0;
+          continue;
+        }
         if (holdReason === 'unknown-current' && escapeFrameHealthy && !lossOverlay && escapeDue) {
-          console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
+          console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
           await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation));
           holdUsedThisTurn = false;
           lastDropTime = performance.now();

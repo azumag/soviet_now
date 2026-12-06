@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { decide, landingAt, simulateDrop, TYPE_RADII } from '../soren91/strategy.mjs';
-import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot } from '../soren91/screenshot_analyzer.mjs';
+import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot, detectGameState } from '../soren91/screenshot_analyzer.mjs';
 import { detectCalibration } from '../soren91/calibration.mjs';
 import { DEFAULT_MAX_STALE_MS, gateObservation, maxStaleMs, usableCalibration } from '../soren91/observation_guard.mjs';
 const sharp = createRequire(new URL('../soren91/package.json', import.meta.url))('sharp');
@@ -289,6 +289,35 @@ test('Sharp decode → current/HUD/physical board → guard → real strategy co
   assert.ok(state.pieces.every(p => p.y < 3.32), 'the controllable current is not physical occupancy');
   assert.ok(Number.isFinite(decide(state).x));
 });
+
+test('image: half-filled neutral gray garbage still counts as a MOVE board', () => {
+  const w = 960, h = 540;
+  const make = (fill) => {
+    const data = Buffer.alloc(w * h * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = data[i + 1] = data[i + 2] = 50; data[i + 3] = 255;
+    }
+    for (let y = Math.floor(h * 0.45); y < h; y++) {
+      for (let x = Math.floor(w * 0.36); x < Math.floor(w * 0.64); x++) {
+        const i = (y * w + x) * 4;
+        const [r, g, b] = fill(x, y);
+        data[i] = r; data[i + 1] = g; data[i + 2] = b;
+      }
+    }
+    return data;
+  };
+  const solid = rgb => {
+    const data = Buffer.alloc(w * h * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 255;
+    }
+    return data;
+  };
+  assert.equal(detectGameState(make(() => [150, 150, 150]), w, h, null), 'MOVE');
+  assert.equal(detectGameState(solid([210, 70, 70]), w, h, null), 'WAITING');
+  assert.equal(detectGameState(solid([210, 150, 20]), w, h, null), 'WAITING');
+});
+
 test('image: dark warm result/ranking panel is WAITING, never a moving board', async () => {
   // 2026-09-20 production: the "RANKING / WAITING FOR THE NEXT GAME" panel is a
   // dark *brown* list. Reading it as the neutral-dark play area produced ~30

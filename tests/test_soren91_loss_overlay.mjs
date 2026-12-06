@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { detectCalibration } from '../soren91/calibration.mjs';
 import { analyzeScreenshot, detectLossOverlay } from '../soren91/screenshot_analyzer.mjs';
-import { createHoldEscapePolicy, holdEscapeObservationReason } from '../soren91/observation_guard.mjs';
+import { createBoardMovingEscapePolicy, createHoldEscapePolicy, holdEscapeObservationReason } from '../soren91/observation_guard.mjs';
 
 async function fixture(name) {
   const bytes = readFileSync(new URL(`./fixtures/soren91-sprites/${name}.jpg`, import.meta.url));
@@ -91,4 +91,39 @@ test('overlay frames never advance the blind-drop stretch', () => {
   let fired = false;
   for (let i = 0; i < 20 && !fired; i++) fired = policy.observe(live, 100_000 + i * 10_000);
   assert.equal(fired, true);
+});
+
+
+test('board-moving escape is frame-bounded and resets on other observations', () => {
+  const policy = createBoardMovingEscapePolicy({ SOREN91_BOARD_MOVING_ESCAPE_FRAMES: '8' });
+  for (let i = 0; i < 7; i++) assert.equal(policy.observe(true), false);
+  assert.equal(policy.observe(false), false);
+  for (let i = 0; i < 7; i++) assert.equal(policy.observe(true), false);
+  assert.equal(policy.observe(true), true);
+  assert.equal(createBoardMovingEscapePolicy({ SOREN91_BOARD_MOVING_ESCAPE_FRAMES: '0' }).observe(true), false);
+});
+
+test('hold escape retries after backoff but loss overlay never arms it', () => {
+  const policy = createHoldEscapePolicy({
+    SOREN91_HOLD_ESCAPE_FRAMES: '2', SOREN91_HOLD_ESCAPE_INTERVAL_MS: '0',
+    SOREN91_HOLD_ESCAPE_LIMIT: '1', SOREN91_HOLD_ESCAPE_BACKOFF_MS: '15000',
+  });
+  assert.equal(policy.observe('unknown-current', 0), false);
+  assert.equal(policy.observe('unknown-current', 1), true);
+  assert.equal(policy.observe('unknown-current', 2), false);
+  assert.equal(policy.observe('unknown-current', 3), false);
+  assert.equal(policy.observe('unknown-current', 14999), false);
+  assert.equal(policy.observe('unknown-current', 15001), true);
+
+  const overlay = createHoldEscapePolicy({});
+  const blocked = holdEscapeObservationReason('unknown-current', { frameHealthy: true, lossOverlay: true });
+  for (let i = 0; i < 20; i++) assert.equal(overlay.observe(blocked, i * 1000), false);
+});
+
+test('main wires board-moving escape through strategy and logs diagnostics', () => {
+  const source = readFileSync(new URL('../soren91/main.mjs', import.meta.url), 'utf8');
+  assert.match(source, /createBoardMovingEscapePolicy/);
+  assert.match(source, /Board-moving escape: reason=/);
+  assert.match(source, /decide\(\{ \.\.\.boardState, canHold: false \}\)/);
+  assert.match(source, /In-round WAITING: reason=/);
 });
