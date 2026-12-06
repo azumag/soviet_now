@@ -1417,7 +1417,12 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 abs(float(item[1].get("x", 0.0) or 0.0)),
             ),
         )
-        if best_geom_top > candidate_geom_top - 0.25:
+        deadline_escape = (
+            candidate_geom_top > deadline_y
+            and best_geom_top <= deadline_y
+            and candidate_geom_top - best_geom_top >= 0.05
+        )
+        if not deadline_escape and best_geom_top > candidate_geom_top - 0.25:
             return None
         if (
             candidate.get("merge_grade", "NO") in ("DIRECT", "NEAR")
@@ -1461,6 +1466,43 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 abs(float(r.get("x", 0.0) or 0.0)),
             ),
         )
+
+    def geometry_deadline_escape_replacement_for(candidate, source):
+        """Pick a geometrically deadline-legal NO landing when analysis labels all unsafe."""
+        if safe or not isinstance(candidate, dict):
+            return None
+        if candidate.get("merge_grade", "NO") != "NO":
+            return None
+        if chosen.get("merge_grade", "NO") != "NO":
+            return None
+        specialized_lane_contract = any(
+            marker in source
+            for marker in (
+                "pre_russia", "first_russia", "second_russia",
+                "preserve_non_edge", "visual_same_country",
+            )
+        )
+        if specialized_lane_contract:
+            return None
+        chosen_geom_top = geometry_top_at_x(chosen.get("x"))
+        if chosen_geom_top is None or chosen_geom_top <= deadline_y:
+            return None
+        escape_pairs = []
+        for option in results:
+            option_geom_top = geometry_top_at_x(option.get("x"))
+            if option_geom_top is None or option_geom_top > deadline_y:
+                continue
+            escape_pairs.append((option_geom_top, option))
+        if not escape_pairs:
+            return None
+        return min(
+            escape_pairs,
+            key=lambda item: (
+                item[0],
+                risk_top(item[1]),
+                abs(float(item[1].get("x", 0.0) or 0.0)),
+            ),
+        )[1]
 
     def visual_same_country_risk_acceptable(candidate):
         """Bound visual same-type rerouting when the current lane is already safe.
@@ -3259,6 +3301,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     if (final_safe_replacement := safe_postcondition_replacement_for(replacement)) is not None:
         replacement = final_safe_replacement
         replacement_source = f"{replacement_source}_final_safe_postcondition"
+
+    if (geometry_escape := geometry_deadline_escape_replacement_for(replacement, replacement_source)) is not None:
+        replacement = geometry_escape
+        replacement_source = f"{replacement_source}_geometry_deadline_escape"
 
     new_decision = dict(decision)
     old_grade = chosen.get("merge_grade", "NO")
