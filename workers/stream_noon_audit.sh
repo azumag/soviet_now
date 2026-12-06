@@ -11,7 +11,7 @@
 #     取得できないときだけローカル ffmpeg の started_at にフォールバックする
 #   - その JST 时刻が正午から STREAM_NOON_AUDIT_TOLERANCE_SEC 以内なら何もしない
 #     (Twitch カット直後の再接続開始 ≒ 正午、はこれで通過する)
-#   - ずれていれば wiki 正規手順 (lib/direct_stream.py stop) で停止し、
+#   - ずれていれば wiki 正規手順 (docich.stream_supervisor stop) で停止し、
 #     Twitch のセッション継続猶予を越える時間 OFFLINE を保持してから
 #     supervisor 自動 respawn を待って張り直す (新しい開始 ≒ JST 12:00)
 #
@@ -61,7 +61,7 @@ NOW_CMD="${STREAM_NOON_AUDIT_NOW_CMD:-date +%s}"
 # command is owner-independent. Stop/run/pause marker depend on who owns the
 # encoder (docich ADR 0007) and are resolved by _apply_owner_defaults; explicit
 # STREAM_NOON_AUDIT_* variables always win.
-STATUS_CMD="${STREAM_NOON_AUDIT_STATUS_CMD:-python3 lib/direct_stream.py status}"
+STATUS_CMD="${STREAM_NOON_AUDIT_STATUS_CMD:-env PYTHONPATH=${DOCICH_ROOT:-/home/ubuntu/docich}/src python3 -m docich.stream_supervisor --root "$SCRIPT_DIR" status}"
 STOP_CMD=""
 RUN_CMD=""
 STREAM_PAUSE_MARKER=""
@@ -91,12 +91,12 @@ _apply_owner_defaults() {
 # The owner can change while this long-lived worker runs (a handover edits .env),
 # so it is re-read from .env right before the encoder is touched.
 _refresh_owner() {
-	local owner="${DOCICH_STREAM_OWNER:-soren}"
+	local owner="${DOCICH_STREAM_OWNER-docich}"
 	if [ -f .env ]; then
-		owner=$( set -a; . ./.env >/dev/null 2>&1; printf '%s' "${DOCICH_STREAM_OWNER:-soren}" )
+		owner=$( set -a; . ./.env >/dev/null 2>&1; printf '%s' "${DOCICH_STREAM_OWNER-docich}" )
 	fi
 	_apply_owner_defaults "$owner" || {
-		_log "ERROR: DOCICH_STREAM_OWNER は soren か docich である必要があります → 配信に触れません"
+		_log "ERROR: DOCICH_STREAM_OWNER は docich である必要があります → 配信に触れません"
 		return 1
 	}
 }
@@ -168,8 +168,8 @@ if [ -f "$PAUSE_FILE" ]; then
 	exit 0
 fi
 
-if ! _apply_owner_defaults "${DOCICH_STREAM_OWNER:-soren}"; then
-	_log "ERROR: DOCICH_STREAM_OWNER は soren か docich である必要があります → 終了"
+if ! _apply_owner_defaults "${DOCICH_STREAM_OWNER-docich}"; then
+	_log "ERROR: DOCICH_STREAM_OWNER は docich である必要があります → 終了"
 	exit 2
 fi
 

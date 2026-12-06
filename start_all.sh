@@ -143,20 +143,20 @@ case "$STREAM_BACKEND" in
 obs)
 	# OBS は撤去済み (docich #3553 G2a): obs_capture_watchdog.sh は存在しない。
 	# 旧モードとして値は受け付けるが、配信 encoder の worker は何も登録しない
-	# (配信は docich-stream.service か、SOREN_STREAM_BACKEND=ffmpeg の direct_stream が担う)。
+	# (配信は docich-stream.service が担う)。
 	;;
 ffmpeg)
-	# ADR 0007 (docich): exactly one side owns the encoder. The default keeps
-	# this supervisor as the owner; "docich" leaves it to docich-stream.service.
+	# ADR 0007 (docich): exactly one side owns the encoder. Ownership is fixed to docich;
+	# this supervisor never starts the encoder.
 	# The comparison is exact (no trimming) so both sides reject padded values.
-	case "${DOCICH_STREAM_OWNER:-soren}" in
-	soren)
-		WORKER_NAMES+=("direct_stream")
-		WORKER_CMDS+=("./direct_stream.sh run")
-		;;
+	case "${DOCICH_STREAM_OWNER-docich}" in
 	docich) ;;
+	soren)
+		echo "DOCICH_STREAM_OWNER=soren is retired; use docich-stream.service" >&2
+		exit 2
+		;;
 	*)
-		echo "DOCICH_STREAM_OWNER must be soren or docich" >&2
+		echo "DOCICH_STREAM_OWNER must be docich" >&2
 		exit 2
 		;;
 	esac
@@ -300,7 +300,6 @@ _pidfile_for_worker() {
 	status_overlay_watch) _worker_lookup_value="tmp/state/status_overlay_watch.pid" ;;
 	show_status_overlay_watch) _worker_lookup_value="tmp/state/show_status_overlay_watch.pid" ;;
 	soren_overlay_watch) _worker_lookup_value="tmp/state/soren_overlay_watch.pid" ;;
-	direct_stream) _worker_lookup_value="tmp/state/direct_stream.pid" ;;
 	stream_noon_audit) _worker_lookup_value="tmp/state/stream_noon_audit.pid" ;;
 	youtube_broadcast_guard) _worker_lookup_value="${YOUTUBE_BROADCAST_GUARD_PID_FILE:-tmp/state/youtube_broadcast_guard.pid}" ;;
 	*) _worker_lookup_value="" ;;
@@ -348,7 +347,6 @@ _pattern_for_worker() {
 	status_overlay_watch) _worker_lookup_value='[/ ]generate_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	show_status_overlay_watch) _worker_lookup_value='[/ ]generate_show_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	soren_overlay_watch) _worker_lookup_value='[/ ]generate_soren_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
-	direct_stream) _worker_lookup_value='[/ ]lib/direct_stream[.]py[[:space:]]+run([[:space:]]|$)' ;;
 	stream_noon_audit) _worker_lookup_value='[/ ]workers/stream_noon_audit[.]sh([[:space:]]|$)' ;;
 	youtube_broadcast_guard) _worker_lookup_value='[/ ]lib/youtube_broadcast_guard[.]py[[:space:]]+run([[:space:]]|$)' ;;
 	*) _worker_lookup_value="" ;;
@@ -547,7 +545,6 @@ patterns = {
     "status_overlay_watch": r"[/ ]generate_status_overlay[.]sh[ \t]+watch([ \t]|$)",
     "show_status_overlay_watch": r"[/ ]generate_show_status_overlay[.]sh[ \t]+watch([ \t]|$)",
     "soren_overlay_watch": r"[/ ]generate_soren_overlay[.]sh[ \t]+watch([ \t]|$)",
-    "direct_stream": r"[/ ]lib/direct_stream[.]py[ \t]+run([ \t]|$)",
     "stream_noon_audit": r"[/ ]workers/stream_noon_audit[.]sh([ \t]|$)",
     "youtube_broadcast_guard": r"[/ ]lib/youtube_broadcast_guard[.]py[ \t]+run([ \t]|$)",
 }
