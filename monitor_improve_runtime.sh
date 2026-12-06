@@ -179,45 +179,7 @@ _cleanup_stale_soren91_player_if_present() {
 	_soren91_force_stop_recovered_player "$stale_pid" >/dev/null 2>&1 || true
 }
 
-_reconcile_normal_obs_layout() {
-	local scene="${OBS_DASHBOARD_SCENE:-soren}"
-	local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-	local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-	local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-	local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-	local wildcard_overlay_source="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-	local hide_sources="$improve_source,$wildcard_overlay_source"
-	local show_sources="$status_source,$show_status_source,$game_source"
 
-	if _main_game_active_for_obs; then
-		hide_sources="$hide_sources,$dashboard_source"
-	fi
-
-	./obs_control.sh batch "$scene" show:"$show_sources" hide:"$hide_sources" >/dev/null 2>&1 || true
-}
-
-_reconcile_param_parallel_obs_layout() {
-	# During a post-improve param-parallel the wildcard overlay (+ the candidate windows,
-	# which wildcard_parallel.py shows itself) own the screen. A stray post-improve main
-	# game (the 1-game window that fires in the brief race where _wildcard_parallel_active
-	# is momentarily false) flips the display back to the normal dashboard/sorengame and
-	# leaves wildcardParallelOverlay hidden — user-reported: dashboard stuck on, the param/
-	# wildcard overlay gone. Re-assert the param-parallel layout on every monitor tick so
-	# the overlay can never stay wrong for more than one tick. Candidate windows are NOT
-	# touched here (hiding them would fight maybe_show_obs_candidate_source).
-	local scene="${OBS_DASHBOARD_SCENE:-soren}"
-	local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-	local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-	local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-	local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-	local wildcard_overlay_source="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-	./obs_control.sh batch "$scene" \
-		show:"$wildcard_overlay_source" \
-		hide:"$dashboard_source,$status_source,$show_status_source,$improve_source,$game_source" \
-		>/dev/null 2>&1 || true
-}
 
 _write_status() {
 	local status="$1" improve_pid="$2" elapsed="$3" stale="$4" action="$5" note="$6"
@@ -546,14 +508,6 @@ if [ "$live_pid" -ne 0 ]; then
 	[ "$updated_age" -lt "$log_age" ] && stale_age="$updated_age" || stale_age="$log_age"
 
 	./generate_improve_overlay.sh once >/dev/null 2>&1 || true
-	if [ "${phase:-}" = "wildcard_parallel" ]; then
-		./obs_control.sh hide soren "$IMPROVE_OVERLAY_SOURCE" >/dev/null 2>&1 || true
-	else
-		./obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE" >/dev/null 2>&1 || true
-	fi
-	if [ -n "${IMPROVE_LEGACY_CONSOLE_SOURCE:-}" ]; then
-		./obs_control.sh hide soren "$IMPROVE_LEGACY_CONSOLE_SOURCE" >/dev/null 2>&1 || true
-	fi
 	# 堅牢化: improve_state の reason/phase が空でも wildcard_parallel status が
 	# アクティブなら param並列調整(隔離評価)とみなし soren91 を停止する。
 	# 孤児化した wildcard_parallel で improve_state がidleに戻り、下の case が
@@ -565,7 +519,6 @@ if [ "$live_pid" -ne 0 ]; then
 			SOREN91_STOP_TIMEOUT=0 soren91_stop >/dev/null 2>&1 || soren91_cleanup >/dev/null 2>&1 || true
 		fi
 		# Re-assert the param-parallel overlay (a stray main game may have flipped it back).
-		_reconcile_param_parallel_obs_layout
 	else
 		case "${improve_reason}:${phase:-}:${detail:-}" in
 		wildcard:*|archive_restart:*|*:wildcard_parallel:*|*:*:post_improve_param_parallel*)
@@ -598,7 +551,7 @@ if [ "$live_pid" -ne 0 ]; then
 		if [ "$state_only_running" -eq 1 ]; then
 			_write_status running "$live_pid" "$elapsed" "$stale_age" "state_activity_fresh" "improve state/log active; parent pid not visible"
 		else
-			_write_status running "$live_pid" "$elapsed" "$stale_age" "layout_reconciled" "improve active"
+			_write_status running "$live_pid" "$elapsed" "$stale_age" "active" "improve active"
 		fi
 	fi
 	exit 0
@@ -620,7 +573,6 @@ if command -v _wildcard_parallel_active >/dev/null 2>&1 && _wildcard_parallel_ac
 	# Re-assert the param-parallel overlay even when the improve pid is lost (orphaned
 	# wildcard_parallel): the run still owns the screen, so keep its overlay shown and
 	# the normal dashboard/sorengame hidden.
-	_reconcile_param_parallel_obs_layout
 	_write_status running 0 0 0 "wildcard_parallel_active_pidless" "param parallel active per status; main/soren91 kept stopped"
 	exit 0
 fi
@@ -628,10 +580,6 @@ fi
 check_and_harvest_improvement >/dev/null 2>&1 || true
 
 ./generate_improve_overlay.sh once >/dev/null 2>&1 || true
-./obs_control.sh hide soren "$IMPROVE_OVERLAY_SOURCE" >/dev/null 2>&1 || true
-if [ -n "${IMPROVE_LEGACY_CONSOLE_SOURCE:-}" ]; then
-	./obs_control.sh hide soren "$IMPROVE_LEGACY_CONSOLE_SOURCE" >/dev/null 2>&1 || true
-fi
 if command -v manual_meriken_mode_is_enabled >/dev/null 2>&1 && manual_meriken_mode_is_enabled; then
 	_activate_shared_browser_tab meriken
 	_write_status manual 0 0 0 "manual_meriken_active" "manual meriken mode"
@@ -651,5 +599,4 @@ if command -v soren91_is_running >/dev/null 2>&1 && soren91_is_running 2>/dev/nu
 fi
 _cleanup_stale_soren91_player_if_present
 _activate_shared_browser_tab china
-_reconcile_normal_obs_layout
-_write_status idle 0 0 0 "layout_reconciled" "improve idle"
+_write_status idle 0 0 0 "idle" "improve idle"

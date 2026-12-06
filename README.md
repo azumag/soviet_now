@@ -147,9 +147,8 @@ soren_loop.sh (親スクリプト・エントリーポイント、AI書き換え
 | `voicevox_sing.sh` | VOICEVOX 歌声合成（中華AI=九州そら、メリケンAI=冥鳴ひまり） |
 | `coeiroink_tts.sh` | COEIROINK v2 TTS wrapper（話者一覧・テスト音声生成） |
 | `google_tts.sh` | Google Cloud TTS wrapper（gcloud認証、開発/テスト用） |
-| `obs_control.sh` | OBS WebSocket v5 wrapper（シーン・ソースの show/hide 制御） |
 | `manual_meriken_mode.sh` | メリケンAI手動固定 (`on` で soren91 維持、`off` で通常運用) |
-| `soren91_control.sh` | soren91の起動・停止・手動メリケンモード・OBS連携 |
+| `soren91_control.sh` | soren91の起動・停止・手動メリケンモード |
 
 - `soren91` の既定は standalone `Google Chrome for Testing` です。`soren91_stop` / `soren91_cleanup` / `soren91_start` は共有タブの close だけでなく、`soren91/tmp/standalone_chromium_profile` または `SOREN91_STANDALONE_CDP_PORT` に紐づく stale standalone Chromium も掃除する。改善終了後に `新しいタブ` の残骸ウィンドウが積み上がるのを防ぐため。
 - VMの日次コーナーは `SOREN91_DAILY_ENABLED=1` で有効化する。毎日 `SOREN91_DAILY_EARLIEST_HOUR`〜`SOREN91_DAILY_LATEST_START_HOUR` の間にランダムな開始予定を `tmp/state/soren91_daily.json` へ一度だけ保存し、通常ゲームの試合終了境界で約 `SOREN91_DAILY_DURATION_SEC` 秒だけ切り替える。`SOREN91_SHARED_ISOLATED_CONTEXT=1` では通常ゲームとcookies/localStorageを共有しない別コンテキストを使い、終了後にそのコンテキストだけを閉じる。VMではSoren91の内部描画をメインゲームと同じ既定480×270まで下げて通常ゲームと同じ960×540の共通ゲームエリアへ拡大し、右320px・上下90pxの配信ステータスを維持する。Soren91用の埋込みステータス面は青い帯に見えない中立な黒背景を使う。Soren91中は通常ゲームページのcanvasと描画ループを止め、lifecycle凍結とCPU間引きを併用する。終了時は通常ページ内の音声復帰を実測できた場合に枠の再起動を省き、復帰できない場合だけbridgeを再起動する。
@@ -268,10 +267,9 @@ rollback 候補が validation 後に別 hash へ正規化された場合は、�
 - `wildcard_parallel.py` はセッション開始時と各候補ゲームの起動直前に WILDCARD 専用 game server port (`WILDCARD_PARALLEL_SERVE_BASE_PORT` から候補数分) の古い listener を掃除する。前回の隔離ブラウザが残っても `EADDRINUSE` で候補全体が 0 game 失敗にならないようにするため。
 - `wildcard_parallel.py --cleanup-stale` は古い候補ウィンドウ/port の掃除だけでなく、WILDCARD overlay を `restored` へ更新して候補カードを消す。status に残った `serve_base_port` / candidate `serve_port` も掃除対象に入れ、post-improve 用の 18180+ port が残っても次回の候補起動を妨げないようにする。
 - `wildcard_parallel.py --cleanup-sessions` は実行中 status の `session_dir` と直近 `WILDCARD_PARALLEL_KEEP_RECENT_RUNS` 件を残して古い run directory だけを掃除する。既定は3件保持で、停滞監視に必要な直近の候補履歴を消さずに、完了/失敗後の隔離ブラウザ残骸だけを減らす。
-- `wildcardParallelOverlay` は 1920x900 の進捗・状況表示で、候補6本を3列x2行に並べる。候補 Chrome には `Wildcard Parallel Slot N` の window title を付け、`obs_window_capture_source.sh` が該当 window を source に再バインドする。
+- `wildcardParallelOverlay` は 1920x900 の進捗・状況表示で、候補6本を3列x2行に並べる。候補 Chrome には `Wildcard Parallel Slot N` の window title を付ける。
 - `wildcardParallelOverlay` は環境変数 `WILDCARD_PARALLEL_OVERLAY_TITLE` で見出しを切り替え、候補別 game 数と status counts を進捗バーで表示する。WILDCARD 脱出と post-improve 追加試行を同じ overlay で見ても、どちらの評価かを取り違えないための表示である。
-- `obs_control.sh transform` は既定では OBS 側で手調整済みの transform を保持し、初期値のままの source だけを配置する。自動配置が必要な `wildcardParallelOverlay` / `wildcardParallelCandN` は `OBS_CONTROL_TRANSFORM_MODE=force` を付けて明示的に上書きする。
-- `wildcard` 並列評価中は親 `eloop_improve.sh` が `WILDCARD_PARALLEL_HEARTBEAT_SEC` ごとに `improve_state.json` を更新する。隔離評価が長くても runtime monitor が stale lock と誤認しないようにし、終了・SIGTERM・候補なしでは heartbeat を止めて OBS を復元する。
+- `wildcard` 並列評価中は親 `eloop_improve.sh` が `WILDCARD_PARALLEL_HEARTBEAT_SEC` ごとに `improve_state.json` を更新する。隔離評価が長くても runtime monitor が stale lock と誤認しないようにし、終了・SIGTERM・候補なしでは heartbeat を止めて状態を復元する。
 - `wildcard` 並列評価の進捗は、実行中は `tmp/state/wildcard_parallel_status.json` を一次情報にする。候補 workdir 内の `game_count.txt` / `score_history.txt` / `eval_score_history.txt` は初期化値や書き込みタイミングで遅れて見える場合があるため、停滞監視では status file の `games` / `scores` / `russia_count` / `comp` と実プロセスを優先して判断する。
 - `wildcard_parallel.py` が result file に winner を書いた後で外側の timeout / TERM により非ゼロ終了した場合は、result file の winner を優先して採用処理へ進める。winner があるのに `rc=143` だけで `parallel_no_candidate` に落とすと、停滞脱出が空振りで終わるため。
 - `wildcard_parallel.py` は全候補が 0 game のまま `bridge exited` / `SIGABRT` / port 競合で失敗した時、性能比較上の候補なしではなく `infra_failed` として status/result に出す。停滞監視では `no_candidate` と区別し、ブラウザ/bridge 側の失敗として扱う。
@@ -416,7 +414,7 @@ EXPLORE_MIN_GAMES_BEFORE_IMPROVE=3 nohup ./explore.sh > logs/explore.log 2>&1 &
 **挙動:**
 
 - `EXPLORE_MODE=1` を export し、`tmp/state/explore_mode` マーカでモードを固定（soren_loop.sh が毎周回 `.env` を再読込しても剥がれない）
-- 配信系スクリプト（`obs_control.sh` 等 15 本）は先頭 guard で即時終了、配信系関数は `core/streaming_shim.sh` の no-op 定義で置換
+- 配信系関数は `core/streaming_shim.sh` の no-op 定義で置換
 - 改善サイクル長は配信モードの `MIN_GAMES_BEFORE_IMPROVE`（.env の 100）を無視し `EXPLORE_MIN_GAMES_BEFORE_IMPROVE`（未指定なら 12）を使う
 - `generate_dashboard.sh`（HTMLダッシュボード）は探索モードでも動作
 - soren_loop.sh の多重起動ロックで配信モードと排他（同時起動は abort）
@@ -451,168 +449,16 @@ Soren91 の自己改善・日次自動改善は廃止済み。`strategy.mjs` の
 | `soren91/hall_of_fame.mjs` | 現行戦略の殿堂入り保存ユーティリティ |
 | `soren91/radio_bridge.sh` | 親プロジェクトの定時ラジオコーナーを soren91 から呼び出すブリッジ |
 | `soren91/backfill_result_ranks.mjs` | 過去サマリーのrank情報をOCRで補完するユーティリティ |
-| `soren91_control.sh` | 親ループからの起動・停止・手動メリケンモード・OBS連携 |
+| `soren91_control.sh` | 親ループからの起動・停止・手動メリケンモード |
 
 親プロジェクトの `soren_loop.sh` から `soren91_control.sh` 経由で連携。`SOREN91_ENABLED=1` (.env) で有効化。詳細は `soren91/CLAUDE.md` を参照。
-OBS 表示は `sorengame` window capture を `obs_window_capture_source.sh` で切り替える。soren91 は既定で専用 Chrome ウィンドウ (`SOREN91_SHARED_BROWSER=0`) に出し、meriken 表示では `【91人対戦】ソ連ゲーム91` へ再バインドした `sorengame` を表示したままにする。通常復帰では `Unity WebGL Player | soren-game` へ再バインドする。同一 Chrome ウィンドウの別タブ運用に戻す場合は、OBS が現在タブを掴まず通常ゲームに固定されるため、91 専用 OBS source を別途用意する。
-専用 soren91 Chrome は通常の作業画面に残らないよう、既定で画面外寄りの位置 (`SOREN91_STANDALONE_WINDOW_POSITION=2400,1200`) に起動する。OBS capture が掴めない環境ではこの値を表示内座標に上書きする。
+OBS 連携は廃止済み。soren91 の表示切替はブラウザタブと lifecycle 状態だけを管理する。
 メインループ / soren91 の Chrome は、配信中の操作を邪魔しないよう macOS で `open -g` による背面起動を既定にし、改善モード切替時の CDP `/json/activate` タブ前面化も既定無効 (`SOREN_BROWSER_TAB_ACTIVATE=0`) にしている。手元デバッグでタブ自動前面化が必要な場合だけ `SOREN_BROWSER_TAB_ACTIVATE=1` を指定する。
 本線 `soviet_local.mjs` は Playwright fallback 起動でも `--remote-debugging-port` を保持し、`/json/version` が実際に返るまで CDP endpoint file を公開しない。soren91 停止/掃除は pid file だけでなく tmux pane と `soren91.log` の writer も確認し、残った `soren91_runner` session を kill して meriken 側の孤児表示を残さない。
-
-#### Linux / Xvfb の OBS window capture
-
-- headed Chromium は `SOREN_CHROME_HEADLESS=0` かつ OBS と同じ `DISPLAY`（例 `:99`）で起動する。Linux は自動判定され、`obs_window_capture_source.sh` / capture watchdog は互換性維持のため既定で `xcomposite_input` と `capture_window` を使う。特殊な OBS build だけ `SOREN_OBS_PLATFORM`、`OBS_WINDOW_CAPTURE_INPUT_KIND`、`OBS_WINDOW_CAPTURE_FAMILY`、`OBS_WINDOW_CAPTURE_WINDOW_PROPERTY` を明示する。
-- Oracle Ubuntu VM + OBS 30.0.2 での実測では、Xvfb `:99` の XComposite は正しい XID/title/WM_CLASS を保持し scene も enabled なのに `sourceWidth/sourceHeight=0` かつ黒画像だった。Xorg modesetting `:100` も EGL/DRI3 初期化失敗時は同じ 0x0 になった。一方、OBS 公式 `xshm_input` は 1280x800 の非黒画像を取得できた。この環境では次を明示する。
-
-  ```bash
-  OBS_WINDOW_CAPTURE_INPUT_KIND=xshm_input
-  OBS_WINDOW_CAPTURE_FAMILY=xshm
-  ```
-
-- 既存の `sorengame` が `xcomposite_input` の場合、上の環境変数だけでは input kind は変わらない。`obs_window_capture_source.sh` は filter / transform 消失を避けるため、永続 source の自動 Remove/Create を拒否する。配信と Soren の自動制御を停止し scene collection をバックアップしたうえで、OBS UI から `sorengame` を `xshm_input` として同名で再作成し、transform / filter / scene visibility を復元してから ensure を実行する。この移行をライブ配信中に行わない。
-- XSHM はウィンドウ単位ではなく指定 display の**全画面**を取得する。OBS UI は最小化し、ゲーム用 Chromium を OBS と同じ専用 display 上で前面・最大化して、他のウィンドウを重ねない。画面番号は `OBS_XSHM_SCREEN`（既定 `0`）、カーソルは `OBS_XSHM_SHOW_CURSOR`（既定 false）、crop は `OBS_XSHM_CUT_TOP/LEFT/RIGHT/BOT`（各既定 `0`）で調整する。`OBS_XSHM_ADVANCED=1` の場合だけ `OBS_XSHM_SERVER` も使用する。
-- XSHM watchdog は window property の列挙・binding 判定・再 bind を行わず、スクリーンショットの freeze 監視だけを行う。frame が同一のまま `game_state` が進んでも警告のみで終了し、`SetInputSettings` は送らない。画面ソースは Chrome 再起動後も bind し直す必要がない。
-- Linux watchdog の OBS 再起動は `OBS_LINUX_RESTART_MODE=systemd` が既定で、`OBS_SYSTEMD_UNIT`（既定 `obs.service`）が active な unit の場合だけ再起動する。unit の scope は `OBS_SYSTEMD_SCOPE`（既定 `user`）で選び、Oracle VM のように system scope で管理する場合は `.env` に `OBS_SYSTEMD_SCOPE=system` を設定する。プロセス一括 kill や直接起動への fallback は行わない。自動再起動を止める場合は `OBS_LINUX_RESTART_MODE=disabled`、Safe Mode 検出自体を試す場合だけ `OBS_SAFE_MODE_AUTOFIX=1` を明示する。
-- XComposite を使う場合、Xvfb 上では `GetSourceScreenshot` が黒画像でも X11 window 自体は正常な場合がある。さらに OBS 30.0.2 の XComposite は同じ window 値の反復 update で watcher registry が重複し得るため、通常の ensure も同一 binding なら更新せず、同値 pixel-freeze bounce は既定無効。実機検証後にリスクを受け入れる場合だけ `OBS_XCOMPOSITE_SAME_VALUE_BOUNCE_ENABLED=1` を指定する。新しい window 値への stale rebind は引き続き自動実行する。
-- shell helper `lib/obs_source_lock.sh` の settle は Linux 既定 `0` 秒、macOS 既定 `2` 秒。必要なら `OBS_SOURCE_LOCK_SETTLE_SEC` の明示値を優先する。
-
-#### Linux / PulseAudio の音声ルーティング
-
-macOS の BlackHole + `afplay`/`audiotoolbox`/`say` の代わりに、Linux では PulseAudio の null-sink を使う。Oracle Ubuntu VM でのセットアップ手順:
-
-1. null-sink を作成し既定出力にする。まず一回限りのシェル操作で動作確認する:
-
-   ```bash
-   pactl load-module module-null-sink sink_name=soren_null sink_properties=device.description=soren_null
-   pactl set-default-sink soren_null
-   ```
-
-2. 再起動後も維持するには、`~/.config/pulse/default.pa` に永続設定を書く（シェルコマンドではなく PulseAudio 設定ディレクティブ）:
-
-   ```text
-   load-module module-null-sink sink_name=soren_null sink_properties=device.description=soren_null
-   set-default-sink soren_null
-   ```
-
-3. `.env` で `SAY_AUDIO_DEVICE="soren_null"` を設定する。`say_enqueue.sh` は Linux 判定（`SOREN_OBS_PLATFORM=linux` または uname）で `pactl` により sink 名（`.monitor` 表記も `soren_null` へ解決）を検証し、`paplay --device=<sink>` で再生する。`paplay` が無い環境は `ffplay` へフォールバックする（既定 sink が `soren_null` なので配信へ乗る）。`google_tts.sh` も Linux では `paplay`（無ければ `ffplay`）で再生し、macOS の `afplay`/`audiotoolbox`/`say`/`chrome_audio_player.mjs` 経路は Linux では実行しない。
-4. OBS の Desktop Audio（`pulse_output_capture`）の `device_id` を `soren_null.monitor` に設定する。OBS の設定変更は obs-websocket から `SetInputSettings` で反映できる。
-5. 検証: `pactl list short sinks` で `soren_null` を確認し、VOICEVOX WAV を `paplay --device=soren_null` で再生して OBS の録音レベル（`ffmpeg -i out.mkv -af volumedetect`）が -60dB より大きいことを確認する。
-
-6. systemd で OBS を起動している場合（例: `/etc/systemd/system/obs.service`）、PulseAudio のユーザーソケットへ接続するため `XDG_RUNTIME_DIR`（と必要なら `PULSE_SERVER`）を service に明示する。これを欠くと OBS ログに `pulse-input: Unable to get server info !` が出て、Desktop Audio が `soren_null.monitor` に設定されていても音声が完全に無音になる。Ubuntu 24.04 / uid 1001 の例:
-
-   ```bash
-   sudo mkdir -p /etc/systemd/system/obs.service.d
-   printf '[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/1001\nEnvironment=PULSE_SERVER=unix:/run/user/1001/pulse/native\n' \
-     | sudo tee /etc/systemd/system/obs.service.d/pulse.conf >/dev/null
-   sudo systemctl daemon-reload
-   sudo systemctl restart obs.service
-   ```
-
-   再起動後、`pactl list clients` に `obs` が現れ、OBS ログに `Started recording from 'soren_null.monitor'` が出れば接続成功。
-
-7. Oracle Free Tier の**無料アカウント**がトライアル終了後も保持できる Always Free A1 は、テナンシー合計 2 OCPU / 12GB。Oracle公式の現行値は月間先頭 1,500 OCPU時間 / 9,000 GB時間で、4 OCPU / 24GBの常時稼働はこの両方を超える。実2/12の受入試験は下記のとおり不合格、4/24は合格だったため、本番ターゲットはユーザー判断で4 OCPU / 24GBとする。トライアル終了前にPay As You Goへ移行し、予算・使用量アラートを設定する。詳細はOracle公式の [Free Tier](https://docs.oracle.com/iaas/Content/FreeTier/freetier.htm) と [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) を参照。
-
-   1080p software GL + x264は負荷変動が大きいため、まず安定運用プロファイルとして Xvfb/Chrome/OBS base を1280x720、OBS outputを720p30、x264 `ultrafast`、Unity内部render targetを実2 OCPUでは480x270、4 OCPU以上では576x324としてCSSで全画面へ拡大する。Linux headed Chromiumは既定で `--kiosk`になり、Playwrightの自動操作帯とブラウザUIを除去する。`.env` は次を指定する。
-
-   ```bash
-   SOREN_CHROME_HEADLESS=0
-   SOREN_CHROME_KIOSK=1
-   SOREN_CHROME_WINDOW_SIZE=1280,720
-   SOREN_GAME_INTERNAL_SIZE=576,324
-   SOREN_GAME_RENDER_FPS=30
-   ```
-
-`SOREN_GAME_INTERNAL_SIZE` はUnityの内部描画バッファで、CSS表示サイズとは別。`configure_linux_stream_profile.sh`（撤去済み） は実2 OCPUのfree-safe形状では480x270、4 OCPU以上では576x324を選ぶ。FFmpeg dashboardでは内部576x324をCSS 960x540へ拡大し、出力1280x720の残りをデータ領域にする。4 OCPU以上の576x324は480x270比で44%高精細にしつつ、640x360試験で発生したOBS描画時間45ms・実FPS22までの低下を避ける中間値である。`--disable-frame-rate-limit` はXvfb上で1fps級へ落ちる経路を避けるため維持するが、`SOREN_GAME_RENDER_FPS=30` がUnityの重いWebGL描画だけをOBS出力と同じ30fpsへ整流する。リミッターは直前の実フレーム時刻ではなく累積deadlineを進める。Xvfbのnative RAFが約100Hzでも40msごと（約25fps）へ量子化せず、30/40msの利用可能なslotを組み合わせて長期平均30fpsを保つ。これにより60fps近くを無駄に描いてOBS encoderとPulseAudioを飢えさせない。実測値は `tmp/state/game_render_health.json` の `measuredFps` で確認する。0を指定すると上限を無効化する。
-
-FFmpeg本番経路で内部解像度の上限を探るときは、出力1280x720を固定し、`./set_game_internal_size.sh --apply 640x360 --confirm-live-restart` で内部描画だけを変更する。576x324をbaselineに、640x360から64x36ずつ1280x720まで10分単位で上げ、各候補で出力平均29.5fps以上、ゲーム平均29.5fps以上、speed p05 0.98以上、drop/dup各1%未満、音声・単一publisher・OBS排他を要求する。最初に失敗した候補ではそれ以上へ進まず、直前の合格サイズへ戻す。この操作はactive soak monitorがある間は拒否し、runtime readinessに失敗した場合も`.env` backupへ自動復帰する。
-
-   deadline修正後の実2 OCPU / 12GB・480x270再計測では、OBS中のゲーム平均26.773fps（最小21.8、最大29.7）、FFmpeg直接録画は出力29.81fps・speed 0.995に対してゲーム平均25.353fps（最小19.5、最大30.0）・drop 33・dup 35/899・system busy 99.45%だった。出力だけは720p30条件を満たすが、実ゲーム30fpsとdrop/dup 1%条件は不合格である。修正前の384x216比較でも480x270より描画が改善しなかったうえ画質をさらに失うため、内部解像度を下げる方法は採用しない。XvfbのMesa llvmpipeを使うANGLE OpenGL経路も実機比較したがWebGL contextを生成できず描画healthが停止したため、Chrome既定のSwiftShaderを維持する。
-
-   4 OCPU / 24GB実機の576x324→720p30再計測では、OBS中のゲーム平均29.847fps、FFmpeg直接録画は出力29.97fps・speed 0.999・ゲーム平均29.900fps・drop 0・dup 2/900となり、`direct_720p30_acceptance=true`を満たした。一方、実2 OCPU / 12GBは上記のとおり実ゲーム30fpsを満たさないため、本番ターゲットは4 OCPU / 24GBとする。2/12は不合格の比較結果として保持するが、これ以上画質や機能を削って本番化しない。
-
-8. systemdのOBSを `Nice=15` のような低優先度で動かすと、上限解除されたsoftware GLにCPUを奪われ、encoder skipped frameが0でもrendering lagと音切れが発生し得る。A1配信ではOBSを優先し、ゲーム側を上記30fpsに制限する。system-scope serviceの例:
-
-   ```ini
-   # /etc/systemd/system/obs.service.d/priority.conf
-   [Service]
-   Nice=-5
-   CPUWeight=10000
-   ```
-
-   変更後は `sudo systemctl daemon-reload && sudo systemctl restart obs.service` が必要。`GetStats` の `renderSkippedFrames` と `outputSkippedFrames` の両方を確認し、前者が増える場合は出力を720p30より上げない。
-
-9. Unity WebGL buildに音声streamが含まれないLinux環境では、外部BGM/SEを `ffplay` から既定の `soren_null` へ流す。通常プレイは「インターナショナル」、最初のソ連成立演出から「ソ連国歌」へ切り替え、落下・通常合体・ロシア合体・鎌と槌のSEを元のUnity実装と同じタイミングで再生する。
-
-   ```bash
-   SOREN_GAME_BGM_INITIAL_FILE=/home/ubuntu/soren/sorengame/assets/BGM/インターナショナル.ogg
-   SOREN_GAME_BGM_SOVIET_FILE=/home/ubuntu/soren/sorengame/assets/BGM/ソ連国歌.ogg
-   SOREN_GAME_SE_DROP_FILE=/home/ubuntu/soren/sorengame/assets/SE/落下開始SE.wav
-   SOREN_GAME_SE_MERGE_FILE=/home/ubuntu/soren/sorengame/assets/SE/合体SE.wav
-   SOREN_GAME_SE_RUSSIA_FILE=/home/ubuntu/soren/sorengame/assets/SE/ロシア合体時SE.wav
-   SOREN_GAME_SE_HAMMER_SICKLE_FILE=/home/ubuntu/soren/sorengame/assets/SE/鎌と槌合体時SE.wav
-   SOREN_GAME_BGM_VOLUME_PCT=60
-   SOREN_GAME_SE_VOLUME_PCT=70
-   SOREN_GAME_AUDIO_PULSE_LATENCY_MS=100
-   ```
-
-   旧 `SOREN_GAME_BGM_FILE` は通常BGM用の後方互換名としてのみ残す。新構成では曖昧さを避けるため `SOREN_GAME_BGM_INITIAL_FILE` を使う。`SOREN_GAME_AUDIO_PULSE_LATENCY_MS` はPulseAudio bufferで、既定100ms、許容範囲50〜2000ms。大きすぎると映像に対して音が遅れて聞こえるため、CPUが安定している場合は100ms前後（低遅延側）を推奨する。ffplay/paplay は `-fflags nobuffer` と `PULSE_LATENCY_MSEC` により再生遅延を抑える。
-
-> OBS 時代の移行・検証ツール（`configure_linux_stream_profile.sh` `cutover_direct_stream.sh` `benchmark_direct_stream.sh` `direct_stream_recovery_test.sh` `hide_obs_ui.sh`）は docich Issue #3553 で撤去した。配信 encoder は docich の `docich-stream.service` が所有する（`docs/adr/0007-direct-stream-single-owner-supervisor.md`）。
-
-#### Issue #96: FFmpeg直接配信PoC
-
-OBSを外した経路では、Xvfbの全画面とPulseAudioの `soren_null.monitor` をFFmpegへ直接入力する。配信先の認証情報をプロセス引数やstatusへ出さないため、runner自身はloopbackのRTMP URLだけを受け入れ、Twitch等への転送と配信キーは別のローカルrelayに持たせる。
-
-```bash
-SOREN_STREAM_BACKEND=obs
-SOREN_DIRECT_STREAM_DISPLAY=:99.0
-SOREN_DIRECT_STREAM_SIZE=1280x720
-SOREN_DIRECT_STREAM_FPS=30
-SOREN_DIRECT_STREAM_VIDEO_KBPS=4500
-SOREN_DIRECT_STREAM_AUDIO_KBPS=160
-SOREN_DIRECT_STREAM_AUDIO_DELAY_MS=150
-SOREN_DIRECT_STREAM_PULSE_SOURCE=soren_null.monitor
-SOREN_DIRECT_STREAM_AUDIO_HZ=48000
-SOREN_DIRECT_STREAM_AUDIO_CHANNELS=2
-SOREN_DIRECT_STREAM_LOCAL_URL=rtmp://127.0.0.1:1935/soren/live
-DOCICH_CC_ENABLED=0
-DOCICH_CC_SOCKET=/run/user/1001/docich/ffmpeg-cc.sock
-SOREN_DIRECT_CUTOVER_WARMUP_SEC=15
-SOREN_DIRECT_SOAK_DURATION_SEC=86400
-SOREN_DIRECT_SOAK_INTERVAL_SEC=60
-SOREN_DIRECT_OVERLAY_ENABLED=1
-SOREN_DIRECT_OVERLAY_HTML_FILE=tmp/state/event_overlay.html
-SOREN_DIRECT_STAGE_LAYOUT=dashboard
-SOREN_DIRECT_GAME_DISPLAY_SIZE=960x540
-SOREN_DIRECT_BROADCAST_OVERLAY_ENABLED=1
-SOREN_DIRECT_BROADCAST_OVERLAY_HTML_FILE=overlays/direct_broadcast_overlay.html
-SOREN_DIRECT_EVENT_OVERLAY_ENABLED=1
-SOREN_DIRECT_STATS_OVERLAY_ENABLED=1
-SOREN_DIRECT_OPS_OVERLAY_ENABLED=1
-SOREN_DIRECT_IMPROVE_OVERLAY_ENABLED=1
-SOREN_DIRECT_WILDCARD_OVERLAY_ENABLED=1
-```
-
-PoCの非配信録画と状態確認:
-
-```bash
-./direct_stream.sh validate --mode record
-./direct_stream.sh record --output tmp/direct-poc.mkv --duration 60
-./direct_stream_status.sh
-```
-
-VOICEVOX日本語音声と同期したTwitch Closed Captionsは、既定では無効です。
-カスタムFFmpegのビルド、固定英文PoC、実配信のCC切替確認、音声無回帰を順に通した場合だけ有効化します。設計、導入、rollback、受入条件は [`docs/twitch_closed_captions.md`](docs/twitch_closed_captions.md) を参照してください。
-
-loopback relayを構成して到達確認した後だけ `SOREN_STREAM_BACKEND=ffmpeg` に変更する。この場合 `start_all.sh` は `obs_capture_watchdog` を起動せず、代わりに `direct_stream` を単一workerとして監視する。fullscreen互換ではevent/stats/ops/improvement/wildcardの既存HTMLを、ゲームChrome内の許可リスト式iframeとしてX11入力へ焼き込む。生成HTMLに含まれるmeta refreshは直接配信側で除去し、旧iframeを表示したまま更新後HTMLを非表示bufferへ読み込み、load完了時だけ交換する。これにより2秒更新時の透明化ちらつきを配信へ載せない。
-
-`SOREN_DIRECT_STAGE_LAYOUT=dashboard` では、Unity内部描画576x324とFFmpeg出力1280x720を変えず、ゲームのCSS表示だけを左中央960x540にする。右320pxと左側の上下90pxには `overlays/direct_broadcast_overlay.html` の配信専用面を1枚だけ重ねる。既存の `show-status` / `show-status-g` / `overlay_notify.sh` と各HTML generatorは変更せずread-only data sourceとして使うため、OBS表示やCUI表示は従来のまま残る。右320pxは上下分割せず、`show-status-g` と `show-status` の全行を12秒ごとに切り替える。58行を超えた出力は自動page分割し、縮小・切り捨てで項目を落とさない。上90pxはscore/strategy/live要約またはCodex作業状態、下90pxは最大3件ずつ循環する通知toastとコメント・ラジオ生成状態に割り当てる。配信専用面は1秒ごとにJSON stateをDOMへ差分反映し、meta refresh・iframe自己navigation・legacy HTMLの直接縮小を行わない。canvasには`image-rendering: pixelated`を使い、1280x720全面へ2.22倍拡大していた粗さと、データpanelのゲーム重なりを避ける。`fullscreen`を指定すれば従来の個別overlayとviewport全面表示へ戻る。improvement/wildcardは対応stateがactiveの間だけ全面表示し、backendがOBSまたはmacOSの場合はstage/iframeを作らず既存動作を維持する。
 
 OBSの停止、relayのsystemd化、複数配信先へのpushは後続の移行ゲートであり、PoCだけを理由に現行OBSを停止しない。
 
 VMの停止・shape変更・再起動後もゲーム、音声worker、選択中の配信backendを復帰させるには、手動tmux supervisorをsystemdへ移行する。`soren-runtime.service` はXvfb、user PulseAudio、VOICEVOX、loopback relayの後にforeground supervisorを起動し、Linuxでは既存 `soviet_watchdog.sh` も最初のworkerとして監視する。watchdogは欠落した `soviet_local.mjs`／Chromeを復元し、installerは8080 server、ローカルとして検証した `tmp/cdp_endpoint.json` の動的CDP port、freshなgame/render healthまで待ってから起動合格とする。stats/opsのHTML watchも同じsupervisorが直接管理し、tmux二重起動を避ける。unitはcontrol-group全体を停止して子processを残さない。`soren_null` と `soren_null.monitor` は既定の音声経路として確認する。installerはubuntu userのlingerを有効化するため、GUI loginの有無にPulseAudio起動を依存しない。macOSの既存起動ではwatchdogとoverlay watch追加を既定無効にする。
-
-OBSには `stream_backend_condition.sh obs` を `ExecCondition` として追加する。`.env` が無い場合は安全側のOBS、`SOREN_STREAM_BACKEND=obs` ならOBSを `--startstreaming` 付きで起動し、`ffmpeg` ならOBSをsystemd段階でskipする。これにより再起動時も配信を無人復帰しつつOBSとFFmpegが二重publishされない。conditionは `.env` をsourceせず、配信先や資格情報を読まない。導入時はOBS自体を再起動せず、現在のOBS配信を維持したままsupervisorだけを移行し、失敗時は手動daemonへ戻す。
 
 ```bash
 ./install_soren_runtime_service.sh --print-config

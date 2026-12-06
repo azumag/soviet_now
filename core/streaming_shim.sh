@@ -80,7 +80,7 @@ if [ "${EXPLORE_MODE:-0}" = "1" ]; then
 	soren91_stop_in_progress() { return 1; }
 	soren91_handover() { return 0; }
 	_soren91_enabled() { return 1; } # 定時メリケン枠を無効化
-	_soren91_switch_obs_layout() { return 0; }
+	_soren91_switch_display_layout() { return 0; }
 	_soren91_stop_in_progress() { return 1; }
 	_soren91_session_improve() { return 0; }
 	_soren91_active() { return 1; }
@@ -111,7 +111,7 @@ if [ "${EXPLORE_MODE:-0}" = "1" ]; then
 		return 0
 	}
 	_wildcard_parallel_obs_show() { return 0; }
-	_wildcard_parallel_obs_restore() { return 0; }
+	_wildcard_parallel_display_restore() { return 0; }
 
 	# --- helpers.sh の Web 取得失敗通知 (overlay のみ抑止し、検知ログは残す) ---
 	_notify_webfetch_failure() {

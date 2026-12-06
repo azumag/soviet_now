@@ -107,9 +107,3 @@ if [ -f "$docich_renderer" ]; then
 else
 	render_event_overlay "$legacy_renderer"
 fi
-
-./obs_control.sh stack "${OBS_DASHBOARD_SCENE:-soren}" >/dev/null 2>&1 || true
-
-if [ "${OVERLAY_NOTIFY_OBS_SHOW:-0}" = "1" ]; then
-	./obs_control.sh show "${OBS_DASHBOARD_SCENE:-soren}" "$EVENT_OVERLAY_SOURCE" >/dev/null 2>&1 || true
-fi

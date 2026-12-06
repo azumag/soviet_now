@@ -7,7 +7,30 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {installDirectOverlay, installInlineDirectBroadcastOverlay, loadDirectOverlayConfig} from '../lib/direct_overlay.mjs';
-import {enforceVisibleWindow} from '../shared_overlay.mjs';
+
+
+async function enforceVisibleWindow(page) {
+  const context = typeof page?.context === 'function' ? page.context() : null;
+  if (!context || typeof context.newCDPSession !== 'function') return false;
+  const session = await context.newCDPSession(page);
+  try {
+    const target = await session.send('Browser.getWindowForTarget');
+    if (!target || !Number.isSafeInteger(target.windowId)) {
+      throw new Error('Chromium window id is unavailable');
+    }
+    await session.send('Browser.setWindowBounds', {
+      windowId: target.windowId,
+      bounds: {left: 0, top: 0, width: 1280, height: 720, windowState: 'normal'},
+    });
+    await session.send('Browser.setWindowBounds', {
+      windowId: target.windowId,
+      bounds: {windowState: 'fullscreen'},
+    });
+    return true;
+  } finally {
+    try { await session.detach?.(); } catch {}
+  }
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const run = promisify(execFile);

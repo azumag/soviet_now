@@ -114,9 +114,8 @@ def resolve_node_bin() -> str:
 
     The orchestrator is spawned from the improve subprocess, whose PATH may not have
     nvm sourced. Calling bare "node" there raises FileNotFoundError that the callers
-    swallow, so the chrome window title was never set and OBS window capture could not
-    find the candidate window. Mirror obs_control.sh's fallback list so node-backed
-    helpers (window title, preview capture, bridge launch) work in any launch context.
+    swallow, so chrome window setup can fail silently. Keep the node-backed helpers
+    (window title, preview capture, bridge launch) available in any launch context.
     """
     global _NODE_BIN_CACHE
     if _NODE_BIN_CACHE:
@@ -414,7 +413,6 @@ _CHROME_LAUNCH_LOCK = Lock()
 # during SCStream teardown/recreate.  A single mutex + 3s settle delay
 # eliminates the race window.  (Root cause confirmed from OBS crash report
 # OBS-2026-06-01-132749.ips: Thread 84 abort in obs_source_update.)
-_OBS_SOURCE_LOCK = Lock()
 
 # Repaired-once-per-process guard for the LaunchServices registration of the
 # resolved Chrome-for-Testing bundle.
@@ -1222,24 +1220,19 @@ def write_interrupted_result_from_status(
     return True
 
 
-def _wildcard_parallel_obs_enabled() -> bool:
-    """Whether legacy OBS source/window control is explicitly enabled."""
-    return os.environ.get("WILDCARD_PARALLEL_OBS_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _overlay_preview_enabled() -> bool:
     """Whether to show per-candidate screenshot previews in the HTML overlay.
 
     The direct FFmpeg broadcast overlay consumes the status JSON, not browser
-    screenshots, so previews default off unless OBS integration is enabled or
-    the operator explicitly opts in via WILDCARD_PARALLEL_OVERLAY_PREVIEW.
+    screenshots, so previews default off unless the operator explicitly opts in via
+    WILDCARD_PARALLEL_OVERLAY_PREVIEW.
     """
     val = os.environ.get("WILDCARD_PARALLEL_OVERLAY_PREVIEW")
     if val is not None and val.strip() != "":
         return val.strip().lower() not in ("0", "false", "no", "off")
-    if not _wildcard_parallel_obs_enabled():
-        return False
-    return os.environ.get("WILDCARD_PARALLEL_OBS_WINDOW_SOURCES", "0") != "1"
+    return False
 
 
 def render_overlay(status_path: Path, html_path: Path, payload: dict) -> None:
@@ -1856,78 +1849,6 @@ def stop_status_controller(status_file: Path, wait_sec: float = 5.0) -> bool:
     return True
 
 
-def hide_wildcard_candidate_obs_sources(
-    status_file: Path | None = None,
-    jobs: int = 0,
-    reason: str = "cleanup",
-) -> list[str]:
-    """Hide stale OBS candidate window-capture tiles after a parallel run ends.
-
-    The candidate Chrome cleanup reaps browser processes, but after an OBS crash
-    the scene items can remain visible with the last captured frame. Hiding the
-    known wildcardParallelCandN items is idempotent and leaves the main game
-    capture untouched.
-    """
-    if not _wildcard_parallel_obs_enabled():
-        return []
-    if os.environ.get("WILDCARD_PARALLEL_OBS_CLEANUP_SOURCES", "1") == "0":
-        return []
-    if not (REPO_ROOT / "obs_control.sh").exists():
-        return []
-
-    prefix = os.environ.get("WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX", "wildcardParallelCand")
-    scene = os.environ.get("OBS_DASHBOARD_SCENE", "soren")
-    count = max(6, _int(jobs, 0))
-    indexes: set[int] = set()
-
-    if status_file:
-        try:
-            data = json.loads(Path(status_file).read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-        try:
-            count = max(count, _int((data.get("params") or {}).get("jobs"), 0))
-        except Exception:
-            pass
-        for candidate in data.get("candidates") or []:
-            if not isinstance(candidate, dict):
-                continue
-            index = _int(candidate.get("index"), -1)
-            if index >= 0:
-                indexes.add(index + 1)
-
-    count = max(count, _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_CLEANUP_COUNT"), 0))
-    count = max(0, min(count, 64))
-    indexes.update(range(1, count + 1))
-    sources = [f"{prefix}{index}" for index in sorted(indexes) if index > 0]
-    if not sources:
-        return []
-
-    log_path = REPO_ROOT / "tmp" / "debug" / "wildcard_parallel_obs_cleanup.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    env = {
-        **os.environ,
-        "OBS_WEBSOCKET_TIMEOUT_MS": os.environ.get(
-            "WILDCARD_PARALLEL_OBS_CLEANUP_TIMEOUT_MS",
-            "2500",
-        ),
-    }
-    timeout = max(5, min(20, 3 + len(sources)))
-    try:
-        with open(log_path, "ab") as err:
-            err.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] hide {reason}: {' '.join(sources)}\n".encode("utf-8"))
-            subprocess.run(
-                ["./obs_control.sh", "hide", scene, *sources],
-                cwd=REPO_ROOT,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-                timeout=timeout,
-                check=False,
-            )
-    except Exception:
-        pass
-    return sources
 
 
 def _safe_resolve(path: Path) -> Path:
@@ -2984,95 +2905,6 @@ def _regex_escape(value: str) -> str:
     return re.escape(value)
 
 
-def maybe_show_obs_candidate_source(candidate: CandidateResult) -> None:
-    if not _wildcard_parallel_obs_enabled():
-        return
-    window_sources = os.environ.get(
-        "WILDCARD_PARALLEL_OBS_WINDOW_SOURCES",
-        os.environ.get("WILDCARD_PARALLEL_OBS_BROWSER_SOURCES", "1"),
-    )
-    if window_sources != "1":
-        return
-    if not candidate.cdp_port:
-        return
-    if not (REPO_ROOT / "obs_window_capture_source.sh").exists() or not (REPO_ROOT / "obs_control.sh").exists():
-        return
-    scene = os.environ.get("OBS_DASHBOARD_SCENE", "soren")
-    prefix = os.environ.get("WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX", "wildcardParallelCand")
-    source = f"{prefix}{candidate.index + 1}"
-    title = f"Wildcard Parallel Cand {candidate.index + 1}"
-    window_pattern = _regex_escape(title)
-    # 3 cols x 2 rows tile grid filling the area BELOW the overlay strip:
-    # x=[0,1920] (3*640), y=[200,1080] (strip 200 + 2*440). Tiles are a higher
-    # OBS layer than the overlay, so they occupy the transparent area only and
-    # never cover the opaque top strip.
-    cols = max(1, _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_COLS"), 3))
-    w = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_W"), 640)
-    h = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_H"), 440)
-    col_stride = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE"), 640)
-    row_stride = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE"), 440)
-    x = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_X"), 0) + (candidate.index % cols) * col_stride
-    y = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_Y"), 200) + (candidate.index // cols) * row_stride
-    log_path = REPO_ROOT / "tmp" / "debug" / "obs_control.err.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    import time as _time
-    # Set the Chrome window title BEFORE acquiring the OBS lock so CDP work
-    # happens in parallel while we wait for the mutex.
-    if candidate.cdp_port and candidate.workdir:
-        try:
-            set_candidate_window_title(candidate.cdp_port, title, candidate.workdir)
-        except Exception:
-            pass
-    # Serialize all obs_source_update calls under a single process-wide lock.
-    # mac-capture (SCK) has a double-free when two threads hit obs_source_update
-    # concurrently — even on different sources — due to OBS internal timer vs
-    # WebSocket handler races on SCStream teardown.  Hold the lock for the full
-    # SetInputSettings + 3s SCK-settle window so no other slot can fire until
-    # macOS finishes tearing down the old stream.
-    with _OBS_SOURCE_LOCK:
-        # Secondary stagger: within the lock window, space calls by slot index
-        # to avoid hammering the OBS WebSocket handshake queue.
-        _time.sleep(candidate.index * 0.4)
-        try:
-            with open(log_path, "ab") as err:
-                for _attempt in range(2):
-                    proc = subprocess.run(
-                        ["./obs_window_capture_source.sh", "ensure", scene, source, window_pattern, "com.google.chrome.for.testing", "show"],
-                        cwd=REPO_ROOT,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        timeout=10,
-                        check=False,
-                    )
-                    err.write(proc.stderr or b"")
-                    if proc.returncode == 0 and b"non-101" not in (proc.stderr or b"") and b"network error" not in (proc.stderr or b"").lower():
-                        break
-                    if _attempt == 0:
-                        _time.sleep(1.5)
-                subprocess.run(
-                    ["./obs_control.sh", "transform", scene, source, str(x), str(y), "1", "1", str(w), str(h)],
-                    cwd=REPO_ROOT,
-                    env={
-                        **os.environ,
-                        "OBS_CONTROL_TRANSFORM_MODE": "force",
-                        # crop-to-fill: cover the whole cell with no letterbox gaps
-                        "OBS_CONTROL_BOUNDS_TYPE": os.environ.get(
-                            "WILDCARD_PARALLEL_OBS_CANDIDATE_BOUNDS_TYPE",
-                            "OBS_BOUNDS_SCALE_OUTER",
-                        ),
-                    },
-                    stdout=subprocess.DEVNULL,
-                    stderr=err,
-                    timeout=8,
-                    check=False,
-                )
-            # Give SCK 3s to finish tearing down the old stream before the next
-            # slot's SetInputSettings arrives.  Without this settle period, rapid
-            # sequential calls on adjacent sources still trigger the race in OBS's
-            # internal timer threads.
-            _time.sleep(3.0)
-        except Exception:
-            pass
 
 
 def stop_process(proc: subprocess.Popen | None) -> None:
@@ -3294,7 +3126,7 @@ def evaluate_real(
                 bridge = launch_bridge_with_chrome_lock(workdir, env, args.bridge_timeout)
                 if slot_runtime is not None:
                     slot_runtime["bridge"] = bridge
-                maybe_show_obs_candidate_source(candidate)
+                pass
         except Exception as err:
             candidate.error = str(err)
             candidate.game_results.append({"error": str(err), "game_index": 0})
@@ -4083,7 +3915,7 @@ def main() -> int:
         stop_status_controller(args.status_file)
         cleanup_wildcard_chrome_processes(session_root=args.session_root)
         cleanup_wildcard_server_ports(cleanup_ports_from_status(args.status_file, args.serve_base_port, args.jobs))
-        hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "cleanup_stale")
+        pass
         if args.cleanup_sessions:
             cleanup_wildcard_session_dirs(
                 args.session_root,
@@ -4110,7 +3942,7 @@ def main() -> int:
         exclude_markers = [str(active_session), active_session.name] if active_session else []
         cleanup_wildcard_chrome_processes(session_root=args.session_root, exclude_markers=exclude_markers)
         if not active_session:
-            hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "cleanup_sessions")
+            pass
         return 0
 
     args.jobs = max(2, args.jobs)
@@ -4134,7 +3966,7 @@ def main() -> int:
     cleanup_wildcard_server_ports([args.serve_base_port + index for index in range(args.jobs)])
     cleanup_wildcard_server_ports([args.cdp_base_port + index for index in range(args.jobs)])
     cleanup_wildcard_chrome_processes(session_root=args.session_root)
-    hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "pre_run_sweep")
+    pass
     keep_sessions = []
     active_session = status_active_session(args.status_file)
     if active_session:
@@ -4321,7 +4153,7 @@ def main() -> int:
         return exit_code
     finally:
         cleanup_wildcard_chrome_processes(session_dir=session_dir)
-        hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "run_finally")
+        pass
         _ACTIVE_ARGS = None
         _ACTIVE_RESULT_FILE = None
         _ACTIVE_STATUS_FILE = None
@@ -4365,11 +4197,7 @@ if __name__ == "__main__":
                 pass
             try:
                 if _ACTIVE_ARGS is not None and _ACTIVE_STATUS_FILE is not None:
-                    hide_wildcard_candidate_obs_sources(
-                        _ACTIVE_STATUS_FILE,
-                        _int(getattr(_ACTIVE_ARGS, "jobs", 6), 6),
-                        "signal_force_exit",
-                    )
+                    pass
             except Exception:
                 pass
             try:

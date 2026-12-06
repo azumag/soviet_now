@@ -420,28 +420,6 @@ while true; do
                 fi
             fi
 
-            # 「配信を開始できますか？」系コメント → OBS配信を開始（既に配信中なら no-op）。
-            # docich issue #37: required_role=operator。認証済みtransport(#38)完了まで
-            # twitch_cmd_authorize が常にdenyする(平文IRC tagsを認可根拠にしないため)。
-            if [ "${STREAM_START_ON_COMMENT_ENABLED:-0}" = "1" ] && _is_stream_start_request "$msg"; then
-                if twitch_cmd_authorize "stream_start" "$user_id" "$_is_mod_or_broadcaster"; then
-                    if ! twitch_cmd_rate_limited "$STREAM_START_COOLDOWN_FILE" "$STREAM_START_COOLDOWN_SEC"; then
-                        twitch_cmd_mark_rate_limit "$STREAM_START_COOLDOWN_FILE"
-                        (
-                            mkdir -p tmp/debug 2>/dev/null || true
-                            ss_result=$(./obs_control.sh stream-start 2>>"tmp/debug/stream_start.log" || true)
-                            case "$ss_result" in
-                                *stream-start:started*)
-                                    source lib/outbound_queue.sh 2>/dev/null || true
-                                    enqueue_chat_message "同志、配信を開始しました！" "chat_daemon" 2>/dev/null || true
-                                    ;;
-                            esac
-                        ) &
-                    fi
-                fi
-                # continue しない: コメントとしても通常処理し、AIが反応できるようにする
-            fi
-
             # !音声修復 — Elgato Wave Link を通常終了→再起動（1時間クールダウン）。
             # docich issue #37: required_role=operator。認証済みtransport(#38)完了まで
             # twitch_cmd_authorize が常にdenyする。deny時は無音(side effect/返信とも無し)。
