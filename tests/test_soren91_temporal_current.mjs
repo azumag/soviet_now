@@ -151,7 +151,7 @@ test('a swap HOLD reaches MOVE on the first stable post-hold frame', () => withP
   after.hold = piece(1);
   const observation = gateObservation(after, c, 2600);
   assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
-  assert.equal(observation.perception.reason, 'stable-posthold');
+  assert.ok(observation.perception.reason.startsWith('stable-posthold'), observation.perception.reason);
 }));
 
 test('a swap HOLD ambiguous current is completed from the previous HOLD piece', () => withPostHold(() => {
@@ -209,4 +209,20 @@ test('post-hold never bypasses physical board motion', () => withPostHold(() => 
   const observation = gateObservation(moved, c, 4500);
   assert.equal(observation.state, 'DROP');
   assert.equal(observation.perception.reason, 'board-moving');
+}));
+
+test('post-hold accepts bounded micro-motion without a second strict frame', () => withPostHold(() => {
+  const c = calibration();
+  const initial = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  initial.pieces = [piece(1, { x: 0, y: -4 })];
+  const second = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  second.pieces = [piece(1, { x: 0, y: -4 })];
+  gateObservation(initial, c, 1000);
+  assert.equal(gateObservation(second, c, 2200).state, 'MOVE');
+  markHoldSent(c, 2500);
+  const moved = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  moved.pieces = [piece(1, { x: 0.2, y: -4.1 })];
+  const observation = gateObservation(moved, c, 4500);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.ok(observation.perception.reason.startsWith('stable-posthold'), observation.perception.reason);
 }));

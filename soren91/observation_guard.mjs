@@ -437,6 +437,16 @@ function stableBoard(previous, state) {
   return candidates.every((_matches, i) => assign(i, new Uint8Array(assigned.length)));
 }
 
+function postHoldBoardCompatible(previous, state) {
+  if (previous.pieces.length !== state.pieces.length) return false;
+  const compatiblePieces = state.pieces.every(p => previous.pieces.some(q =>
+    Math.hypot(p.x - q.x, p.y - q.y) <= 0.5
+    && Math.abs((p.r || 0) - (q.r || 0)) < 0.2));
+  const previousColumns = previous.garbage?.columns || [];
+  const columns = state.garbage?.columns || [];
+  return compatiblePieces && columns.length === previousColumns.length;
+}
+
 function stableGarbage(previous, state) {
   const previousColumns = previous.garbage?.columns || [];
   const columns = state.garbage?.columns || [];
@@ -584,8 +594,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
     postHoldAdvanceUsed = postHoldBoundary
       && postHoldFastPathEnabled()
       && !sameTypeVerticalMotion
-      && boardStable
-      && garbageStable
+      && postHoldBoardCompatible(previous, state)
       && knownPreview(next)
       && (
         (knownPreview(pendingHold.previousCurrent)
