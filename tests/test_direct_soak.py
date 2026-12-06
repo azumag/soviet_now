@@ -28,7 +28,6 @@ def sample(
     running: bool = True,
     publishers: int = 1,
     relay: bool = True,
-    obs: bool = False,
     relay_publishers: int = 1,
     audio_ok: bool = True,
     audio_present: bool = True,
@@ -47,7 +46,6 @@ def sample(
         },
         "game": {"measuredFps": game_fps},
         "relay": {"active": relay, "restarts": 0},
-        "obs": {"active": obs, "restarts": 0},
         "publisher_process_count": publishers,
         "relay_publisher_connection_count": relay_publishers,
         "audio": {

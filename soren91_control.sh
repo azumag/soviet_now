@@ -47,7 +47,6 @@ SOREN91_MUTE_HELPER="${SOREN91_MUTE_HELPER:-$ELOOP_LIB_DIR/lib/mute_flag.py}"
 SOREN91_MUTE_TOKEN="${SOREN91_MUTE_TOKEN:-}"
 SOREN91_MUTE_BROWSER_ID="${SOREN91_MUTE_BROWSER_ID:-}"
 if _soren91_env_read SOREN91_VOICEVOX_SPEAKER; then SOREN91_VOICEVOX_SPEAKER="$_SOREN91_ENV_VALUE"; else SOREN91_VOICEVOX_SPEAKER="${SOREN91_VOICEVOX_SPEAKER:-46}"; fi
-SOREN91_OBS_CONTROL="$ELOOP_LIB_DIR/obs_control.sh"
 if _soren91_env_read SOREN91_OBS_INPUT_NAME || _soren91_env_read SOREN91_OBS_SOURCE; then SOREN91_OBS_INPUT_NAME="$_SOREN91_ENV_VALUE"; else SOREN91_OBS_INPUT_NAME="${SOREN91_OBS_INPUT_NAME:-${SOREN91_OBS_SOURCE:-}}"; fi
 if _soren91_env_read SOREN91_AUDIO_GAIN_MULTIPLIER; then SOREN91_AUDIO_GAIN_MULTIPLIER="$_SOREN91_ENV_VALUE"; else SOREN91_AUDIO_GAIN_MULTIPLIER="${SOREN91_AUDIO_GAIN_MULTIPLIER:-0.70}"; fi
 if _soren91_env_read SOREN91_TEXT_FALLBACKS; then SOREN91_TEXT_FALLBACKS="$_SOREN91_ENV_VALUE"; else SOREN91_TEXT_FALLBACKS="${SOREN91_TEXT_FALLBACKS:-claude}"; fi
@@ -63,69 +62,19 @@ SOREN91_LAST_ACTIVATE_MODE=""
 SOREN91_LAST_ACTIVATE_STATE_FILE="${SOREN91_LAST_ACTIVATE_STATE_FILE:-$ELOOP_LIB_DIR/tmp/.soren91_last_activate_mode}"
 SOREN91_ACTIVATE_LOG_FILE="${SOREN91_ACTIVATE_LOG_FILE:-$ELOOP_LIB_DIR/tmp/soren91_activate.log}"
 
-_soren91_switch_obs_layout() {
+_soren91_switch_display_layout() {
 	local mode="${1:-}"
-	local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-	local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-	local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-	local china_show_sources="$dashboard_source"
-	local meriken_show_sources="$status_source,$show_status_source"
-	local meriken_hide_sources="$dashboard_source"
-	local s91_show_op=""
-	local s91_hide_op=""
-	if [ -n "$game_source" ]; then
-		china_show_sources="$game_source,$china_show_sources"
-		meriken_show_sources="$meriken_show_sources,$game_source"
-	fi
-	if [ -n "$SOREN91_OBS_INPUT_NAME" ] && [ "$SOREN91_OBS_INPUT_NAME" != "$game_source" ]; then
-		s91_show_op="show:$SOREN91_OBS_INPUT_NAME"
-		s91_hide_op="hide:$SOREN91_OBS_INPUT_NAME"
-	fi
-	# Persist the active display mode so the OBS capture watchdog
-	# (obs_capture_watchdog_check.mjs) knows which window title to expect and can
-	# rebind the shared game capture to the live window after a Chrome crash/restart.
+	# Persist the active display mode for lifecycle/status consumers. The actual
+	# broadcast compositor is no longer controlled here.
 	if [ "$mode" = "meriken" ] || [ "$mode" = "china" ]; then
 		mkdir -p "$ELOOP_LIB_DIR/tmp/state" 2>/dev/null || true
 		printf '%s\n' "$mode" > "$ELOOP_LIB_DIR/tmp/state/soren_display_mode" 2>/dev/null || true
 	fi
-	[ -x "$SOREN91_OBS_CONTROL" ] || return 0
 	case "$mode" in
 	meriken)
-		if [ -n "$game_source" ] && [ -x "$ELOOP_LIB_DIR/obs_window_capture_source.sh" ]; then
-			# soren91Audio (SCK app capture of com.google.chrome.for.testing) は方針B(専用窓)用。
-			# B 断念で soren91 は共有Chromeで動き、その音声は既に blackhole(BlackHole device capture)
-			# が取り込む。soren91Audio を有効化すると同じ Chrome 音声を二重取り込みして同志AIの声が
-			# 2重になるため無効化(ENABLED=0)。video窓キャプチャ(sorengame)は従来どおり。
-			# 詳細: memory obs-sorengame-shared-tab-foreground-stuck。
-			OBS_WINDOW_CAPTURE_AUDIO=0 OBS_WINDOW_AUDIO_SOURCE="${SOREN91_OBS_AUDIO_SOURCE:-soren91Audio}" OBS_WINDOW_AUDIO_SOURCE_ENABLED=0 "$ELOOP_LIB_DIR/obs_window_capture_source.sh" ensure soren "$game_source" '91人対戦|ソ連ゲーム91' com.google.chrome.for.testing show >/dev/null 2>>"$ELOOP_LIB_DIR/tmp/obs_control.err.log" || true
-		fi
-		"$SOREN91_OBS_CONTROL" batch soren show:"$meriken_show_sources" $s91_show_op hide:"$meriken_hide_sources" >/dev/null 2>>"$ELOOP_LIB_DIR/tmp/obs_control.err.log" &
 		_soren91_activate_shared_browser_tab meriken
 		;;
 	china)
-		if [ -n "$game_source" ] && [ -x "$ELOOP_LIB_DIR/obs_window_capture_source.sh" ]; then
-			OBS_WINDOW_CAPTURE_AUDIO=0 OBS_WINDOW_AUDIO_SOURCE="${SOREN91_OBS_AUDIO_SOURCE:-soren91Audio}" OBS_WINDOW_AUDIO_SOURCE_ENABLED=0 "$ELOOP_LIB_DIR/obs_window_capture_source.sh" ensure soren "$game_source" 'Unity WebGL Player \| soren-game' com.google.chrome.for.testing show >/dev/null 2>>"$ELOOP_LIB_DIR/tmp/obs_control.err.log" || true
-		fi
-		# 改善中も stats/ops は監視用に維持し、dashboard/game だけを
-		# china レイアウトへ戻す。改善オーバーレイは別途管理される。
-		# 2026-05-31 fix: param並列実行中は stats/ops を show しない。
-		# param並列 reconcile が hide しているのに soren91_stop 経由で
-		# _soren91_switch_obs_layout china が show し点滅が起きるのを防ぐ。
-		local _wp_active=0
-		local _wp_sf="${WILDCARD_PARALLEL_STATUS_FILE:-${ELOOP_LIB_DIR:-.}/tmp/state/wildcard_parallel_status.json}"
-		if [ -f "$_wp_sf" ]; then
-			local _wp_ph
-			_wp_ph=$(python3 -c "import json,os,time,sys;d=json.load(open(sys.argv[1]));print(d.get('phase','') if time.time()-os.path.getmtime(sys.argv[1])<=600 else '')" "$_wp_sf" 2>/dev/null || true)
-			[ "$_wp_ph" = "generating" ] || [ "$_wp_ph" = "running" ] && _wp_active=1
-		fi
-		pgrep -f 'python.* wildcard_parallel\.py' >/dev/null 2>&1 && _wp_active=1
-		if [ "$_wp_active" = "1" ]; then
-			# param並列がオーバーレイを管理中: stats/ops の restore を省略し点滅を防ぐ
-			"$SOREN91_OBS_CONTROL" batch soren show:"$china_show_sources" $s91_hide_op >/dev/null 2>>"$ELOOP_LIB_DIR/tmp/obs_control.err.log" &
-		else
-			"$SOREN91_OBS_CONTROL" batch soren show:"$status_source","$show_status_source","$china_show_sources" $s91_hide_op >/dev/null 2>>"$ELOOP_LIB_DIR/tmp/obs_control.err.log" &
-		fi
 		_soren91_activate_shared_browser_tab china
 		;;
 	*)
@@ -1335,7 +1284,7 @@ soren91_start() {
 		_set_soren91_mode_flag
 		# ダッシュボードHTMLを即時クリア（前ゲームGAMEOVER状態の残骸を消す）
 		(cd "$ELOOP_LIB_DIR" && ./generate_dashboard.sh MOVE >/dev/null 2>&1) || true
-		_soren91_switch_obs_layout meriken || true
+		_soren91_switch_display_layout meriken || true
 	else
 		log "[SOREN91] WARNING: Process died immediately (PID=$pid)"
 		rm -f "$SOREN91_PID_FILE"
@@ -1443,7 +1392,7 @@ soren91_stop() {
 		local _had_mute=0; [ -f "$SOREN91_MUTE_FLAG" ] && _had_mute=1
 		_soren91_close_shared_game_tabs
 		_soren91_stop_standalone_browser
-		_soren91_switch_obs_layout china || true
+		_soren91_switch_display_layout china || true
 		log "[SOREN91] Local game BGM release left to the bridge (ownership record)"
 		SOREN91_UNMUTE_EPOCH=$(date +%s) _soren91_restart_bridge_after_improve "$_had_mute"
 		log "[SOREN91] Stopped (already exited, end_game=$eg)"
@@ -1526,7 +1475,7 @@ soren91_stop() {
 	local _had_mute=0; [ -f "$SOREN91_MUTE_FLAG" ] && _had_mute=1
 	_soren91_close_shared_game_tabs
 	_soren91_stop_standalone_browser
-	_soren91_switch_obs_layout china || true
+	_soren91_switch_display_layout china || true
 	log "[SOREN91] Local game BGM release left to the bridge (ownership record)"
 	SOREN91_UNMUTE_EPOCH=$(date +%s) _soren91_restart_bridge_after_improve "$_had_mute"
 
@@ -1590,5 +1539,5 @@ soren91_cleanup() {
 	_clear_meriken_time_state
 	_soren91_close_shared_game_tabs
 	_soren91_stop_standalone_browser
-	_soren91_switch_obs_layout china || true
+	_soren91_switch_display_layout china || true
 }

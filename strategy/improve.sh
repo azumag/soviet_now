@@ -740,14 +740,10 @@ _improve_overlay_generate_once() {
 _improve_overlay_show() {
 	printf 'visible.%s.%s\n' "$(date +%s)" "$$" >"$TMP_STATE_DIR/improve_overlay_hide_token" 2>/dev/null || true
 	_improve_overlay_generate_once
-	./obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE" 2>/dev/null &
-	./obs_control.sh hide soren console4 2>/dev/null &
 }
 
 _improve_overlay_hide() {
 	_improve_overlay_generate_once
-	./obs_control.sh hide soren "$IMPROVE_OVERLAY_SOURCE" 2>/dev/null &
-	./obs_control.sh hide soren console4 2>/dev/null &
 }
 
 _improve_overlay_hide_after() {

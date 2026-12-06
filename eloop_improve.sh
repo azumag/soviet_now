@@ -292,51 +292,9 @@ PY
 	fi
 }
 
-_wildcard_parallel_obs_enabled() {
-	case "${WILDCARD_PARALLEL_OBS_ENABLED:-0}" in
-		1|true|TRUE|yes|YES|on|ON) return 0 ;;
-		*) return 1 ;;
-	esac
-}
 
-_wildcard_parallel_obs_show() {
-	_wildcard_parallel_obs_enabled || return 0
-	[ -x ./obs_control.sh ] || return 0
-	local scene="${OBS_DASHBOARD_SCENE:-soren}"
-	local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-	local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
-	local cand_sources="${cand_prefix}1,${cand_prefix}2,${cand_prefix}3,${cand_prefix}4,${cand_prefix}5,${cand_prefix}6"
-	local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-	local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-	local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-	local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-	local overlay_width="${WILDCARD_PARALLEL_OVERLAY_WIDTH:-1920}"
-	local overlay_height="${WILDCARD_PARALLEL_OVERLAY_HEIGHT:-1080}"
-	local hide_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
-	[ -n "$game_source" ] && hide_sources="$hide_sources,$game_source"
-	[ -x ./obs_browser_source.sh ] && ./obs_browser_source.sh ensure "$scene" "$overlay" "${WILDCARD_PARALLEL_HTML_FILE:-tmp/state/wildcard_parallel_overlay.html}" "$overlay_width" "$overlay_height" show >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-	./obs_control.sh batch "$scene" show:"$overlay" hide:"$hide_sources,$cand_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-	OBS_CONTROL_TRANSFORM_MODE=force ./obs_control.sh transform "$scene" "$overlay" 0 0 1 1 "$overlay_width" "$overlay_height" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-}
 
-_wildcard_parallel_obs_restore() {
-	local scene="${OBS_DASHBOARD_SCENE:-soren}"
-	local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-	local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
-	local cand_sources="${cand_prefix}1,${cand_prefix}2,${cand_prefix}3,${cand_prefix}4,${cand_prefix}5,${cand_prefix}6"
-	local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-	local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-	local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-	local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-	local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-	local show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
-	[ -n "$game_source" ] && show_sources="$show_sources,$game_source"
-	if _wildcard_parallel_obs_enabled && [ -x ./obs_control.sh ]; then
-		./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-		./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-		./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-	fi
+_wildcard_parallel_display_restore() {
 	python3 - "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" <<'PY' >/dev/null 2>&1 || true
 import json
 import os
@@ -353,7 +311,7 @@ except Exception:
 if data.get("phase") == "running":
     data["phase"] = "restored"
     data["ended_at"] = int(time.time())
-    data["detail"] = "obs_restore"
+    data["detail"] = "display_restore"
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
@@ -478,7 +436,6 @@ _post_improve_param_parallel_trial() {
 		log "[PARAM-PARALLEL] soren91稼働中 → 明示opt-inにより隔離評価開始前に停止する"
 		SOREN91_STOP_TIMEOUT=0 soren91_stop 2>/dev/null || soren91_cleanup 2>/dev/null || true
 	fi
-	_wildcard_parallel_obs_show || true
 
 	local result_file started_at count_min count_max param_count seed random_count_arg main_loop_arg result rc has_winner winner_path winner_hash baseline_hash winner_job
 	baseline_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "")
@@ -498,15 +455,6 @@ _post_improve_param_parallel_trial() {
 	[ "${WILDCARD_PERTURB_RANDOM_COUNT:-1}" = "1" ] || random_count_arg="--no-random-count"
 	main_loop_arg="--block-main-loop"
 	_improve_keep_main_game_running && main_loop_arg="--no-block-main-loop"
-	export WILDCARD_PARALLEL_OBS_WINDOW_SOURCES="${WILDCARD_PARALLEL_OBS_WINDOW_SOURCES:-0}"
-	export WILDCARD_PARALLEL_OBS_BROWSER_SOURCES="${WILDCARD_PARALLEL_OBS_BROWSER_SOURCES:-0}"
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_COLS
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_W
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_H
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_X
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_Y
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE
-	export WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE
 
 	set +e
 	result=$(WILDCARD_PARALLEL_OVERLAY_TITLE="POST-IMPROVE PARAM TUNING" python3 wildcard_parallel.py \
@@ -570,7 +518,7 @@ PY
 			# founded during this run) BEFORE cleanup wipes the candidate archives.
 			_post_improve_import_result_stats "$result_file" ""
 			_wildcard_parallel_cleanup_sessions
-			_wildcard_parallel_obs_restore || true
+			_wildcard_parallel_display_restore || true
 			return 0
 		fi
 		log "[PARAM-PARALLEL] trial exited rc=$rc but result file has winner → continue"
@@ -587,14 +535,14 @@ PY
 		log "[PARAM-PARALLEL] winner strategy missing: ${winner_path:-empty}"
 		_post_improve_import_result_stats "$result_file" ""
 		_wildcard_parallel_cleanup_sessions
-		_wildcard_parallel_obs_restore || true
+		_wildcard_parallel_display_restore || true
 		return 0
 	}
 	if ! validate_strategy_with_helpers "$winner_path" "strategy_helpers"; then
 		log "[PARAM-PARALLEL] winner validation failed → keep AI-improved baseline"
 		_post_improve_import_result_stats "$result_file" ""
 		_wildcard_parallel_cleanup_sessions
-		_wildcard_parallel_obs_restore || true
+		_wildcard_parallel_display_restore || true
 		return 0
 	fi
 
@@ -619,7 +567,7 @@ PY
 	fi
 	_post_improve_import_result_stats "$result_file" "$HASH_AFTER"
 	_wildcard_parallel_cleanup_sessions
-	_wildcard_parallel_obs_restore || true
+	_wildcard_parallel_display_restore || true
 	if [ -n "$HASH_AFTER" ] && [ "$HASH_AFTER" != "$baseline_hash" ]; then
 		log "[PARAM-PARALLEL] selected tuned winner ${winner_job:-unknown}: ${baseline_hash} → ${HASH_AFTER}"
 		{
@@ -1381,43 +1329,7 @@ PY
 	if [ "${WILDCARD_PARALLEL_ENABLED:-1}" = "1" ]; then
 		log "[WILDCARD] parallel real-game trial start jobs=${WILDCARD_PARALLEL_JOBS:-6} games=${WILDCARD_PARALLEL_GAMES:-6}"
 		_improve_progress "wildcard_parallel" "25" "parallel_candidate_generation"
-		wildcard_parallel_obs_show() {
-			_wildcard_parallel_obs_enabled || return 0
-			[ -x ./obs_control.sh ] || return 0
-			local scene="${OBS_DASHBOARD_SCENE:-soren}"
-			local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-			local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
-			local cand_sources="${cand_prefix}1,${cand_prefix}2,${cand_prefix}3,${cand_prefix}4,${cand_prefix}5,${cand_prefix}6"
-			local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-			local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-			local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-			local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-			local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-			local overlay_width="${WILDCARD_PARALLEL_OVERLAY_WIDTH:-1920}"
-			local overlay_height="${WILDCARD_PARALLEL_OVERLAY_HEIGHT:-1080}"
-			local hide_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
-			[ -n "$game_source" ] && hide_sources="$hide_sources,$game_source"
-			[ -x ./obs_browser_source.sh ] && ./obs_browser_source.sh ensure "$scene" "$overlay" "${WILDCARD_PARALLEL_HTML_FILE:-tmp/state/wildcard_parallel_overlay.html}" "$overlay_width" "$overlay_height" show >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-			./obs_control.sh batch "$scene" show:"$overlay" hide:"$hide_sources,$cand_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-			OBS_CONTROL_TRANSFORM_MODE=force ./obs_control.sh transform "$scene" "$overlay" 0 0 1 1 "$overlay_width" "$overlay_height" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-		}
-		wildcard_parallel_obs_restore() {
-			local scene="${OBS_DASHBOARD_SCENE:-soren}"
-			local overlay="${WILDCARD_PARALLEL_OVERLAY_SOURCE:-wildcardParallelOverlay}"
-			local cand_prefix="${WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX:-wildcardParallelCand}"
-			local cand_sources="${cand_prefix}1,${cand_prefix}2,${cand_prefix}3,${cand_prefix}4,${cand_prefix}5,${cand_prefix}6"
-			local status_source="${STATUS_OVERLAY_SOURCE:-statsOverlay}"
-			local show_status_source="${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}"
-			local dashboard_source="${OBS_DASHBOARD_SOURCE:-dashboard}"
-			local improve_source="${IMPROVE_OVERLAY_SOURCE:-improveOverlay}"
-			local game_source="${SOREN_GAME_OBS_SOURCE:-${OBS_GAME_SOURCE:-${SOREN_OBS_GAME_SOURCE_NAME:-sorengame}}}"
-			local show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"
-			[ -n "$game_source" ] && show_sources="$show_sources,$game_source"
-			if _wildcard_parallel_obs_enabled && [ -x ./obs_control.sh ]; then
-				./obs_control.sh batch "$scene" hide:"$overlay,$cand_sources" show:"$show_sources" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-				./obs_control.sh transform "$scene" "$status_source" "${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}" "${STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-				./obs_control.sh transform "$scene" "$show_status_source" "${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_X:-0.86}" "${SHOW_STATUS_OVERLAY_OBS_SCALE_Y:-0.78}" >/dev/null 2>>"$TMP_DEBUG_DIR/obs_control.err.log" || true
-			fi
+		wildcard_parallel_display_restore() {
 			python3 - "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" <<'PY' >/dev/null 2>&1 || true
 import json
 import os
@@ -1434,14 +1346,13 @@ except Exception:
 if data.get("phase") == "running":
     data["phase"] = "restored"
     data["ended_at"] = int(time.time())
-    data["detail"] = "obs_restore"
+    data["detail"] = "display_restore"
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
 PY
 		}
-		wildcard_parallel_obs_show || true
 		wildcard_parallel_restore_trap_active=1
 		wildcard_parallel_restore_on_exit() {
 			[ "${wildcard_parallel_restore_trap_active:-0}" = "1" ] || return 0
@@ -1452,7 +1363,7 @@ PY
 				--jobs "${WILDCARD_PARALLEL_JOBS:-6}" \
 				--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
 				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18080}" >/dev/null 2>&1 || true
-			wildcard_parallel_obs_restore || true
+			wildcard_parallel_display_restore || true
 		}
 		wildcard_parallel_restore_once() {
 			if type wildcard_parallel_heartbeat_stop >/dev/null 2>&1; then
@@ -1462,7 +1373,7 @@ PY
 				--jobs "${WILDCARD_PARALLEL_JOBS:-6}" \
 				--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
 				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18080}" >/dev/null 2>&1 || true
-			wildcard_parallel_obs_restore || true
+			wildcard_parallel_display_restore || true
 			wildcard_parallel_restore_trap_active=0
 			trap - EXIT INT TERM
 		}
@@ -1500,13 +1411,6 @@ PY
 		}
 		wildcard_parallel_heartbeat &
 		wildcard_parallel_heartbeat_pid=$!
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_COLS
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_W
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_H
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_X
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_Y
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE
-		export WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE
 		export WILDCARD_PARALLEL_CULL_AFTER_GAMES
 		export WILDCARD_PARALLEL_CULL_LEADER_MIN_GAMES
 		export WILDCARD_PARALLEL_CULL_COMP_RATIO

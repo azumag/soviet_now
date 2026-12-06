@@ -37,7 +37,6 @@ _pidfile_for_worker() {
 	poll_worker) echo "tmp/state/poll_worker.pid" ;;
 	goal_worker) echo "tmp/state/goal_worker.pid" ;;
 	improve_daemon) echo "${IMPROVE_DAEMON_PID_FILE:-tmp/state/improve_daemon.pid}" ;;
-	obs_capture_watchdog) echo "tmp/state/obs_capture_watchdog.pid" ;;
 	soviet_watchdog) echo "tmp/state/.soviet_watchdog.lock/owner" ;;
 	status_overlay_watch) echo "tmp/state/status_overlay_watch.pid" ;;
 	show_status_overlay_watch) echo "tmp/state/show_status_overlay_watch.pid" ;;
@@ -60,7 +59,6 @@ _pattern_for_worker() {
 	poll_worker) echo '[/ ]workers/poll_worker[.]sh([[:space:]]|$)' ;;
 	goal_worker) echo '[/ ]workers/goal_worker[.]sh([[:space:]]|$)' ;;
 	improve_daemon) echo '[/ ]improve_daemon[.]sh([[:space:]]|$)' ;;
-	obs_capture_watchdog) echo '[/ ]obs_capture_watchdog[.]sh([[:space:]]|$)' ;;
 	soviet_watchdog) echo '[/ ]soviet_watchdog[.]sh([[:space:]]|$)' ;;
 	status_overlay_watch) echo '[/ ]generate_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	show_status_overlay_watch) echo '[/ ]generate_show_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
@@ -120,7 +118,7 @@ probe deadline_monitor
 
     def test_all_registered_workers_keep_both_lookup_interfaces(self):
         names = re.findall(r"^\t([a-z_]+)\) echo", LEGACY_LOOKUPS.split("_pattern_for_worker()")[0], re.M)
-        self.assertEqual(len(names), 18)
+        self.assertEqual(len(names), 17)
         for helper in ("_pidfile_for_worker", "_pattern_for_worker"):
             self.assertEqual(re.findall(r"^\t([a-z_]+)\) _worker_lookup_value=", function(helper), re.M), names)
         for name in names + ["", "unknown_worker"]:
@@ -268,7 +266,7 @@ trap 'if [ "$BASHPID" != "$parent_shell" ]; then printf "%s\n" "$BASHPID" >> "$T
 _w_pattern="$(_pattern_for_worker "$_w_name")"
 _w_pid_file="$(_pidfile_for_worker "$_w_name")"
 ''' + suffix, env, LEGACY_LOOKUPS, **options), "")
-            self.assertEqual(len(set(trace.read_text().splitlines())), 36)
+            self.assertEqual(len(set(trace.read_text().splitlines())), 34)
             trace.write_text("")
             self.assertEqual(self.run_shell(prefix + hot_pattern + "\n" + hot_path + suffix,
                                            env, **options), "")

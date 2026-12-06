@@ -255,8 +255,7 @@ cd /Users/azumag/azumag/work/soren
 ./codex_work_indicator.sh stop
 
 重要:
-- ./obs_control.sh show soren systemMsg は使わない
-- ./obs_control.sh hide soren systemMsg も通常は使わない
+- OBS の systemMsg source は直接操作しない
 - 作業表示は ./codex_work_indicator.sh start / stop で管理する
 - start/stop が失敗した場合は、作業は続行し、最後に失敗内容を報告する
 

@@ -201,5 +201,3 @@ case "$action" in
 	start|show|on) _enqueue_work_audio start "$title" "$body" ;;
 	stop|hide|off|clear) _enqueue_work_audio stop "$title" "$body" ;;
 esac
-
-./obs_control.sh stack "${OBS_DASHBOARD_SCENE:-soren}" >/dev/null 2>&1 || true

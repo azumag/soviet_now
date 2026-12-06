@@ -2,7 +2,7 @@
 # twitch_chat_daemon.sh の side-effect認可 統合テスト (docich issue #37)。
 #
 # 実際の twitch_chat_daemon.sh を(nc の代わりにファイル入力で)フルで走らせ、
-# obs_control.sh / twitch_clip.sh / repair_wave_link.sh をspy stubに差し替えて
+# twitch_clip.sh / repair_wave_link.sh をspy stubに差し替えて
 # 呼び出し回数を検証する。実物のOBS/プロセス制御は一切起動しない。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,12 +21,6 @@ cp "$ROOT/lib/outbound_queue.sh" "$WORK/lib/" 2>/dev/null || true
 SPY_LOG="$WORK/spy_calls.log"
 : > "$SPY_LOG"
 
-cat > "$WORK/obs_control.sh" <<EOF
-#!/bin/bash
-echo "\$(date +%s) obs_control.sh \$*" >> "$SPY_LOG"
-echo "stream-start:started"
-exit 0
-EOF
 cat > "$WORK/twitch_clip.sh" <<EOF
 #!/bin/bash
 echo "\$(date +%s) twitch_clip.sh \$*" >> "$SPY_LOG"
@@ -37,7 +31,7 @@ cat > "$WORK/repair_wave_link.sh" <<EOF
 echo "\$(date +%s) repair_wave_link.sh \$*" >> "$SPY_LOG"
 exit 0
 EOF
-chmod +x "$WORK/obs_control.sh" "$WORK/twitch_clip.sh" "$WORK/repair_wave_link.sh"
+chmod +x "$WORK/twitch_clip.sh" "$WORK/repair_wave_link.sh"
 
 spy_count() { grep -c "$1" "$SPY_LOG" 2>/dev/null || true; }
 
@@ -87,7 +81,6 @@ RAW_LOG="$WORK/.twitch_chat/raw.log"
 
 # --- 受入条件1/2: viewer・roleなし・spoofed display-name・未認証transportからの
 #     role付きeventで OBS/file/process side effect が 0回 ---
-[ "$(spy_count obs_control.sh)" -eq 0 ] && ok || ng "obs_control.sh must not be spawned (natural-language stream start), count=$(spy_count obs_control.sh)"
 [ "$(spy_count repair_wave_link.sh)" -eq 0 ] && ok || ng "repair_wave_link.sh must not be spawned (!音声修復), count=$(spy_count repair_wave_link.sh)"
 [ ! -f "$WORK/config/voicevox_pitch_map.txt" ] && ok || ng "pitch config file must not be written (!pitch, unauthenticated mod badge)"
 
@@ -104,7 +97,6 @@ RAW_LOG="$WORK/.twitch_chat/raw.log"
 
 # --- audit ログにdeny決定が残っている(観測可能性の確認) ---
 AUDIT_LOG="$WORK/.twitch_chat/command_audit.log"
-[ -f "$AUDIT_LOG" ] && grep -q "cmd=stream_start.*decision=deny" "$AUDIT_LOG" && ok || ng "audit log must record stream_start deny"
 [ -f "$AUDIT_LOG" ] && grep -q "cmd=audio_repair.*decision=deny" "$AUDIT_LOG" && ok || ng "audit log must record audio_repair deny"
 [ -f "$AUDIT_LOG" ] && grep -q "cmd=pitch.*decision=deny" "$AUDIT_LOG" && ok || ng "audit log must record pitch deny"
 [ -f "$AUDIT_LOG" ] && grep -q "cmd=clip.*decision=allow" "$AUDIT_LOG" && ok || ng "audit log must record clip allow"
