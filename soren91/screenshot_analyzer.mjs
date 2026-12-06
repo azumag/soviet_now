@@ -492,6 +492,7 @@ function detectGameState(data, width, height, board) {
 
   let centerDark = 0;   // やや暗いピクセル (ゲームボード背景を広めに拾う)
   let centerVeryDark = 0;
+  let centerNeutral = 0; // 中立灰色 (お邪魔ブロック)
   let centerRed = 0;    // 赤 (接続画面)
   let centerYellow = 0; // 黄色 (ランキング画面)
   let centerSamples = 0;
@@ -504,8 +505,10 @@ function detectGameState(data, width, height, board) {
       const brightness = (r + g + b) / 3;
       centerSamples++;
 
+      const saturation = Math.max(r, g, b) > 0 ? (Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(r, g, b) : 0;
       if (brightness < 105) centerDark++;
       if (brightness < 65) centerVeryDark++;
+      if (brightness >= 100 && brightness <= 200 && saturation < 0.18) centerNeutral++;
       if (r > 180 && g < 80 && b < 80) centerRed++;
       if (r > 180 && g > 120 && b < 80) centerYellow++;
     }
@@ -515,11 +518,15 @@ function detectGameState(data, width, height, board) {
 
   const darkRatio = centerDark / centerSamples;
   const veryDarkRatio = centerVeryDark / centerSamples;
+  const neutralRatio = centerNeutral / centerSamples;
   const redRatio = centerRed / centerSamples;
   const yellowRatio = centerYellow / centerSamples;
 
   // ゲームボード判定: 盤面は暗い領域が広く、しかも深い暗部も少し混じる。
-  if (darkRatio > 0.18 || (darkRatio > 0.10 && veryDarkRatio > 0.03)) {
+  // 高積みでは明るい中立灰色のお邪魔が背景を覆うため、その占有も盤面証拠に
+  // 数える。ranking/spinner/connection は先の専用判定と赤黄比率で残す。
+  if (darkRatio > 0.18 || (darkRatio > 0.10 && veryDarkRatio > 0.03)
+      || (neutralRatio > 0.12 && darkRatio + neutralRatio > 0.30 && veryDarkRatio > 0.01)) {
     return 'MOVE';
   }
 
@@ -1470,4 +1477,4 @@ function recognizeDigitWhite(data, width, xStart, xEnd, yStart, yEnd) {
 }
 
 // Pure image primitives are exported for deterministic synthetic/replay tests.
-export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs };
+export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs, detectGameState };

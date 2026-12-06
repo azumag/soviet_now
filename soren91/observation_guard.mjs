@@ -146,6 +146,8 @@ export function postHoldWindowMs(env = process.env) {
 export const DEFAULT_HOLD_ESCAPE_FRAMES = 6;
 export const DEFAULT_HOLD_ESCAPE_INTERVAL_MS = 4_000;
 export const DEFAULT_HOLD_ESCAPE_LIMIT = 3;
+export const DEFAULT_HOLD_ESCAPE_BACKOFF_MS = 15_000;
+export const DEFAULT_BOARD_MOVING_ESCAPE_FRAMES = 8;
 
 export function holdEscapeFrames(env = process.env) {
   const raw = Number(env?.SOREN91_HOLD_ESCAPE_FRAMES);
@@ -162,6 +164,16 @@ export function holdEscapeLimit(env = process.env) {
   return Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : DEFAULT_HOLD_ESCAPE_LIMIT;
 }
 
+export function holdEscapeBackoffMs(env = process.env) {
+  const raw = Number(env?.SOREN91_HOLD_ESCAPE_BACKOFF_MS);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 300_000 ? raw : DEFAULT_HOLD_ESCAPE_BACKOFF_MS;
+}
+
+export function boardMovingEscapeFrames(env = process.env) {
+  const raw = Number(env?.SOREN91_BOARD_MOVING_ESCAPE_FRAMES);
+  return Number.isInteger(raw) && raw >= 0 && raw <= 200 ? raw : DEFAULT_BOARD_MOVING_ESCAPE_FRAMES;
+}
+
 /**
  * Counts consecutive `unknown-current` observations and permits at most
  * `limit` fallback drops per stretch, never closer than `intervalMs`.
@@ -171,6 +183,7 @@ export function createHoldEscapePolicy(env = process.env) {
   const frames = holdEscapeFrames(env);
   const intervalMs = holdEscapeIntervalMs(env);
   const limit = holdEscapeLimit(env);
+  const backoffMs = holdEscapeBackoffMs(env);
   let holds = 0;
   let escapes = 0;
   let lastAt = -Infinity;
@@ -182,7 +195,13 @@ export function createHoldEscapePolicy(env = process.env) {
         return false;
       }
       holds += 1;
-      if (holds < frames || escapes >= limit || now - lastAt < intervalMs) return false;
+      if (holds < frames || now - lastAt < intervalMs) return false;
+      if (escapes >= limit) {
+        if (now - lastAt < backoffMs) return false;
+        holds = 0;
+        lastAt = now;
+        return true;
+      }
       holds = 0;
       escapes += 1;
       lastAt = now;
@@ -201,6 +220,26 @@ export function createHoldEscapePolicy(env = process.env) {
     snapshot() {
       return { holds, escapes };
     },
+  };
+}
+
+export function createBoardMovingEscapePolicy(env = process.env) {
+  const frames = boardMovingEscapeFrames(env);
+  let moving = 0;
+  return {
+    observe(active) {
+      if (frames <= 0 || !active) {
+        moving = 0;
+        return false;
+      }
+      moving += 1;
+      if (moving < frames) return false;
+      moving = 0;
+      return true;
+    },
+    noteDrop() { moving = 0; },
+    reset() { moving = 0; },
+    snapshot() { return { moving }; },
   };
 }
 
