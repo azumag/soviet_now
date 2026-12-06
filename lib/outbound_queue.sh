@@ -1,3 +1,11 @@
+# ADR 0006 PR10: prefer docich canonical queue; fail open locally.
+_docich_outbound_queue="${DOCICH_ROOT:-/home/ubuntu/docich}/lib/outbound_queue.sh"
+if [ -f "$_docich_outbound_queue" ] && [ "$_docich_outbound_queue" != "${BASH_SOURCE[0]}" ]; then
+	. "$_docich_outbound_queue"
+	return 0 2>/dev/null || exit 0
+fi
+unset _docich_outbound_queue
+
 # lib/outbound_queue.sh - outbound chat queue helpers
 #
 # 全 worker は配信チャットに直接投稿せず、この queue にメッセージを積む。
