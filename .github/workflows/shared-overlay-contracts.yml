@@ -10,15 +10,6 @@ on:
       - 'lib/direct_broadcast_overlay.mjs'
       - 'lib/direct_stream.py'
       - 'overlays/direct_broadcast_overlay.html'
-      - 'tests/test_direct_stream.py'
-      - 'tests/test_direct_stream_guard_delegate.py'
-      - 'tests/test_direct_stream_instance_lock_delegate.py'
-      - 'tests/test_direct_stream_canonical_lock_delegate.py'
-      - 'tests/test_direct_stream_encoder_command_delegate.py'
-      - 'tests/test_direct_stream_supervision_policy_delegate.py'
-      - 'tests/test_direct_stream_state_files_delegate.py'
-      - 'tests/test_direct_stream_monitor_policy_delegate.py'
-      - 'tests/test_direct_stream_config_delegate.py'
       - 'tests/test_direct_broadcast_overlay.mjs'
       - 'tests/test_overlay_monitor_animation_throttle.mjs'
       - 'tests/test_direct_broadcast_overlay_browser.mjs'
@@ -40,6 +31,7 @@ on:
       - 'tests/test_twica_overlay_proxy.mjs'
       - 'tests/test_twica_legacy_owner.mjs'
       - 'tests/test_game_lifecycle.sh'
+      - 'tests/test_direct_stream_retired.py'
   push:
     branches: [main]
     paths:
@@ -50,15 +42,6 @@ on:
       - 'lib/direct_broadcast_overlay.mjs'
       - 'lib/direct_stream.py'
       - 'overlays/direct_broadcast_overlay.html'
-      - 'tests/test_direct_stream.py'
-      - 'tests/test_direct_stream_guard_delegate.py'
-      - 'tests/test_direct_stream_instance_lock_delegate.py'
-      - 'tests/test_direct_stream_canonical_lock_delegate.py'
-      - 'tests/test_direct_stream_encoder_command_delegate.py'
-      - 'tests/test_direct_stream_supervision_policy_delegate.py'
-      - 'tests/test_direct_stream_state_files_delegate.py'
-      - 'tests/test_direct_stream_monitor_policy_delegate.py'
-      - 'tests/test_direct_stream_config_delegate.py'
       - 'tests/test_direct_broadcast_overlay.mjs'
       - 'tests/test_overlay_monitor_animation_throttle.mjs'
       - 'tests/test_direct_broadcast_overlay_browser.mjs'
@@ -80,6 +63,7 @@ on:
       - 'tests/test_twica_overlay_proxy.mjs'
       - 'tests/test_twica_legacy_owner.mjs'
       - 'tests/test_game_lifecycle.sh'
+      - 'tests/test_direct_stream_retired.py'
 
 permissions:
   contents: read
@@ -120,15 +104,7 @@ jobs:
           tests/test_twica_legacy_owner.mjs
       - name: Run direct stream and Hanjuku gap visibility regressions
         run: |
-          python3 -m unittest tests.test_direct_stream
-          python3 -m unittest tests.test_direct_stream_guard_delegate
-          python3 -m unittest tests.test_direct_stream_instance_lock_delegate
-          python3 -m unittest tests.test_direct_stream_canonical_lock_delegate
-          python3 -m unittest tests.test_direct_stream_encoder_command_delegate
-          python3 -m unittest tests.test_direct_stream_supervision_policy_delegate
-          python3 -m unittest tests.test_direct_stream_state_files_delegate
-          python3 -m unittest tests.test_direct_stream_monitor_policy_delegate
-          python3 -m unittest tests.test_direct_stream_config_delegate
+          python3 -m unittest tests.test_direct_stream_retired
           python3 -m unittest discover -s tests -p test_hanjuku_gap_full_visibility.py
       - name: Install isolated Chromium for overlay geometry regression
         run: npx playwright install --with-deps chromium

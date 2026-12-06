@@ -333,11 +333,6 @@ play_one_game() {
 
 	# 前試合のダッシュボードを非表示
 	./generate_dashboard.sh MOVE || true
-	# OBS 側でも dashboard ソースを hide (ffmpeg配信時はOBS不在が正常なためスキップ)
-	if [ "${OBS_DASHBOARD_VISIBILITY_ENABLED:-1}" = "1" ] && [ "${SOREN_STREAM_BACKEND:-obs}" = "obs" ]; then
-		./obs_control.sh hide "${OBS_DASHBOARD_SCENE:-soren}" "${OBS_DASHBOARD_SOURCE:-dashboard}" >/dev/null 2>&1 &
-	fi
-
 	local game_num_display=$((GAME_NUM + 1))
 	if [ "${SOREN_PLAYER_POLICY:-existing}" = "jev" ]; then
 		# JEV is a manual experiment. Do not open a normal prediction round
@@ -814,24 +809,6 @@ json.dump(d,open(f,'w'))
 	# ダッシュボード更新（GAMEOVER状態で生成→表示される）
 	log "[DASHBOARD] Generating GAMEOVER dashboard..."
 	./generate_dashboard.sh GAMEOVER || log "[DASHBOARD] ERROR: generate_dashboard.sh GAMEOVER failed"
-		# OBS 側で dashboard ソースを show。
-		# ここは同期実行して、次ゲーム開始時の MOVE 生成で空HTMLへ戻る前に
-		# OBS 側の表示切り替えとブラウザソースの再読込時間を確保する。
-		local _dashboard_shown=0
-		# ソ連建国後はdashboardを表示しない（opsOverlay/statsOverlayに被るため）
-		# ffmpeg配信時はOBS不在が正常なため表示をスキップしWARNも出さない
-		if [ "${OBS_DASHBOARD_VISIBILITY_ENABLED:-1}" = "1" ] && [ "${HALT_STRATEGY_AFTER_SOVIET:-0}" -eq 0 ] && [ "${SOREN_STREAM_BACKEND:-obs}" = "obs" ]; then
-			if ./obs_control.sh show "${OBS_DASHBOARD_SCENE:-soren}" "${OBS_DASHBOARD_SOURCE:-dashboard}" >/dev/null 2>&1; then
-				_dashboard_shown=1
-			else
-				log "[DASHBOARD] WARN: OBS dashboard show failed"
-			fi
-		fi
-		local _dashboard_hold_sec="${DASHBOARD_GAMEOVER_HOLD_SEC:-3}"
-		case "$_dashboard_hold_sec" in ''|*[!0-9]*) _dashboard_hold_sec=3 ;; esac
-		if [ "$_dashboard_shown" -eq 1 ] && [ "$_dashboard_hold_sec" -gt 0 ]; then
-			sleep "$_dashboard_hold_sec"
-		fi
 
 	# バージョン保存・ベスト判定・履歴アーカイブ
 	save_strategy_version "$LAST_SCORE"

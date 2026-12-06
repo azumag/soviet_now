@@ -253,62 +253,6 @@ _ai_backoff_status_lines() {
 		python3 lib/ai_backoff_status.py --lines 2>/dev/null || true
 }
 
-_obs_status_line() {
-	python3 - <<'PY' 2>/dev/null || printf 'unknown|status unavailable'
-import os
-import socket
-from pathlib import Path
-
-env = {}
-try:
-    for line in Path(".env").read_text(encoding="utf-8").splitlines():
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        v = v.strip().strip('"').strip("'")
-        env.setdefault(k.strip(), v)
-except Exception:
-    pass
-
-port_raw = os.environ.get("OBS_WEBSOCKET_PORT") or env.get("OBS_WEBSOCKET_PORT") or "4455"
-try:
-    port = int(float(port_raw))
-except Exception:
-    port = 4455
-host = os.environ.get("OBS_WEBSOCKET_HOST") or env.get("OBS_WEBSOCKET_HOST") or "127.0.0.1"
-
-try:
-    with socket.create_connection((host, port), timeout=0.25):
-        print(f"ok|ws {host}:{port}")
-        raise SystemExit(0)
-except Exception:
-    pass
-
-obs_dir = Path.home() / "Library" / "Application Support" / "obs-studio"
-safe_file = obs_dir / "safe_mode"
-latest = None
-try:
-    logs = sorted((obs_dir / "logs").glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
-    latest = logs[0] if logs else None
-except Exception:
-    latest = None
-
-safe_prompt = False
-if latest:
-    try:
-        text = latest.read_text(encoding="utf-8", errors="replace")[:8192]
-        safe_prompt = "[Safe Mode] Unclean shutdown detected!" in text
-    except Exception:
-        safe_prompt = False
-
-if safe_file.exists() or safe_prompt:
-    detail = "SafeMode prompt" if safe_prompt else "safe_mode flag"
-    print(f"safe|{detail}")
-else:
-    print(f"down|ws {host}:{port} closed")
-PY
-}
-
 _direct_stream_status_line() {
 	local raw=""
 	if [[ ! -x ./direct_stream.sh ]]; then
@@ -2654,26 +2598,6 @@ PY
 		failed) printf "    ${C_RED}!${C_RESET} AVSync      ${C_RED}FAILED${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$av_detail" ;;
 		not_started) printf "    ${C_DIM}○${C_RESET} AVSync      ${C_DIM}NOT TESTED${C_RESET}\n" ;;
 		*) printf "    ${C_YELLOW}!${C_RESET} AVSync      ${C_YELLOW}%s${C_RESET}  ${C_DIM}%s${C_RESET}\n" "${av_status:u}" "$av_detail" ;;
-		esac
-		;;
-	obs)
-		printf "    ${C_GREEN}▸${C_RESET} Backend     ${C_GREEN}OBS${C_RESET}\n"
-		stream_status_line="$(_obs_status_line)"
-		stream_status="${stream_status_line%%|*}"
-		stream_detail="${stream_status_line#*|}"
-		case "$stream_status" in
-		ok)
-			printf "    ${C_GREEN}●${C_RESET} OBSWS       ${C_GREEN}OK${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		safe)
-			printf "    ${C_YELLOW}!${C_RESET} OBSWS       ${C_YELLOW}SAFE MODE${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		down)
-			printf "    ${C_RED}!${C_RESET} OBSWS       ${C_RED}DOWN${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		*)
-			printf "    ${C_YELLOW}!${C_RESET} OBSWS       ${C_YELLOW}UNKNOWN${C_RESET}  ${C_DIM}%s${C_RESET}\n" "${stream_detail:-status unavailable}"
-			;;
 		esac
 		;;
 	*)

@@ -61,7 +61,7 @@ export WILDCARD_PROGRESS_AUDIO_ENABLED=0
 export MONITOR_REPORT_AUDIO_ENABLED=0
 export SOREN_OVERLAY_AUTORECOVER_ENABLED=0        # show_status*/overlay 自動復旧を停止
 export IMPROVE_DAEMON_ALLOW_STANDALONE_HEADLESS=1 # explore.sh が daemon を起動する
-export OBS_DASHBOARD_VISIBILITY_ENABLED=0         # 念のため（obs_control.sh guard と二重防御）
+export OBS_DASHBOARD_VISIBILITY_ENABLED=0         # 念のため（旧配信制御との二重防御）
 export HALT_STRATEGY_AFTER_SOVIET="${HALT_STRATEGY_AFTER_SOVIET:-0}"
 
 # ゲーム音 (BGM/SE) を消音（配信はないので不要。環境変数で制御可能にしておく）

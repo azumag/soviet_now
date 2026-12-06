@@ -37,12 +37,10 @@ _pidfile_for_worker() {
 	poll_worker) echo "tmp/state/poll_worker.pid" ;;
 	goal_worker) echo "tmp/state/goal_worker.pid" ;;
 	improve_daemon) echo "${IMPROVE_DAEMON_PID_FILE:-tmp/state/improve_daemon.pid}" ;;
-	obs_capture_watchdog) echo "tmp/state/obs_capture_watchdog.pid" ;;
 	soviet_watchdog) echo "tmp/state/.soviet_watchdog.lock/owner" ;;
 	status_overlay_watch) echo "tmp/state/status_overlay_watch.pid" ;;
 	show_status_overlay_watch) echo "tmp/state/show_status_overlay_watch.pid" ;;
 	soren_overlay_watch) echo "tmp/state/soren_overlay_watch.pid" ;;
-	direct_stream) echo "tmp/state/direct_stream.pid" ;;
 	stream_noon_audit) echo "tmp/state/stream_noon_audit.pid" ;;
 	youtube_broadcast_guard) echo "${YOUTUBE_BROADCAST_GUARD_PID_FILE:-tmp/state/youtube_broadcast_guard.pid}" ;;
 	*) echo "" ;;
@@ -61,12 +59,10 @@ _pattern_for_worker() {
 	poll_worker) echo '[/ ]workers/poll_worker[.]sh([[:space:]]|$)' ;;
 	goal_worker) echo '[/ ]workers/goal_worker[.]sh([[:space:]]|$)' ;;
 	improve_daemon) echo '[/ ]improve_daemon[.]sh([[:space:]]|$)' ;;
-	obs_capture_watchdog) echo '[/ ]obs_capture_watchdog[.]sh([[:space:]]|$)' ;;
 	soviet_watchdog) echo '[/ ]soviet_watchdog[.]sh([[:space:]]|$)' ;;
 	status_overlay_watch) echo '[/ ]generate_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	show_status_overlay_watch) echo '[/ ]generate_show_status_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
 	soren_overlay_watch) echo '[/ ]generate_soren_overlay[.]sh[[:space:]]+watch([[:space:]]|$)' ;;
-	direct_stream) echo '[/ ]lib/direct_stream[.]py[[:space:]]+run([[:space:]]|$)' ;;
 	stream_noon_audit) echo '[/ ]workers/stream_noon_audit[.]sh([[:space:]]|$)' ;;
 	youtube_broadcast_guard) echo '[/ ]lib/youtube_broadcast_guard[.]py[[:space:]]+run([[:space:]]|$)' ;;
 	*) echo "" ;;
@@ -112,19 +108,17 @@ probe() {
 probe soren_loop
 probe soviet_watchdog
 probe deadline_monitor
-probe direct_stream
 ''')
         self.assertEqual(result.splitlines(), [
             "[/ ]soren_loop[.]sh([[:space:]]|$)", "tmp/.soren_loop.lock/pid",
             "[/ ]soviet_watchdog[.]sh([[:space:]]|$)", "tmp/state/.soviet_watchdog.lock/owner",
             "[/ ]workers/deadline_monitor[.]sh([[:space:]]|$)|[/ ]deadline_misplacement_monitor[.]py([[:space:]]|$)",
             "tmp/state/deadline_monitor.pid",
-            "[/ ]lib/direct_stream[.]py[[:space:]]+run([[:space:]]|$)", "tmp/state/direct_stream.pid",
         ])
 
     def test_all_registered_workers_keep_both_lookup_interfaces(self):
         names = re.findall(r"^\t([a-z_]+)\) echo", LEGACY_LOOKUPS.split("_pattern_for_worker()")[0], re.M)
-        self.assertEqual(len(names), 19)
+        self.assertEqual(len(names), 17)
         for helper in ("_pidfile_for_worker", "_pattern_for_worker"):
             self.assertEqual(re.findall(r"^\t([a-z_]+)\) _worker_lookup_value=", function(helper), re.M), names)
         for name in names + ["", "unknown_worker"]:
@@ -231,7 +225,7 @@ printf '%s\n' "$value"
         ])
 
     def test_poll_lookup_path_runs_in_parent_shell(self):
-        # The old 19-worker path is a positive control: 2 subshells per worker.
+        # The old 18-worker path is a positive control: 2 subshells per worker.
         # Execute the actual new hot statements with every override boundary.
         for value in PID_OVERRIDE_VALUES:
             with self.subTest(override=value):
@@ -272,7 +266,7 @@ trap 'if [ "$BASHPID" != "$parent_shell" ]; then printf "%s\n" "$BASHPID" >> "$T
 _w_pattern="$(_pattern_for_worker "$_w_name")"
 _w_pid_file="$(_pidfile_for_worker "$_w_name")"
 ''' + suffix, env, LEGACY_LOOKUPS, **options), "")
-            self.assertEqual(len(set(trace.read_text().splitlines())), 38)
+            self.assertEqual(len(set(trace.read_text().splitlines())), 34)
             trace.write_text("")
             self.assertEqual(self.run_shell(prefix + hot_pattern + "\n" + hot_path + suffix,
                                            env, **options), "")
