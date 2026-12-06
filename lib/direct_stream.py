@@ -15,6 +15,20 @@ DOCICH_ROOT = Path(os.environ.get("DOCICH_ROOT", "/home/ubuntu/docich"))
 READONLY_ACTIONS = {"status", "stop", "config", "command", "validate"}
 
 
+def _pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     action = args[0] if args else ""
@@ -47,8 +61,14 @@ def main(argv=None):
         except (OSError, json.JSONDecodeError):
             state = None
         if isinstance(state, dict):
+            state.pop("output_url", None)
+            state["running"] = bool(state.get("running")) and (
+                _pid_alive(state.get("pid")) or _pid_alive(state.get("ffmpeg_pid"))
+            )
             print(json.dumps(state, ensure_ascii=False, sort_keys=True))
             return 0
+        print(json.dumps({"backend": "ffmpeg", "running": False, "state": "not_started"}, sort_keys=True))
+        return 0
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
     return completed.returncode

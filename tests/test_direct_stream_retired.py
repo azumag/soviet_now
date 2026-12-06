@@ -80,7 +80,7 @@ class DirectStreamRetiredTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
             (state_dir / "status.json").write_text(
-                json.dumps({"backend": "ffmpeg", "running": True, "fps": 29.97}),
+                json.dumps({"backend": "ffmpeg", "running": True, "pid": os.getpid(), "fps": 29.97}),
                 encoding="utf-8",
             )
             env = os.environ.copy()
@@ -97,6 +97,30 @@ class DirectStreamRetiredTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual(payload["running"], True)
         self.assertEqual(payload["fps"], 29.97)
+
+    def test_status_fallback_marks_stale_pid_as_not_running(self):
+        import json
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "status.json").write_text(
+                json.dumps({"backend": "ffmpeg", "running": True, "pid": 99999999, "fps": 29.97}),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["DOCICH_ROOT"] = str(state_dir / "missing-docich")
+            env["SOREN_DIRECT_STREAM_STATE_DIR"] = str(state_dir)
+            result = subprocess.run(
+                ["python3", "lib/direct_stream.py", "status"],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["running"], False)
 
     def test_start_all_does_not_register_direct_stream(self):
         text = (ROOT / "start_all.sh").read_text()
