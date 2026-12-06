@@ -3,6 +3,7 @@ import { isUsableCalibration } from './calibration_contract.mjs';
 
 const observations = new WeakMap();
 const pendingDrops = new WeakMap();
+const pendingHolds = new WeakMap();
 
 // Persistent unrecognized frames are the shape the connection-error dialog
 // leaves when the analyzer still reports a low-confidence DROP: the WAITING
@@ -119,6 +120,18 @@ export function postDropWindowMs(env = process.env) {
     : DEFAULT_POSTDROP_WINDOW_MS;
 }
 
+export function postHoldFastPathEnabled(env = process.env) {
+  const explicit = String(env?.SOREN91_POSTHOLD_FAST_PATH || '').trim().toLowerCase();
+  if (['0', 'false', 'no', 'off'].includes(explicit)) return false;
+  if (['1', 'true', 'yes', 'on'].includes(explicit)) return true;
+  return postDropSingleFrameEnabled(env);
+}
+
+export function postHoldWindowMs(env = process.env) {
+  const raw = Number(env?.SOREN91_POSTHOLD_WINDOW_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : postDropWindowMs(env);
+}
+
 // Bounded escape for a persistent recognition hold. Measured 2026-10-15
 // (docich#414): a cursor joined to the deadline's antialias fringe and hidden
 // behind the HUD repeatedly reports unknown-current without any error.
@@ -213,6 +226,7 @@ export function markDropSent(calibration, now = Date.now()) {
   if (!previous || previous.stableFrames < 2
       || !Number.isFinite(now) || now < previous.at) {
     pendingDrops.delete(calibration);
+    pendingHolds.delete(calibration);
     return false;
   }
   // The placed piece's type is the baseline for the expected change: after a
@@ -221,6 +235,27 @@ export function markDropSent(calibration, now = Date.now()) {
   // could not identify anything.
   pendingDrops.set(calibration, { at: now, previousAt: previous.at,
     previousCurrent: previewType(previous.next) });
+  pendingHolds.delete(calibration);
+  return true;
+}
+
+export function markHoldSent(calibration, now = Date.now()) {
+  if (!calibration || typeof calibration !== 'object') return false;
+  const previous = observations.get(calibration);
+  if (!previous || !Number.isFinite(now) || now < previous.at) {
+    pendingHolds.delete(calibration);
+    return false;
+  }
+  const copyKnown = piece => knownPreview(piece) ? { ...piece } : null;
+  pendingHolds.set(calibration, {
+    at: now,
+    previousAt: previous.at,
+    previousHold: copyKnown(previous.hold),
+    previousNext1: copyKnown(previous.detectedQueue?.[1]),
+    previousCurrent: copyKnown(previous.detectedQueue?.[0] || previous.next),
+    holdKnownEmpty: Boolean(previous.holdKnownEmpty)
+      || (!previous.holdEverSeen && (previous.emptyHoldFrames || 0) >= 2),
+  });
   return true;
 }
 
@@ -377,6 +412,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   if (state.state !== 'MOVE') {
     observations.delete(calibration);
     pendingDrops.delete(calibration);
+    pendingHolds.delete(calibration);
     return { ...state, holdKnownEmpty: false,
       perception: { ready: false, reason: state.perception?.reason || 'non-move', stableFrames: 0 } };
   }
@@ -386,6 +422,14 @@ export function gateObservation(state, calibration, now = Date.now()) {
   const detectedQueue = rawQueue(state);
   const transition = classifyQueueTransition(previous?.detectedQueue, detectedQueue);
   const queue = stabilizeQueue(detectedQueue, previous, transition);
+  const pendingHold = pendingHolds.get(calibration);
+  const postHoldAgeMs = pendingHold ? now - pendingHold.at : null;
+  const postHoldWindow = !!pendingHold && Number.isFinite(postHoldAgeMs)
+    && postHoldAgeMs >= 0 && postHoldAgeMs <= postHoldWindowMs();
+  const postHoldBoundary = postHoldWindow && !!previous
+    && pendingHold.previousAt <= previous.at;
+  const postHoldElapsedMs = postHoldBoundary ? postHoldAgeMs : null;
+  if (pendingHold && !postHoldWindow) pendingHolds.delete(calibration);
   // 2026-12-02: a visible spawn piece whose flag match is ambiguous stalled the
   // loop into the bounded fallback drop in every escape of the 04:29-04:52 run
   // (6 of 8 games). The queue advance names that piece: the previous NEXT-left
@@ -400,8 +444,15 @@ export function gateObservation(state, calibration, now = Date.now()) {
   // unchanged. markDropSent() clears it as well.
   const holdKey = knownPreview(state.hold) ? state.hold.type : null;
   const carriedCurrent = previous?.temporalHoldType === holdKey ? previous?.temporalCurrent : null;
+  const postHoldReplacement = postHoldBoundary && state.currentDetection === 'ambiguous-flag'
+    ? (knownPreview(pendingHold.previousHold)
+        ? pendingHold.previousHold
+        : (pendingHold.holdKnownEmpty ? pendingHold.previousNext1 : null))
+    : null;
+  const postHoldCurrent = knownPreview(postHoldReplacement)
+    ? temporalCurrentPreview(postHoldReplacement, false) : null;
   const temporalCurrent = knownPreview(detectedQueue[0])
-    ? null : (inferredCurrent || carriedCurrent);
+    ? null : (inferredCurrent || postHoldCurrent || carriedCurrent);
   if (temporalCurrent && !knownPreview(queue[0]) && state.currentDetection === 'ambiguous-flag') {
     queue[0] = temporalCurrentPreview(temporalCurrent, !inferredCurrent);
   }
@@ -445,6 +496,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   let reason = null;
   let slowAdvanceUsed = false;
   let postDropAdvanceUsed = false;
+  let postHoldAdvanceUsed = false;
   // Geometry failures are classified BEFORE the controllable piece. The order is
   // what makes `unknown-current` a usable precondition for the bounded
   // recognition-hold escape (docich#414): that label now means "the frame's
@@ -463,6 +515,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && Number.isFinite(previous.next?.y) && Number.isFinite(next.y)
       && Math.abs(previous.next.y - next.y) > 0.12;
     const boardStable = stableBoard(previous, state);
+    const garbageStable = stableGarbage(previous, state);
     const currentChanged = previewType(previous.next) != null
       && previewType(next) != null
       && previewType(previous.next) !== previewType(next);
@@ -489,7 +542,19 @@ export function gateObservation(state, calibration, now = Date.now()) {
         || postDropElapsedMs >= postDropBoardAdvanceMs()
       );
 
-    if (postDropAdvanceUsed) {
+    postHoldAdvanceUsed = postHoldBoundary
+      && postHoldFastPathEnabled()
+      && !sameTypeVerticalMotion
+      && boardStable
+      && garbageStable
+      && knownPreview(next)
+      && (
+        (knownPreview(pendingHold.previousCurrent)
+          && previewType(next) !== previewType(pendingHold.previousCurrent))
+        || postHoldElapsedMs >= singleFrameAdvanceMs()
+      );
+
+    if (postDropAdvanceUsed || postHoldAdvanceUsed) {
       current.stableFrames = 2;
     } else if (gapMs > maxStaleMs()) {
       reason = 'confirm-frame';
@@ -505,7 +570,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
         current.stableFrames = 2;
       } else if (!temporalCurrentUsed && previewType(previous.next) !== previewType(next)) {
         reason = 'preview-changed';
-      } else if (!boardStable || !stableGarbage(previous, state)) {
+      } else if (!boardStable || !garbageStable) {
         reason = 'board-moving';
       } else {
         current.stableFrames = Math.min(3, previous.stableFrames + 1);
@@ -535,8 +600,10 @@ export function gateObservation(state, calibration, now = Date.now()) {
     && state.hold.type === previous.hold.type && previous.hold.confidence >= 0.6
     && !previous.hold.fallback;
   const holdKnownEmpty = !holdEverSeen && emptyHoldFrames >= 2;
+  current.holdKnownEmpty = holdKnownEmpty;
 
   let stableReason = (slowAdvanceUsed || postDropAdvanceUsed) ? 'stable-slow-advance' : 'stable';
+  if (postHoldAdvanceUsed) stableReason = 'stable-posthold';
   if (postDropAdvanceUsed) stableReason += '-postdrop';
   if (temporalNextUsed) stableReason += '-temporal-next';
   if (temporalCurrentUsed) stableReason += '-temporal-current';

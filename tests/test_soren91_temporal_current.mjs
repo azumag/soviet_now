@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gateObservation, markDropSent } from '../soren91/observation_guard.mjs';
+import { gateObservation, markDropSent, markHoldSent } from '../soren91/observation_guard.mjs';
 
 const calibration = () => ({
   coordinateSchema: 2, confidence: 0.82,
@@ -117,3 +117,96 @@ test('a detected current is never replaced by the queue type', () => {
   assert.equal(observation.next?.type, 10);
   assert.notEqual(observation.next?.temporalSource, 'shifted');
 });
+
+function withPostHold(fn, extra = {}) {
+  const values = { SOREN91_POSTHOLD_FAST_PATH: '1', ...extra };
+  const saved = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try { return fn(); }
+  finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const same = (base) => state(base.next && { ...base.next }, base.nextPieces.map(p => p && { ...p }), base.currentDetection);
+
+function stabilized(c, initial) {
+  gateObservation(initial, c, 1000);
+  const second = same(initial);
+  if (initial.hold) second.hold = { ...initial.hold };
+  const result = gateObservation(second, c, 2200);
+  assert.equal(result.state, 'MOVE', JSON.stringify(result.perception));
+}
+
+test('a swap HOLD reaches MOVE on the first stable post-hold frame', () => withPostHold(() => {
+  const c = calibration();
+  const before = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  before.hold = piece(5);
+  stabilized(c, before);
+  assert.equal(markHoldSent(c, 2500), true);
+  const after = state(piece(5), [piece(5), piece(2), piece(3)], 'detected-current');
+  after.hold = piece(1);
+  const observation = gateObservation(after, c, 2600);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.equal(observation.perception.reason, 'stable-posthold');
+}));
+
+test('a swap HOLD ambiguous current is completed from the previous HOLD piece', () => withPostHold(() => {
+  const c = calibration();
+  const before = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  before.hold = piece(5);
+  stabilized(c, before);
+  markHoldSent(c, 2500);
+  const after = state(null, [null, piece(2), piece(3)], 'ambiguous-flag');
+  after.hold = piece(1);
+  const observation = gateObservation(after, c, 2600);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.equal(observation.next?.type, 5);
+  assert.match(observation.perception.reason, /posthold/);
+}));
+
+test('a first HOLD ambiguous current is completed from previous NEXT-left', () => withPostHold(() => {
+  const c = calibration();
+  stabilized(c, state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current'));
+  markHoldSent(c, 2500);
+  const observation = gateObservation(state(null, [null, piece(3), piece(4)], 'ambiguous-flag'), c, 2600);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.equal(observation.next?.type, 2);
+}));
+
+test('an expired post-hold window keeps the ordinary preview-changed rejection', () => withPostHold(() => {
+  const saved = process.env.SOREN91_POSTHOLD_WINDOW_MS;
+  process.env.SOREN91_POSTHOLD_WINDOW_MS = '1500';
+  try {
+    const c = calibration();
+    const before = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+    before.hold = piece(5);
+    stabilized(c, before);
+    markHoldSent(c, 2500);
+    const observation = gateObservation(state(piece(5), [piece(5), piece(2), piece(3)], 'detected-current'), c, 4200);
+    assert.equal(observation.state, 'DROP');
+    assert.equal(observation.perception.reason, 'preview-changed');
+  } finally {
+    if (saved === undefined) delete process.env.SOREN91_POSTHOLD_WINDOW_MS;
+    else process.env.SOREN91_POSTHOLD_WINDOW_MS = saved;
+  }
+}));
+
+test('post-hold never bypasses physical board motion', () => withPostHold(() => {
+  const c = calibration();
+  const initial = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  initial.pieces = [piece(1, { x: 0, y: -4 })];
+  const second = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  second.pieces = [piece(1, { x: 0, y: -4 })];
+  gateObservation(initial, c, 1000);
+  assert.equal(gateObservation(second, c, 2200).state, 'MOVE');
+  markHoldSent(c, 2500);
+  const moved = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  moved.pieces = [piece(1, { x: 1, y: -4 })];
+  const observation = gateObservation(moved, c, 4500);
+  assert.equal(observation.state, 'DROP');
+  assert.equal(observation.perception.reason, 'board-moving');
+}));
