@@ -2019,7 +2019,8 @@ async function gameLoop(page, calibration, gameNumber) {
           lossOverlaySkipLogged = false;
         }
         const boardEscapeDue = boardMovingEscape.observe(
-          holdReason === 'board-moving' && escapeFrameHealthy && !lossOverlay && !!boardState.next,
+          holdReason === 'board-moving' && escapeFrameHealthy && !lossOverlay && !!boardState.next
+            && boardState.perception?.sameTypeVerticalMotion !== true,
         );
         if (boardEscapeDue) {
           const { decide } = await loadStrategy(`./${currentStrategySnapshot.snapshotPath}`);

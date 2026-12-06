@@ -126,4 +126,5 @@ test('main wires board-moving escape through strategy and logs diagnostics', () 
   assert.match(source, /Board-moving escape: reason=/);
   assert.match(source, /decide\(\{ \.\.\.boardState, canHold: false \}\)/);
   assert.match(source, /In-round WAITING: reason=/);
+  assert.match(source, /sameTypeVerticalMotion !== true/);
 });

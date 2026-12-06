@@ -314,6 +314,8 @@ test('image: half-filled neutral gray garbage still counts as a MOVE board', () 
     return data;
   };
   assert.equal(detectGameState(make(() => [150, 150, 150]), w, h, null), 'MOVE');
+  const extreme = make((x, y) => y >= Math.floor(h * 0.18) ? [150, 150, 150] : [50, 50, 50]);
+  assert.equal(detectGameState(extreme, w, h, null), 'MOVE');
   assert.equal(detectGameState(solid([210, 70, 70]), w, h, null), 'WAITING');
   assert.equal(detectGameState(solid([210, 150, 20]), w, h, null), 'WAITING');
 });
@@ -379,6 +381,25 @@ test('preview radii use canonical physics, not scaled UI radii', () => {
   const largeIcon = decide(board([], piece(3, 0, 0, { r: 3.5 })));
   assert.deepEqual(largeIcon, normal);
 });
+
+test('gate: one-column garbage edge noise does not count as board motion', () => {
+  const c = cal();
+  const cols = tops => ({
+    columns: tops.map((top, i) => ({ left: i - 14, right: i - 13, top })),
+  });
+  gateObservation(board([], piece(1), { garbage: cols([-3, -3, -3]) }), c, 1000);
+  const noisy = board([], piece(1), { garbage: cols([-3, -3, -3.14]) });
+  assert.equal(gateObservation(noisy, c, 1400).state, 'MOVE');
+});
+
+test('gate: broad incoming garbage motion still counts as board motion', () => {
+  const c = cal();
+  const cols = top => ({ columns: [0, 1, 2].map(i => ({ left: i - 14, right: i - 13, top })) });
+  gateObservation(board([], piece(1), { garbage: cols(-4) }), c, 1000);
+  const moving = board([], piece(1), { garbage: cols(-2) });
+  assert.equal(gateObservation(moving, c, 1400).state, 'DROP');
+});
+
 test('gate: incoming garbage motion must also settle', () => {
   const c = cal();
   const b = y => board([], piece(1), { garbage: { columns: [{ left: -3, right: -2, top: y }] } });

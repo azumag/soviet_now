@@ -147,7 +147,7 @@ export const DEFAULT_HOLD_ESCAPE_FRAMES = 6;
 export const DEFAULT_HOLD_ESCAPE_INTERVAL_MS = 4_000;
 export const DEFAULT_HOLD_ESCAPE_LIMIT = 3;
 export const DEFAULT_HOLD_ESCAPE_BACKOFF_MS = 15_000;
-export const DEFAULT_BOARD_MOVING_ESCAPE_FRAMES = 8;
+export const DEFAULT_BOARD_MOVING_ESCAPE_FRAMES = 6;
 
 export function holdEscapeFrames(env = process.env) {
   const raw = Number(env?.SOREN91_HOLD_ESCAPE_FRAMES);
@@ -450,9 +450,20 @@ function postHoldBoardCompatible(previous, state) {
 function stableGarbage(previous, state) {
   const previousColumns = previous.garbage?.columns || [];
   const columns = state.garbage?.columns || [];
-  return columns.length === previousColumns.length && columns.every(c =>
-    previousColumns.some(p => Math.abs(c.left - p.left) < 0.02
-      && Math.abs(c.right - p.right) < 0.02 && Math.abs(c.top - p.top) <= 0.12 + 1e-9));
+  if (columns.length === 0 && previousColumns.length === 0) return true;
+  if (Math.abs(columns.length - previousColumns.length) > 1) return false;
+  const used = new Set();
+  let unmatchedCurrent = 0;
+  for (const c of columns) {
+    const index = previousColumns.findIndex((p, i) => !used.has(i)
+      && Math.abs(c.left - p.left) < 0.02
+      && Math.abs(c.right - p.right) < 0.02
+      && Math.abs(c.top - p.top) <= 0.16 + 1e-9);
+    if (index >= 0) used.add(index);
+    else unmatchedCurrent += 1;
+  }
+  const unmatchedPrevious = previousColumns.length - used.size;
+  return used.size > 0 && unmatchedCurrent + unmatchedPrevious <= 2;
 }
 
 export function gateObservation(state, calibration, now = Date.now()) {
@@ -546,6 +557,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   let slowAdvanceUsed = false;
   let postDropAdvanceUsed = false;
   let postHoldAdvanceUsed = false;
+  let sameTypeVerticalMotion = false;
   // Geometry failures are classified BEFORE the controllable piece. The order is
   // what makes `unknown-current` a usable precondition for the bounded
   // recognition-hold escape (docich#414): that label now means "the frame's
@@ -560,7 +572,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   else if (!previous || !(previous.usable || (postDropWindow && previous.frameValid))
       || previous.geometry !== geometry || now < previous.at) reason = 'confirm-frame';
   else {
-    const sameTypeVerticalMotion = previewType(previous.next) === previewType(next)
+    sameTypeVerticalMotion = previewType(previous.next) === previewType(next)
       && Number.isFinite(previous.next?.y) && Number.isFinite(next.y)
       && Math.abs(previous.next.y - next.y) > 0.12;
     const boardStable = stableBoard(previous, state);
@@ -673,6 +685,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       stableFrames: current.stableFrames,
       queueTransition: transition,
       frameGapMs: gapMs,
+      sameTypeVerticalMotion,
     },
   };
 }
