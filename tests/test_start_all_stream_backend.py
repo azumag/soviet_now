@@ -55,12 +55,12 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertNotIn("direct_stream", config["workers"])
         self.assertIn("soren_loop", config["workers"])
 
-    def test_ffmpeg_replaces_only_the_obs_watchdog_worker(self) -> None:
+    def test_ffmpeg_keeps_encoder_out_of_soren_supervisor(self) -> None:
         result = print_worker_config("ffmpeg")
         self.assertEqual(result.returncode, 0, result.stderr)
         config = json.loads(result.stdout)
         self.assertEqual(config["backend"], "ffmpeg")
-        self.assertIn("direct_stream", config["workers"])
+        self.assertNotIn("direct_stream", config["workers"])
         self.assertNotIn("obs_capture_watchdog", config["workers"])
         self.assertIn("soren_loop", config["workers"])
         self.assertIn("audio_worker", config["workers"])

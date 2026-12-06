@@ -218,6 +218,31 @@ class DirectSoakTests(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual(run.call_args.args[0][-5:], ["(", "sport", "=", ":1935", ")"])
 
+
+    def test_publisher_count_accepts_docich_supervisor_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for pid, parts in {
+                101: [b"python3", b"-m", b"docich.stream_supervisor", b"--root", b"/srv/soren", b"run"],
+                102: [b"python3", b"-m", b"docich.stream_supervisor", b"status"],
+                103: [b"python3", b"/srv/soren/lib/direct_stream.py", b"run"],
+                104: [b"sleep", b"60"],
+            }.items():
+                proc = root / str(pid)
+                proc.mkdir()
+                (proc / "cmdline").write_bytes(b"\x00".join(parts) + b"\x00")
+            self.assertEqual(direct_soak._publisher_count(root), 2)
+
+    def test_publisher_count_accepts_supervisor_root_equals_form(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            proc = root / "101"
+            proc.mkdir()
+            (proc / "cmdline").write_bytes(
+                b"python3\x00-m\x00docich.stream_supervisor\x00--root=/srv/soren\x00run\x00"
+            )
+            self.assertEqual(direct_soak._publisher_count(root), 1)
+
     def test_direct_snapshot_filters_config_and_output_url(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "status.json"

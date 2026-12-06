@@ -293,19 +293,39 @@ def _system_snapshot(ffmpeg_pid: object) -> dict[str, object]:
     return result
 
 
-def _publisher_count() -> int:
+def _publisher_count(proc_root: Path = Path("/proc")) -> int:
+    def is_owner_command(parts: list[bytes]) -> bool:
+        for index, part in enumerate(parts):
+            if part in {b"lib/direct_stream.py"} or part.endswith(b"/lib/direct_stream.py"):
+                return index + 1 < len(parts) and parts[index + 1] == b"run"
+            if part != b"docich.stream_supervisor":
+                continue
+            index += 1
+            while index < len(parts):
+                current = parts[index]
+                if current == b"--root":
+                    index += 2
+                    continue
+                if current.startswith(b"--root="):
+                    index += 1
+                    continue
+                return current == b"run"
+            return False
+        return False
+
+    count = 0
     try:
-        result = subprocess.run(
-            ["ps", "-eo", "args="],
-            text=True,
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        entries = list(proc_root.glob("[0-9]*/cmdline"))
+    except OSError:
         return -1
-    pattern = re.compile(r"(?:^|/)lib/direct_stream[.]py[ \t]+run(?:[ \t]|$)")
-    return sum(1 for line in result.stdout.splitlines() if pattern.search(line))
+    for path in entries:
+        try:
+            parts = [part for part in path.read_bytes().split(b"\x00") if part]
+        except OSError:
+            continue
+        if is_owner_command(parts):
+            count += 1
+    return count
 
 
 def _relay_publisher_connection_count() -> int:
