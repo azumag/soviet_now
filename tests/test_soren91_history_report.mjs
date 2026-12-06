@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { summarizeDirectory, summarizeGame, summarizeGames } from '../soren91/summarize_game_history.mjs';
+
+const summarizerPath = fileURLToPath(new URL('../soren91/summarize_game_history.mjs', import.meta.url));
 
 const row = (turn, state, decision) => JSON.stringify({ turn, state, decision });
 
@@ -45,6 +49,10 @@ test('a game summary separates moves, fallback drops and terminal drops', () => 
     'reachable-merge': 1, 'structured-stack': 1, 'recognition-hold-fallback': 1,
   });
   assert.deepEqual(game.detections, { 'detected-current': 2, 'clipped-current': 1 });
+  assert.deepEqual(game.detectionStats, {
+    'detected-current': { rows: 2, moves: 2, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 1 },
+    'clipped-current': { rows: 1, moves: 0, escapes: 1, terminalEscapes: 1, risk2: 0, holds: 0 },
+  });
   assert.deepEqual(game.states, { MOVE: 2, DROP: 1 });
 });
 
@@ -87,6 +95,28 @@ test('directory aggregation joins summaries by game number and ignores truncated
     turns: 4, moves: 3, escapes: 1, terminalEscapes: 1, risk2: 1, holds: 0, lossOverlayFrames: 1,
   });
   assert.equal(result.escapeRate, 0.25);
+  assert.deepEqual(result.detections, { 'detected-current': 1 });
+  assert.deepEqual(result.detectionStats, {
+    'detected-current': { rows: 1, moves: 1, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0 },
+  });
+}));
+
+test('table output includes detection totals and their decision breakdown', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    row(0, { state: 'MOVE', currentDetection: 'detected-current', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    row(1, { state: 'MOVE', currentDetection: 'ambiguous-flag', pieces: [] },
+      { x: 1, reason: 'structured-stack; risk=2', diagnostics: { risk: 2 } }),
+    row(2, { state: 'DROP', currentDetection: 'ambiguous-flag', pieces: [] },
+      { x: 0, reason: 'recognition-hold-fallback' }),
+    row(3, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=2', diagnostics: { risk: 2 } }),
+  ].join('\n'));
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('detections=ambiguous-flag:2,detected-current:1'), output);
+  assert.ok(output.includes('  ambiguous-flag rows=2 moves=1 escapes=1 terminal=0 risk2=1 holds=0'), output);
+  assert.ok(output.includes('  detected-current rows=1 moves=1 escapes=0 terminal=0 risk2=0 holds=0'), output);
 }));
 
 test('drop cadence is measured from timestamps and missing times stay null', () => {
@@ -121,4 +151,6 @@ test('aggregation of zero games reports null rank and zero totals', () => {
   assert.deepEqual(result.totals, {
     turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, lossOverlayFrames: 0,
   });
+  assert.deepEqual(result.detections, {});
+  assert.deepEqual(result.detectionStats, {});
 });
