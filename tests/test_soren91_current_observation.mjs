@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { holdClickBoardX } from '../soren91/hold_input.mjs';
 import { createHoldEscapePolicy, gateObservation, holdEscapeFrames, holdEscapeIntervalMs,
   holdEscapeLimit, markDropSent, queueAdvanceEvidence } from '../soren91/observation_guard.mjs';
 
@@ -387,4 +388,12 @@ test('only a healthy frame may report unknown-current, so the escape cannot fire
   const unusable = calibration();
   unusable.confidence = 0.4;
   assertBlocked(gateObservation(observation([null, 2, 3]), unusable, 1000), 'uncalibrated');
+});
+
+
+test('executeHold aiming uses the safe game X coordinate and keeps centre fallback', () => {
+  const cal = calibration();
+  const dropper = (x, c) => c.board.left + x * 10;
+  assert.equal(holdClickBoardX(4, cal, dropper), cal.board.left + 40);
+  assert.equal(holdClickBoardX(null, cal, dropper), cal.board.left + Math.floor(cal.board.width / 2));
 });

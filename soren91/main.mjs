@@ -21,8 +21,9 @@ import {
   captureJpegQuality,
 } from './realtime_io.mjs';
 import { LoopMetrics, writeMetricsAtomically } from './loop_metrics.mjs';
+import { holdClickBoardX } from './hold_input.mjs';
 import { createHoldEscapePolicy, createConnectionErrorProbe, holdEscapeObservationReason,
-  markDropSent as markObservationDropSent, unknownFrameLimit,
+  markDropSent as markObservationDropSent, markHoldSent as markObservationHoldSent, unknownFrameLimit,
   usableCalibration } from './observation_guard.mjs';
 import { rejectedFrameReason, saveRejectedFrame } from './rejected_frame_diagnostics.mjs';
 import { midgameCommentStatus } from './commentary_schedule.mjs';
@@ -2067,7 +2068,7 @@ async function gameLoop(page, calibration, gameNumber) {
 
       // HOLD操作: 右クリックでswap/save → ドロップせず再解析
       if (decision.hold && !holdUsedThisTurn) {
-        await latency.measure('input', () => executeHold(page, calibration, observation));
+        await latency.measure('input', () => executeHold(page, calibration, observation, decision.x));
         holdUsedThisTurn = true;
         latency.holdSent();
         loopOutcome = 'hold-sent';
@@ -2195,15 +2196,19 @@ async function gameLoop(page, calibration, gameNumber) {
  * HOLD操作を実行 (右クリック)
  * 現在のカーソルピースをHOLD領域に保持、既にHOLDがあれば入れ替え
  */
-async function executeHold(page, calibration, frame = null) {
+async function executeHold(page, calibration, frame = null, safeGameX = null) {
   const { board } = calibration;
   const box = await inputCanvasBox(page, calibration, frame);
   const sx = frame ? box.width / frame.width : 1;
   const sy = frame ? box.height / frame.height : 1;
-  // ボード中央で右クリック
-  const clickX = box.x + (board.left + Math.floor(board.width / 2)) * sx;
+  // Prefer the strategy's target column: the centre fallback can put the cursor
+  // directly over a tall stack and make the current piece non-isolated.
+  const { dropXToPixel } = await loadModule('./calibration.mjs');
+  const boardX = holdClickBoardX(safeGameX, calibration, dropXToPixel);
+  const clickX = Math.max(box.x + 4, Math.min(box.x + box.width - 4, box.x + boardX * sx));
   const clickY = box.y + (board.top + Math.floor(board.height * 0.3)) * sy;
   await page.mouse.click(clickX, clickY, { button: 'right' });
+  markObservationHoldSent(calibration);
   await sleep(300);
 }
 
