@@ -1493,6 +1493,9 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             option_geom_top = geometry_top_at_x(option.get("x"))
             if option_geom_top is None or option_geom_top > deadline_y:
                 continue
+            edge_top = _float_or_none(option.get("edge_vertical_top_y"))
+            if option.get("wall_rotation_risk") and edge_top is not None and edge_top >= deadline_y:
+                continue
             escape_pairs.append((option_geom_top, option))
         if not escape_pairs:
             return None
