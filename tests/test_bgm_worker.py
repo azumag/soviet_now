@@ -56,6 +56,22 @@ class BgmPolicyTest(unittest.TestCase):
         result = self.policy()
         self.assertEqual(result.returncode, expected, result.stderr)
 
+
+    def test_docich_owner_exits_before_starting_and_invalid_owner_fails(self):
+        for value, expected in (("docich", 75), ("bogus", 2)):
+            with self.subTest(value=value):
+                env = {**self.env, "DOCICH_BGM_OWNER": value}
+                result = subprocess.run(
+                    ["bash", str(ROOT / "bgm_worker.sh")], env=env,
+                    capture_output=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_unit_honors_docich_owner_success_and_stops_restart_loop(self):
+        unit = (ROOT / "deploy/soren-bgm/soren-bgm.service").read_text()
+        self.assertIn("SuccessExitStatus=75", unit)
+        self.assertIn("RestartPreventExitStatus=75 2", unit)
+
     def test_hanjuku_suppresses_fallback_and_next_cli_game_restores_it(self):
         for phase, game, expected in (
             ("ready", "nsnake", 0), ("ready", "hanjuku-hero", 1),
