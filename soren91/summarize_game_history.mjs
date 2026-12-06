@@ -68,6 +68,7 @@ function cadence(rows) {
 export function summarizeGame(rows, summary = null) {
   const reasons = {};
   const detections = {};
+  const detectionStats = {};
   const states = {};
   let moves = 0;
   let escapes = 0;
@@ -83,8 +84,13 @@ export function summarizeGame(rows, summary = null) {
     const name = state.state ?? 'unknown';
     states[name] = (states[name] ?? 0) + 1;
     if (state.lossOverlay === true) lossOverlayFrames += 1;
+    let detection = null;
     if (typeof state.currentDetection === 'string') {
       detections[state.currentDetection] = (detections[state.currentDetection] ?? 0) + 1;
+      detection = detectionStats[state.currentDetection] ??= {
+        rows: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0,
+      };
+      detection.rows += 1;
     }
     for (const piece of Array.isArray(state.pieces) ? state.pieces : []) {
       if (Number.isInteger(piece?.type) && piece.type > maxType) maxType = piece.type;
@@ -93,14 +99,28 @@ export function summarizeGame(rows, summary = null) {
     }
     const category = reasonCategory(decision);
     reasons[category] = (reasons[category] ?? 0) + 1;
-    if (category === 'recognition-hold-fallback') {
+    const escape = category === 'recognition-hold-fallback';
+    const move = !escape && Number.isFinite(decision.x);
+    if (escape) {
       escapes += 1;
       if (state.lossOverlay === true) terminalEscapes += 1;
-    } else if (Number.isFinite(decision.x)) {
+    } else if (move) {
       moves += 1;
     }
-    if (decision.diagnostics?.risk === 2) risk2 += 1;
-    if (decision.hold === true) holds += 1;
+    const risky = decision.diagnostics?.risk === 2;
+    const held = decision.hold === true;
+    if (risky) risk2 += 1;
+    if (held) holds += 1;
+    if (detection) {
+      if (escape) {
+        detection.escapes += 1;
+        if (state.lossOverlay === true) detection.terminalEscapes += 1;
+      } else if (move) {
+        detection.moves += 1;
+      }
+      if (risky) detection.risk2 += 1;
+      if (held) detection.holds += 1;
+    }
   }
   return {
     game: Number.isSafeInteger(summary?.gameNumber) ? summary.gameNumber : null,
@@ -116,10 +136,23 @@ export function summarizeGame(rows, summary = null) {
     states,
     reasons,
     detections,
+    detectionStats,
     rank: Number.isSafeInteger(summary?.rank) ? summary.rank : null,
     summaryTurns: Number.isSafeInteger(summary?.turns) ? summary.turns : null,
     ...cadence(rows),
   };
+}
+
+function mergeDetectionStats(target, source) {
+  for (const [name, stats] of Object.entries(source ?? {})) {
+    const bucket = target[name] ??= {
+      rows: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0,
+    };
+    for (const key of ['rows', 'moves', 'escapes', 'terminalEscapes', 'risk2', 'holds']) {
+      bucket[key] += integer(stats?.[key]) ? stats[key] : 0;
+    }
+  }
+  return target;
 }
 
 /** Aggregate per-game summaries. Ranks come only from recorded summaries. */
@@ -131,6 +164,13 @@ export function summarizeGames(games) {
     }
     return acc;
   }, { turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, lossOverlayFrames: 0 });
+  const detectionStats = games.reduce((acc, game) => mergeDetectionStats(acc, game.detectionStats), {});
+  const detections = games.reduce((acc, game) => {
+    for (const [name, count] of Object.entries(game.detections ?? {})) {
+      if (integer(count)) acc[name] = (acc[name] ?? 0) + count;
+    }
+    return acc;
+  }, {});
   const decisions = totals.moves + totals.escapes;
   const ranked = games.filter(game => Number.isSafeInteger(game.rank));
   return {
@@ -138,6 +178,8 @@ export function summarizeGames(games) {
     ranks,
     rankP50: percentile(ranks, 0.5),
     totals,
+    detections,
+    detectionStats,
     escapeRate: decisions > 0 ? round(totals.escapes / decisions) : 0,
     // Negative means more drops produced a better (lower) rank. Recorded as a
     // signal only: the sample is small and opponents differ per round.
@@ -190,6 +232,15 @@ export function summarizeDirectory(directory, { summariesDirectory = null } = {}
   return summarizeGames(games);
 }
 
+function sortedEntries(object) {
+  return Object.entries(object ?? {}).sort(([left], [right]) => left.localeCompare(right));
+}
+
+function formatCountMap(object) {
+  const entries = sortedEntries(object);
+  return entries.length ? entries.map(([name, count]) => `${name}:${count}`).join(',') : 'none';
+}
+
 function formatTable(result) {
   const lines = [];
   const header = ['game', 'rank', 'turns', 'moves', 'escapes', 'terminal', 'risk2', 'holds', 'maxType', 'cadenceMs'];
@@ -207,6 +258,17 @@ function formatTable(result) {
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
     + `median_interval_ms=${result.medianDropIntervalMs ?? 'n/a'} `
     + `turns_rank_corr=${result.turnsRankCorrelation ?? 'n/a'}`);
+  lines.push(`detections=${formatCountMap(result.detections)}`);
+  const detectionEntries = sortedEntries(result.detectionStats);
+  if (!detectionEntries.length) {
+    lines.push('detection_breakdown=none');
+  } else {
+    lines.push('detection_breakdown:');
+    for (const [name, stats] of detectionEntries) {
+      lines.push(`  ${name} rows=${stats.rows} moves=${stats.moves} escapes=${stats.escapes} `
+        + `terminal=${stats.terminalEscapes} risk2=${stats.risk2} holds=${stats.holds}`);
+    }
+  }
   return lines.join('\n');
 }
 
