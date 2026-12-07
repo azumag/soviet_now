@@ -50,6 +50,15 @@ test('unknown or uncertain targets are obstacles, never merge rewards', () => {
   assert.equal(simulateDrop([piece(1, 0, -4.793, { confidence: 0.3 })], piece(1), 0).merges, 0);
   assert.ok(landingAt([{ type: 0, x: 0, y: 1, r: 0.5 }], piece(1), 0) > 1);
 });
+test('radius-only type uncertainty blocks merge prediction but preserves geometry', () => {
+  const uncertain = piece(1, 0, -4.793, { typeEvidence: 'radius-only', typeConfidence: 0.45 });
+  const uncertainDrop = simulateDrop([uncertain], piece(1), 0);
+  assert.equal(uncertainDrop.merges, 0);
+  assert.equal(uncertainDrop.pieces.length, 2);
+  assert.ok(uncertainDrop.landingY > -5, 'the uncertain piece still occupies space');
+  const certainRadiusEstimate = piece(1, 0, -4.793, { typeEvidence: 'radius-only', typeConfidence: 0.9 });
+  assert.equal(simulateDrop([certainRadiusEstimate], piece(1), 0).merges, 1);
+});
 test('terminal type 15 never creates type 16 or disappears', () => {
   const r = simulateDrop([piece(15)], piece(15), 0); assert.equal(r.merges, 0); assert.equal(r.pieces.length, 2);
 });
@@ -175,6 +184,20 @@ test('image: uncalibrated red hue cannot turn size-3 circle into type 2', () => 
 test('image: two nearby complete circles remain two pieces', () => {
   const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
   assert.equal(detectPieces(im.data, im.w, im.h, c).length, 2);
+});
+test('image: touching radius-only circles keep geometry confidence but not merge type confidence', () => {
+  const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 2);
+  assert.ok(ps.every(p => p.confidence > 0.6), JSON.stringify(ps));
+  assert.ok(ps.every(p => p.typeEvidence === 'radius-only' && p.typeConfidence <= 0.45), JSON.stringify(ps));
+});
+test('image: an isolated radius-only circle keeps size type evidence', () => {
+  const im = image(), c = cal(); disc(im, 625, 550, TYPE_RADII[3] * 50);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1);
+  assert.equal(ps[0].typeEvidence, 'radius-only');
+  assert.ok(ps[0].typeConfidence > 0.6, JSON.stringify(ps));
 });
 test('image: multicolour flag fragments form one circle', () => {
   const im = image(), c = cal(); disc(im, 625, 550, 19, (_x, y) => y < 550 ? [210, 50, 50] : [50, 100, 210]);

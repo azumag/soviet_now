@@ -606,6 +606,30 @@ function dropCursorFragments(pieces, component, board) {
     && p.y >= bottom && p.y <= top && p.y + p.r > 3.32));
 }
 
+function annotateTypeEvidence(records) {
+  return records.map((record, index) => {
+    const piece = record.piece;
+    if (piece.recognitionSource === 'flag-template') {
+      return { ...record, piece: { ...piece, typeEvidence: 'flag-template', typeConfidence: piece.confidence } };
+    }
+    const crowded = records.some((other, otherIndex) => {
+      if (otherIndex === index) return false;
+      const q = other.piece;
+      if (![piece.x, piece.y, piece.r, q.x, q.y, q.r].every(Number.isFinite)) return false;
+      const distance = Math.hypot(piece.x - q.x, piece.y - q.y);
+      return distance <= Math.max(0.35, (piece.r + q.r) * 1.35);
+    });
+    return {
+      ...record,
+      piece: {
+        ...piece,
+        typeEvidence: 'radius-only',
+        typeConfidence: crowded ? Math.min(0.45, piece.confidence) : piece.confidence,
+      },
+    };
+  });
+}
+
 /**
  * 色領域を検出し、国旗の断片のみを結合してサイズ分類する。
  * 低信頼度の形状は障害物として残し、戦略側では合体を確定しない。
@@ -707,7 +731,7 @@ function detectPieces(data, width, height, calibration, excludedPixels = null) {
       records.push({ blob, piece: { ...shape, confidence: Math.min(shape.confidence, 0.45) } });
     }
   }
-  return records.map(record => record.piece);
+  return annotateTypeEvidence(records).map(record => record.piece);
 }
 
 /**
