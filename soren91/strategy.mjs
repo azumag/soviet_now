@@ -24,6 +24,7 @@ const MAX_CANDIDATES = 49;
 const LOOKAHEAD_DISCOUNT = [1, 0.46, 0.23];
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const certainty = p => p?.fallback ? 0 : Number.isFinite(p?.confidence) ? clamp(p.confidence, 0, 1) : 1;
+const typeCertainty = p => p?.fallback ? 0 : Number.isFinite(p?.typeConfidence) ? clamp(p.typeConfidence, 0, 1) : certainty(p);
 
 function normalizePiece(p, positioned = false) {
   if (!p || !Number.isInteger(p.type) || !TYPE_RADII[p.type]) {
@@ -115,13 +116,13 @@ export function simulateDrop(pieces, piece, x, columns = []) {
   let mergeValue = 0;
 
   for (let step = 0; step < 14 && placed.type > 0 && placed.type < 15; step++) {
-    if (certainty(placed) < 0.6) break;
+    if (typeCertainty(placed) < 0.6) break;
     const touching = board.map((p, i) => ({
       p, i,
       gap: Math.hypot(p.x - placed.x, p.y - placed.y) - p.r - placed.r,
     })).filter(t => Math.abs(t.gap) <= 0.035);
 
-    if (touching.some(t => t.p.type !== placed.type || certainty(t.p) < 0.6)) break;
+    if (touching.some(t => t.p.type !== placed.type || typeCertainty(t.p) < 0.6)) break;
     const target = touching.filter(t => t.p.type === placed.type)
       .sort((a, b) => a.gap - b.gap || a.p.x - b.p.x)[0];
     if (!target) break;
@@ -180,7 +181,7 @@ function boardStructure(pieces, columns) {
   // Reward exposed same-type material that can still be brought together.
   // Penalize exposed duplicates that are split across the board with no short
   // path to reunion. This is a structural signal, not a fake future merge.
-  const exposed = exposedPieces(pieces);
+  const exposed = exposedPieces(pieces).filter(p => typeCertainty(p) >= 0.6);
   const byType = new Map();
   for (const p of exposed) {
     if (p.type >= 15) continue;
@@ -211,7 +212,7 @@ function boardStructure(pieces, columns) {
 // pieces on the board while closing that lane, so such a move must lose to an
 // equal-risk move that keeps the entry open.
 function exposedPairLanes(pieces) {
-  const exposed = exposedPieces(pieces);
+  const exposed = exposedPieces(pieces).filter(p => typeCertainty(p) >= 0.6);
   const byType = new Map();
   for (const p of exposed) {
     if (p.type >= 15) continue;
@@ -329,7 +330,7 @@ function knownQueue(queue, start) {
 // fatal deadline tier. Candidate x values are tried nearest the exposed target
 // first so this check remains bounded enough for the live drop loop.
 function bestKnownFutureMerge(pieces, piece, columns = []) {
-  const targets = exposedPieces(pieces).filter(p => p.type === piece.type);
+  const targets = exposedPieces(pieces).filter(p => p.type === piece.type && typeCertainty(p) >= 0.6);
   if (targets.length === 0) return null;
   const targetDistance = x => Math.min(...targets.map(p => Math.abs(p.x - x)));
   const xs = candidates(pieces, piece, columns)
@@ -630,7 +631,7 @@ function filterUnsupportedHighObservations(pieces, columns = []) {
 
 function reserveValue(piece, board) {
   if (!piece || piece.type <= 0 || piece.type >= 15) return 0;
-  const exposed = exposedPieces(board).filter(p => p.type === piece.type);
+  const exposed = exposedPieces(board).filter(p => p.type === piece.type && typeCertainty(p) >= 0.6);
   if (exposed.length === 0) return piece.type * 0.4;
   const best = Math.min(...exposed.map(p => Math.abs(p.x)));
   return 8 + piece.type * 1.7 - best * 0.4;
