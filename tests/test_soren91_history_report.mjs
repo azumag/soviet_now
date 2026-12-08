@@ -26,9 +26,9 @@ function withHistory(fn) {
 
 test('a game summary separates moves, fallback drops and terminal drops', () => {
   const rows = [
-    { turn: 0, state: { state: 'MOVE', currentDetection: 'detected-current', pieces: [{ type: 3, y: -2, r: 0.3 }] },
+    { turn: 0, state: { state: 'MOVE', currentDetection: 'detected-current', pieces: [{ type: 3, y: -2, r: 0.3, typeEvidence: 'radius-only', typeConfidence: 0.45 }] },
       decision: { x: -1, reason: 'reachable-merge; risk=0; depth=2', diagnostics: { risk: 0 } } },
-    { turn: 1, state: { state: 'MOVE', currentDetection: 'detected-current', pieces: [{ type: 4, y: -1, r: 0.4 }] },
+    { turn: 1, state: { state: 'MOVE', currentDetection: 'detected-current', pieces: [{ type: 4, y: -1, r: 0.4, typeEvidence: 'flag-template', typeConfidence: 0.82 }] },
       decision: { x: 2, hold: true, reason: 'HOLD: structured-stack; risk=1; depth=1', diagnostics: { risk: 1 } } },
     { turn: 2, state: { state: 'DROP', lossOverlay: true, currentDetection: 'clipped-current', pieces: [] },
       decision: { x: 0, reason: 'recognition-hold-fallback', hold: false } },
@@ -49,6 +49,11 @@ test('a game summary separates moves, fallback drops and terminal drops', () => 
     'reachable-merge': 1, 'structured-stack': 1, 'recognition-hold-fallback': 1,
   });
   assert.deepEqual(game.detections, { 'detected-current': 2, 'clipped-current': 1 });
+  assert.deepEqual(game.typeEvidence, { 'radius-only': 1, 'flag-template': 1 });
+  assert.deepEqual(game.typeEvidenceStats, {
+    'radius-only': { pieces: 1, lowTypeConfidence: 1, missingTypeConfidence: 0 },
+    'flag-template': { pieces: 1, lowTypeConfidence: 0, missingTypeConfidence: 0 },
+  });
   assert.deepEqual(game.detectionStats, {
     'detected-current': { rows: 2, moves: 2, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 1 },
     'clipped-current': { rows: 1, moves: 0, escapes: 1, terminalEscapes: 1, risk2: 0, holds: 0 },
@@ -96,6 +101,10 @@ test('directory aggregation joins summaries by game number and ignores truncated
   });
   assert.equal(result.escapeRate, 0.25);
   assert.deepEqual(result.detections, { 'detected-current': 1 });
+  assert.deepEqual(result.typeEvidence, {});
+  assert.deepEqual(result.typeEvidenceStats, {});
+  assert.equal(result.mergeDecisions, 0);
+  assert.equal(result.mergeRate, 0);
   assert.deepEqual(result.detectionStats, {
     'detected-current': { rows: 1, moves: 1, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0 },
   });
@@ -114,9 +123,42 @@ test('table output includes detection totals and their decision breakdown', () =
   ].join('\n'));
 
   const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('merge_decisions=0 merge_rate=0'), output);
   assert.ok(output.includes('detections=ambiguous-flag:2,detected-current:1'), output);
+  assert.ok(output.includes('type_evidence=none'), output);
+  assert.ok(output.includes('type_evidence_breakdown=none'), output);
   assert.ok(output.includes('  ambiguous-flag rows=2 moves=1 escapes=1 terminal=0 risk2=1 holds=0'), output);
   assert.ok(output.includes('  detected-current rows=1 moves=1 escapes=0 terminal=0 risk2=0 holds=0'), output);
+}));
+
+test('type evidence and reachable-merge totals are aggregated without inferring missing fields', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [
+      { type: 1, y: -4, r: 0.2, typeEvidence: 'radius-only', typeConfidence: 0.45 },
+      { type: 2, y: -4, r: 0.25, typeEvidence: 'radius-only', typeConfidence: 0.82 },
+      { type: 3, y: -4, r: 0.3, typeEvidence: 'flag-template', typeConfidence: 0.8 },
+    ] }, { x: 0, reason: 'reachable-merge; risk=0', diagnostics: { risk: 0 } }),
+    row(1, { state: 'MOVE', pieces: [
+      { type: 1, y: -4, r: 0.2 },
+    ] }, { x: 0, reason: 'HOLD: reachable-merge; risk=0', diagnostics: { risk: 0 }, hold: true }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.typeEvidence, { 'radius-only': 2, 'flag-template': 1, missing: 1 });
+  assert.deepEqual(result.typeEvidenceStats, {
+    'radius-only': { pieces: 2, lowTypeConfidence: 1, missingTypeConfidence: 0 },
+    'flag-template': { pieces: 1, lowTypeConfidence: 0, missingTypeConfidence: 0 },
+    missing: { pieces: 1, lowTypeConfidence: 0, missingTypeConfidence: 1 },
+  });
+  assert.deepEqual(result.decisionReasons, { 'reachable-merge': 2 });
+  assert.equal(result.mergeDecisions, 2);
+  assert.equal(result.mergeRate, 1);
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('merge_decisions=2 merge_rate=1'), output);
+  assert.ok(output.includes('type_evidence=flag-template:1,missing:1,radius-only:2'), output);
+  assert.ok(output.includes('  radius-only pieces=2 low_type_confidence=1 missing_type_confidence=0'), output);
+  assert.ok(output.includes('  missing pieces=1 low_type_confidence=0 missing_type_confidence=1'), output);
 }));
 
 test('drop cadence is measured from timestamps and missing times stay null', () => {

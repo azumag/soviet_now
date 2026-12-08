@@ -69,6 +69,8 @@ export function summarizeGame(rows, summary = null) {
   const reasons = {};
   const detections = {};
   const detectionStats = {};
+  const typeEvidence = {};
+  const typeEvidenceStats = {};
   const states = {};
   let moves = 0;
   let escapes = 0;
@@ -96,6 +98,17 @@ export function summarizeGame(rows, summary = null) {
       if (Number.isInteger(piece?.type) && piece.type > maxType) maxType = piece.type;
       const top = Number(piece?.y) + Number(piece?.r);
       if (Number.isFinite(top) && top > finalTop) finalTop = top;
+      const evidence = typeof piece?.typeEvidence === 'string' ? piece.typeEvidence : 'missing';
+      typeEvidence[evidence] = (typeEvidence[evidence] ?? 0) + 1;
+      const evidenceStats = typeEvidenceStats[evidence] ??= {
+        pieces: 0, lowTypeConfidence: 0, missingTypeConfidence: 0,
+      };
+      evidenceStats.pieces += 1;
+      if (Number.isFinite(piece?.typeConfidence)) {
+        if (piece.typeConfidence < 0.6) evidenceStats.lowTypeConfidence += 1;
+      } else {
+        evidenceStats.missingTypeConfidence += 1;
+      }
     }
     const category = reasonCategory(decision);
     reasons[category] = (reasons[category] ?? 0) + 1;
@@ -137,10 +150,24 @@ export function summarizeGame(rows, summary = null) {
     reasons,
     detections,
     detectionStats,
+    typeEvidence,
+    typeEvidenceStats,
     rank: Number.isSafeInteger(summary?.rank) ? summary.rank : null,
     summaryTurns: Number.isSafeInteger(summary?.turns) ? summary.turns : null,
     ...cadence(rows),
   };
+}
+
+function mergeTypeEvidenceStats(target, source) {
+  for (const [name, stats] of Object.entries(source ?? {})) {
+    const bucket = target[name] ??= {
+      pieces: 0, lowTypeConfidence: 0, missingTypeConfidence: 0,
+    };
+    for (const key of ['pieces', 'lowTypeConfidence', 'missingTypeConfidence']) {
+      bucket[key] += integer(stats?.[key]) ? stats[key] : 0;
+    }
+  }
+  return target;
 }
 
 function mergeDetectionStats(target, source) {
@@ -165,6 +192,19 @@ export function summarizeGames(games) {
     return acc;
   }, { turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, lossOverlayFrames: 0 });
   const detectionStats = games.reduce((acc, game) => mergeDetectionStats(acc, game.detectionStats), {});
+  const typeEvidenceStats = games.reduce((acc, game) => mergeTypeEvidenceStats(acc, game.typeEvidenceStats), {});
+  const typeEvidence = games.reduce((acc, game) => {
+    for (const [name, count] of Object.entries(game.typeEvidence ?? {})) {
+      if (integer(count)) acc[name] = (acc[name] ?? 0) + count;
+    }
+    return acc;
+  }, {});
+  const decisionReasons = games.reduce((acc, game) => {
+    for (const [name, count] of Object.entries(game.reasons ?? {})) {
+      if (integer(count)) acc[name] = (acc[name] ?? 0) + count;
+    }
+    return acc;
+  }, {});
   const detections = games.reduce((acc, game) => {
     for (const [name, count] of Object.entries(game.detections ?? {})) {
       if (integer(count)) acc[name] = (acc[name] ?? 0) + count;
@@ -172,6 +212,7 @@ export function summarizeGames(games) {
     return acc;
   }, {});
   const decisions = totals.moves + totals.escapes;
+  const mergeDecisions = decisionReasons['reachable-merge'] ?? 0;
   const ranked = games.filter(game => Number.isSafeInteger(game.rank));
   return {
     games: games.length,
@@ -180,6 +221,11 @@ export function summarizeGames(games) {
     totals,
     detections,
     detectionStats,
+    typeEvidence,
+    typeEvidenceStats,
+    decisionReasons,
+    mergeDecisions,
+    mergeRate: decisions > 0 ? round(mergeDecisions / decisions) : 0,
     escapeRate: decisions > 0 ? round(totals.escapes / decisions) : 0,
     // Negative means more drops produced a better (lower) rank. Recorded as a
     // signal only: the sample is small and opponents differ per round.
@@ -257,8 +303,20 @@ function formatTable(result) {
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
     + `median_interval_ms=${result.medianDropIntervalMs ?? 'n/a'} `
-    + `turns_rank_corr=${result.turnsRankCorrelation ?? 'n/a'}`);
+    + `turns_rank_corr=${result.turnsRankCorrelation ?? 'n/a'} `
+    + `merge_decisions=${result.mergeDecisions} merge_rate=${result.mergeRate}`);
   lines.push(`detections=${formatCountMap(result.detections)}`);
+  lines.push(`type_evidence=${formatCountMap(result.typeEvidence)}`);
+  const evidenceEntries = sortedEntries(result.typeEvidenceStats);
+  if (!evidenceEntries.length) {
+    lines.push('type_evidence_breakdown=none');
+  } else {
+    lines.push('type_evidence_breakdown:');
+    for (const [name, stats] of evidenceEntries) {
+      lines.push(`  ${name} pieces=${stats.pieces} low_type_confidence=${stats.lowTypeConfidence} `
+        + `missing_type_confidence=${stats.missingTypeConfidence}`);
+    }
+  }
   const detectionEntries = sortedEntries(result.detectionStats);
   if (!detectionEntries.length) {
     lines.push('detection_breakdown=none');
