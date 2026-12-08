@@ -606,25 +606,26 @@ function dropCursorFragments(pieces, component, board) {
     && p.y >= bottom && p.y <= top && p.y + p.r > 3.32));
 }
 
+function radiusOnlyTypeConfidence(piece) {
+  if (!Number.isFinite(piece.measuredRadius) || !Number.isFinite(piece.r) || piece.r <= 0) {
+    return piece.confidence;
+  }
+  const relativeRadiusError = Math.abs(piece.measuredRadius - piece.r) / piece.r;
+  return Math.max(0.3, Math.min(0.85, 0.85 - relativeRadiusError * 2));
+}
+
 function annotateTypeEvidence(records) {
-  return records.map((record, index) => {
+  return records.map(record => {
     const piece = record.piece;
     if (piece.recognitionSource === 'flag-template') {
       return { ...record, piece: { ...piece, typeEvidence: 'flag-template', typeConfidence: piece.confidence } };
     }
-    const crowded = records.some((other, otherIndex) => {
-      if (otherIndex === index) return false;
-      const q = other.piece;
-      if (![piece.x, piece.y, piece.r, q.x, q.y, q.r].every(Number.isFinite)) return false;
-      const distance = Math.hypot(piece.x - q.x, piece.y - q.y);
-      return distance <= Math.max(0.35, (piece.r + q.r) * 1.35);
-    });
     return {
       ...record,
       piece: {
         ...piece,
         typeEvidence: 'radius-only',
-        typeConfidence: crowded ? Math.min(0.45, piece.confidence) : piece.confidence,
+        typeConfidence: radiusOnlyTypeConfidence(piece),
       },
     };
   });

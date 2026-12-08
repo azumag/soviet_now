@@ -185,12 +185,20 @@ test('image: two nearby complete circles remain two pieces', () => {
   const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
   assert.equal(detectPieces(im.data, im.w, im.h, c).length, 2);
 });
-test('image: touching radius-only circles keep geometry confidence but not merge type confidence', () => {
+test('image: touching radius-only circles keep usable type evidence when their radii fit', () => {
   const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
   const ps = detectPieces(im.data, im.w, im.h, c);
   assert.equal(ps.length, 2);
   assert.ok(ps.every(p => p.confidence > 0.6), JSON.stringify(ps));
-  assert.ok(ps.every(p => p.typeEvidence === 'radius-only' && p.typeConfidence <= 0.45), JSON.stringify(ps));
+  assert.ok(ps.every(p => p.typeEvidence === 'radius-only' && p.typeConfidence > 0.6), JSON.stringify(ps));
+});
+test('image: an undersized radius-only fragment does not become merge type evidence', () => {
+  const im = image(), c = cal(); disc(im, 625, 550, TYPE_RADII[1] * 50 * 0.6);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'radius-only');
+  assert.ok(ps[0].confidence > 0.6, JSON.stringify(ps));
+  assert.ok(ps[0].typeConfidence < 0.6, JSON.stringify(ps));
 });
 test('image: an isolated radius-only circle keeps size type evidence', () => {
   const im = image(), c = cal(); disc(im, 625, 550, TYPE_RADII[3] * 50);
