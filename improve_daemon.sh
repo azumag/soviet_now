@@ -38,6 +38,10 @@ DAEMON_LOCK_PID_FILE="$DAEMON_LOCK_DIR/pid"
 _HEARTBEAT_PID=""
 RELOAD_STAMP_FILE="tmp/state/improve_daemon.reload_stamp"
 
+_improve_daemon_log() {
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')] [improve_daemon] $*"
+}
+
 _pid_alive_local() {
 	local pid="${1:-}"
 	[ -n "$pid" ] || return 1
@@ -50,7 +54,7 @@ _acquire_daemon_singleton() {
 	if _pid_alive_local "$old_pid" && [ "$old_pid" != "$$" ]; then
 		mkdir -p "$DAEMON_LOCK_DIR" 2>/dev/null || true
 		printf '%s\n' "$old_pid" >"$DAEMON_LOCK_PID_FILE" 2>/dev/null || true
-		echo "[$(date '+%H:%M:%S')] [improve_daemon] 既存 daemon PID=${old_pid} が稼働中 → 重複起動を終了"
+		_improve_daemon_log "既存 daemon PID=${old_pid} が稼働中 → 重複起動を終了"
 		exit 0
 	fi
 	# #2688: this loop used to retry `mkdir` with no sleep and no bound. If the
@@ -63,13 +67,13 @@ _acquire_daemon_singleton() {
 	while ! mkdir "$DAEMON_LOCK_DIR" 2>/dev/null; do
 		old_pid=$(cat "$DAEMON_LOCK_PID_FILE" 2>/dev/null || true)
 		if _pid_alive_local "$old_pid"; then
-			echo "[$(date '+%H:%M:%S')] [improve_daemon] 既存 daemon PID=${old_pid} が稼働中 → 重複起動を終了"
+			_improve_daemon_log "既存 daemon PID=${old_pid} が稼働中 → 重複起動を終了"
 			exit 0
 		fi
 		rm -rf "$DAEMON_LOCK_DIR" 2>/dev/null || true
 		attempts=$((attempts + 1))
 		if [ "$attempts" -ge "$max_attempts" ]; then
-			echo "[$(date '+%H:%M:%S')] [improve_daemon] ERROR: lock を取得できません (${DAEMON_LOCK_DIR}, attempts=${attempts}) → 起動を中止" >&2
+			_improve_daemon_log "ERROR: lock を取得できません (${DAEMON_LOCK_DIR}, attempts=${attempts}) → 起動を中止" >&2
 			exit 3
 		fi
 		[ -f tmp/stop ] && exit 0
@@ -95,14 +99,14 @@ _require_visible_terminal() {
 	current_tty=$(tty 2>/dev/null || true)
 	if [ "${IMPROVE_DAEMON_REQUIRE_TTY:-0}" = "1" ]; then
 		if [ ! -t 0 ] || [ ! -t 1 ] || [ -z "$current_tty" ] || [ "$current_tty" = "not a tty" ]; then
-			echo "[$(date '+%H:%M:%S')] [improve_daemon] ERROR: IMPROVE_DAEMON_REQUIRE_TTY=1 だが TTY 無し"
+			_improve_daemon_log "ERROR: IMPROVE_DAEMON_REQUIRE_TTY=1 だが TTY 無し"
 			exit 2
 		fi
 	fi
 	if [ -n "$current_tty" ] && [ "$current_tty" != "not a tty" ]; then
 		printf '%s\n' "$current_tty" > "$DAEMON_TTY_FILE" 2>/dev/null || true
 	else
-		echo "[$(date '+%H:%M:%S')] [improve_daemon] ヘッドレス起動 (TTY無し・HTML overlay運用)"
+		_improve_daemon_log "ヘッドレス起動 (TTY無し・HTML overlay運用)"
 		rm -f "$DAEMON_TTY_FILE" 2>/dev/null || true
 	fi
 }
@@ -117,7 +121,7 @@ _reject_detached_headless_duplicate() {
 		return 0
 	fi
 	if [ "${PPID:-0}" = "1" ]; then
-		echo "[$(date '+%H:%M:%S')] [improve_daemon] detached headless standalone 起動を拒否 (supervisor 管理に統一)"
+		_improve_daemon_log "detached headless standalone 起動を拒否 (supervisor 管理に統一)"
 		exit 0
 	fi
 }
@@ -125,7 +129,7 @@ _reject_detached_headless_duplicate() {
 _reject_detached_headless_duplicate
 _acquire_daemon_singleton
 _require_visible_terminal
-echo "[$(date '+%H:%M:%S')] [improve_daemon] 起動 (poll=${POLL_INTERVAL}s)"
+_improve_daemon_log "起動 (poll=${POLL_INTERVAL}s)"
 echo $$ > "$IMPROVE_DAEMON_PID_FILE"
 
 _start_pid_heartbeat() {
@@ -150,7 +154,7 @@ _daemon_cleanup() {
 	if [ "$recorded_pid" = "$$" ]; then
 		rm -f "$IMPROVE_DAEMON_PID_FILE" "$DAEMON_TTY_FILE"
 	fi
-	echo "[$(date '+%H:%M:%S')] [improve_daemon] 終了"
+	_improve_daemon_log "終了"
 	exit 0
 }
 trap '_daemon_cleanup' INT TERM
@@ -205,7 +209,7 @@ _mark_improve_daemon_recovered
 
 while true; do
 	if [ -f tmp/stop ]; then
-		echo "[$(date '+%H:%M:%S')] [improve_daemon] stop検出 → 終了"
+		_improve_daemon_log "stop検出 → 終了"
 		break
 	fi
 
