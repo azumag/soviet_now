@@ -1218,6 +1218,18 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         geometry_top_cache[x_key] = top_y
         return top_y
 
+    def geometry_deadline_legal_no_merge(option):
+        """Return a geometrically legal NO landing even if analysis is conservative."""
+        if not isinstance(option, dict) or option.get("merge_grade", "NO") != "NO":
+            return None
+        option_geom_top = geometry_top_at_x(option.get("x"))
+        if option_geom_top is None or option_geom_top > deadline_y:
+            return None
+        edge_top = _float_or_none(option.get("edge_vertical_top_y"))
+        if option.get("wall_rotation_risk") and edge_top is not None and edge_top >= deadline_y:
+            return None
+        return (option_geom_top, option)
+
     def risky_merge_result_deadline(r):
         return (
             isinstance(r, dict)
@@ -1233,6 +1245,25 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         else [r for r in results if _candidate_has_non_crossing_landing(r)]
     )
     safe = non_crossing_safe or landing_safe
+    # The analyzer's crossing flag is intentionally conservative.  When it is
+    # wrong in both directions at once (chosen lane false-negative, lower lane
+    # false-positive), searching only `safe` hides the actual escape.  Keep
+    # analyzer-safe candidates authoritative, but add NO-merge candidates whose
+    # independent circle geometry is deadline-legal.  Merge candidates are not
+    # added here because their post-merge top needs the richer analyzer model.
+    safe_ids = {id(r) for r in safe}
+    geometry_legal_no_merges = []
+    # The no-safe case already has a dedicated final escape after the visual
+    # same-country routes.  Expand the early pool only for the mixed-label case;
+    # otherwise this headroom branch would preempt those intentional routes.
+    if safe:
+        for option in results:
+            if id(option) in safe_ids:
+                continue
+            pair = geometry_deadline_legal_no_merge(option)
+            if pair is not None:
+                geometry_legal_no_merges.append(pair[1])
+    deadline_landing_pool = list(safe) + geometry_legal_no_merges
     deadline_clean_candidates = [
         r for r in results
         if isinstance(r, dict)
@@ -1377,13 +1408,19 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 )
                 if candidate_geom_top > best_safe_geom_top + 0.20:
                     return best_safe_geom
+                # Keep the guard idempotent: once a lane is already the best
+                # geometric escape, do not fall through to the analyzer-risk
+                # comparison and move back to a taller analyzer-safe lane on
+                # the next postcondition pass.
+                if best_safe_geom is candidate or abs(float(best_safe_geom.get("x", 0.0) or 0.0) - float(candidate.get("x", 0.0) or 0.0)) <= 1e-9:
+                    return None
         if risk_top(candidate) <= risk_top(best_safe) + 0.35:
             return None
         return best_safe
 
     def geometry_underestimate_replacement_for(candidate):
         """Catch analyzer-safe choices that geometry says are already over deadline."""
-        if not isinstance(candidate, dict) or not safe:
+        if not isinstance(candidate, dict) or not deadline_landing_pool:
             return None
         if candidate.get("crosses_deadline", False):
             return None
@@ -1399,7 +1436,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         if piece_count < 18 and current_top_edge_y < deadline_y - 1.80:
             return None
         safe_geom_pairs = []
-        for option in safe:
+        for option in deadline_landing_pool:
             if option is candidate:
                 continue
             option_geom_top = geometry_top_at_x(option.get("x"))
@@ -1437,11 +1474,22 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             return None
         return best_geom
 
-    def safe_postcondition_replacement_for(candidate):
+    def geometry_escape_source(source):
+        return any(
+            marker in str(source or "")
+            for marker in ("deadline_headroom", "geometry_underestimate", "geometry_deadline_escape")
+        )
+
+    def safe_postcondition_replacement_for(candidate, source=""):
         """Return the best available safe fallback for a crossing NO-merge candidate."""
         if not isinstance(candidate, dict) or not safe:
             return None
         if not candidate.get("crosses_deadline", False):
+            return None
+        # A conservative analyzer crossing label must not make the generic
+        # postcondition undo a lane that independent geometry already proves
+        # deadline-legal (docich#6097 post-#987 mixed-label recurrence).
+        if geometry_deadline_legal_no_merge(candidate) is not None and geometry_escape_source(source):
             return None
         if candidate.get("merge_grade", "NO") != "NO":
             return None
@@ -2912,6 +2960,15 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             else "risk_band"
         )
 
+    # A headroom/generic safe replacement can still be a geometry false
+    # negative when the lower escape was labeled crossing by the analyzer.
+    # Re-check the initial generic replacement before visual or specialized
+    # lane postconditions.  geometry_underestimate_replacement_for searches the
+    # expanded deadline_landing_pool, including those geometrically legal NO lanes.
+    if (replacement_geometry := geometry_underestimate_replacement_for(replacement)) is not None:
+        replacement = replacement_geometry
+        replacement_source = f"{replacement_source}_geometry_underestimate_postcondition"
+
     # If the analysis still says NO but the live board has a high same-country
     # target far from the chosen drop, prefer a candidate that actually moves
     # toward that target. This is the visual invariant the logs alone have been
@@ -2996,7 +3053,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # Crossing DIRECT/NEAR candidates are allowed by the mandatory rule because
     # the contact can immediately collapse the risky piece instead of adding a
     # dead placement.
-    if (safe_post_replacement := safe_postcondition_replacement_for(replacement)) is not None:
+    if (safe_post_replacement := safe_postcondition_replacement_for(replacement, replacement_source)) is not None:
         replacement = safe_post_replacement
         replacement_source = f"{replacement_source}_safe_postcondition"
 
@@ -3196,6 +3253,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         replacement.get("crosses_deadline", False)
         and replacement.get("merge_grade", "NO") == "NO"
         and safe
+        and not (
+            geometry_deadline_legal_no_merge(replacement) is not None
+            and geometry_escape_source(replacement_source)
+        )
     ):
         risk_band = [
             r for r in results if risk_top(r) <= min_risk_top + 0.05
@@ -3232,7 +3293,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 ),
             )
 
-    if (headroom_replacement := deadline_headroom_replacement_for(replacement)) is not None:
+    if not geometry_escape_source(replacement_source) and (headroom_replacement := deadline_headroom_replacement_for(replacement)) is not None:
         replacement = headroom_replacement
         replacement_source = f"{replacement_source}_deadline_headroom"
         if (pre_russia_lane_replacement := pre_russia_t12_lane_replacement_for(replacement)) is not None:
@@ -3302,7 +3363,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         replacement = single_t13_t12_replacement
         replacement_source = f"{replacement_source}_pre_russia_single_t13_t12_lane"
 
-    if (final_safe_replacement := safe_postcondition_replacement_for(replacement)) is not None:
+    if (final_safe_replacement := safe_postcondition_replacement_for(replacement, replacement_source)) is not None:
         replacement = final_safe_replacement
         replacement_source = f"{replacement_source}_final_safe_postcondition"
 
