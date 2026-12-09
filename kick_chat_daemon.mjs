@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // kick_chat_daemon.mjs - Kick チャット常駐プロセス (kick_chat.sh から起動される)
 //
-// Kick は Twitch の IRC に相当する公開エンドポイントを持たないが、web クライアントが
-// 使う Pusher チャンネル (chatrooms.<chatroom_id>.v2) は匿名で購読できる。ここでは
-// 読み取り専用で購読し、受信したコメントを raw.log へ 1 行ずつ追記する。
+// Kick は Twitch の IRC に相当する公開エンドポイントを持たない。web クライアントが
+// 使う realtime チャンネル (chatrooms.<chatroom_id>.v2) は匿名で購読できる。ここでは
+// negotiation で Centrifugo を優先し、動的に得た Pusher 情報へ fallback しながら、
+// 読み取り専用で受信したコメントを raw.log へ 1 行ずつ追記する。
 // message/user ID と本文は同じ物理行に保存し、表示名だけで本人判定しない。
 //
 // 使い方: node kick_chat_daemon.mjs <slug>
@@ -11,6 +12,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import tls from 'node:tls';
+import crypto from 'node:crypto';
 
 const SLUG = (process.argv[2] || process.env.KICK_CHANNEL || 'dociai').trim();
 const CHAT_DIR = process.env.KICK_CHAT_DIR || 'tmp/.kick_chat';
@@ -20,12 +24,15 @@ const DAEMON_LOG = path.join(CHAT_DIR, 'daemon.log');
 const RECONNECT_LOG = path.join(CHAT_DIR, 'daemon_reconnect.log');
 const STATE_FILE = path.join(CHAT_DIR, 'daemon_state.json');
 
-// Kick web クライアントが使う公開 Pusher アプリ。認証なしで購読できる読み取り専用。
-// テストは KICK_PUSHER_URL_OVERRIDE でローカルの偽サーバへ向ける。
-const PUSHER_URL =
-  process.env.KICK_PUSHER_URL_OVERRIDE ||
-  'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false';
-const KICK_API = 'https://kick.com/api/v2/channels/';
+// テストは KICK_PUSHER_URL_OVERRIDE でローカルの偽サーバへ向ける。明示時は
+// negotiation を行わず、従来の Pusher 直結挙動を優先する。
+const PUSHER_URL_OVERRIDE = process.env.KICK_PUSHER_URL_OVERRIDE || '';
+const CHANNEL_API_BASE = (process.env.KICK_CHANNEL_API_BASE_OVERRIDE || 'https://kick.com/api/v2/channels').replace(/\/+$/, '');
+const WEB_API_BASE = (process.env.KICK_WEB_API_BASE_OVERRIDE || 'https://web.kick.com/api/v1').replace(/\/+$/, '');
+const PUSHER_WS_URL_TEMPLATE =
+  process.env.KICK_PUSHER_WS_URL_TEMPLATE ||
+  'wss://ws-{cluster}.pusher.com/app/{app_key}?protocol=7&client=js&version=8.4.0&flash=false';
+const KICK_BROWSER_ORIGIN = 'https://kick.com';
 const BROWSER_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -43,6 +50,12 @@ const IGNORE_AUTHORS = (process.env.KICK_IGNORE_AUTHORS ?? '')
   .filter(Boolean)
   .map((s) => s.toLowerCase());
 const SPAM_FILTER_ENABLED = (process.env.KICK_SPAM_FILTER_ENABLED ?? '1') === '1';
+const RECONNECT_INITIAL_SEC = floatEnv('KICK_RECONNECT_INITIAL_SEC', 2);
+const RECONNECT_MAX_SEC = floatEnv('KICK_RECONNECT_MAX_SEC', 60);
+const CENTRIFUGO_REFRESH_MARGIN_SEC = intEnv('KICK_CENTRIFUGO_REFRESH_MARGIN_SEC', 120);
+const CENTRIFUGO_REFRESH_RETRY_SEC = intEnv('KICK_CENTRIFUGO_REFRESH_RETRY_SEC', 60);
+const TERMINAL_RECONNECT_SEC = floatEnv('KICK_TERMINAL_RECONNECT_SEC', 300);
+const HTTP_TIMEOUT_MS = intEnv('KICK_HTTP_TIMEOUT_MS', 15000);
 // Patterns match the SANITIZED form (see sanitizeMessage: `$`, backticks, etc.
 // are stripped, whitespace collapsed). isSpam() must therefore receive the
 // sanitized message, not the raw payload. Raw `di$c0rd` arrives here as
@@ -58,8 +71,18 @@ function intEnv(name, fallback) {
   return Number(raw);
 }
 
+function floatEnv(name, fallback) {
+  const raw = process.env[name];
+  if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return fallback;
+  return Number(raw);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
 function log(msg) {
-  const line = `[kick_chat_daemon ${new Date().toISOString()}] ${msg}\n`;
+  const line = `[kick_chat_daemon ${nowIso()}] ${msg}\n`;
   try {
     fs.appendFileSync(DAEMON_LOG, line);
   } catch {
@@ -70,10 +93,67 @@ function log(msg) {
 
 function noteReconnect(msg) {
   try {
-    fs.appendFileSync(RECONNECT_LOG, `[${new Date().toISOString()}] ${msg}\n`);
+    fs.appendFileSync(RECONNECT_LOG, `[${nowIso()}] ${msg}\n`);
   } catch {
     /* best effort */
   }
+}
+
+const daemonState = {
+  slug: SLUG,
+  pid: process.pid,
+  state: 'starting',
+  state_since: nowIso(),
+  provider: null,
+  chatroom_id: null,
+  channel_id: null,
+  last_connected_at: null,
+  last_subscribed_at: null,
+  last_message_at: null,
+  consecutive_connect_failures: 0,
+  last_error_code: null,
+};
+
+function writeState(patch = {}) {
+  const next = { ...patch };
+  if (next.state && next.state !== daemonState.state) next.state_since = nowIso();
+  Object.assign(daemonState, next, { slug: SLUG, pid: process.pid, updated_at: nowIso() });
+  try {
+    const tmpFile = `${STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(daemonState, null, 1) + '\n');
+    fs.renameSync(tmpFile, STATE_FILE);
+  } catch {
+    /* best effort */
+  }
+}
+
+function stateErrorCode(err) {
+  if (!err) return null;
+  if (err.errorCode !== undefined && err.errorCode !== null) return err.errorCode;
+  if (err.status !== undefined && err.status !== null) return err.status;
+  return null;
+}
+
+function noteConnectFailure(provider, err, reason) {
+  daemonState.consecutive_connect_failures += 1;
+  writeState({
+    provider: provider || daemonState.provider,
+    state: 'reconnecting',
+    consecutive_connect_failures: daemonState.consecutive_connect_failures,
+    last_error_code: stateErrorCode(err),
+    last_disconnect_reason: reason || String(err?.message || err || 'connect failed'),
+  });
+}
+
+function noteConnected(provider, extra = {}) {
+  writeState({
+    provider,
+    state: 'connected',
+    last_connected_at: nowIso(),
+    consecutive_connect_failures: 0,
+    last_error_code: null,
+    ...extra,
+  });
 }
 
 // --- 直近 msg-id の TTL つき重複排除 (twitch_chat_daemon.sh と同じ `ts|key` 形式) ---
@@ -199,50 +279,431 @@ async function notifyOverlay(line) {
   }
 }
 
-function writeState(extra) {
+function handleKickEvent(eventName, rawData) {
+  if (!String(eventName || '').includes('ChatMessage')) return;
+  let payload;
   try {
-    fs.writeFileSync(
-      STATE_FILE,
-      JSON.stringify({ slug: SLUG, pid: process.pid, updated_at: new Date().toISOString(), ...extra }, null, 1) + '\n',
-    );
+    payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
   } catch {
-    /* best effort */
+    return;
+  }
+  const msgId = String(payload?.id ?? '').replace(/[^A-Za-z0-9-]/g, '');
+  const username = sanitizeUser(payload?.sender?.username);
+  const senderSlug = String(payload?.sender?.slug ?? '');
+  const stableUserId = payload?.sender?.id ?? payload?.sender?.user_id ?? '';
+  const message = sanitizeMessage(payload?.content);
+  if (!message || !username) return;
+  if (isIgnoredAuthor(payload?.sender?.username, senderSlug)) return;
+  // Spam patterns are written for the sanitized form (sanitizeMessage strips
+  // `$` and metacharacters), so evaluate the sanitized message here.
+  if (isSpam(message)) {
+    log(`spam dropped (author=${sanitizeMetadataToken(senderSlug || username, 80)}, reason=known-ad-template)`);
+    return;
+  }
+
+  compactRecentIds();
+  if (msgId && recentIdSeen(msgId)) return;
+
+  const line = `${username}: ${message}`;
+  try {
+    appendComment(msgId || `nid-${Date.now()}`, stableUserId, senderSlug, username, line);
+  } catch (err) {
+    log(`raw.log 追記に失敗: ${err?.message || err}`);
+    return;
+  }
+  if (msgId) markRecentId(msgId);
+  writeState({ last_message_at: nowIso() });
+  notifyOverlay(line);
+}
+
+// Node 標準の WebSocket では Origin を指定できないため、Kick realtime 用に必要な
+// handshake header を制御できる最小実装を使う。permessage-deflate は negotiate しない。
+class KickWebSocket {
+  constructor(url, options = {}) {
+    this.url = new URL(url);
+    this.headers = options.headers || {};
+    this.buffer = Buffer.alloc(0);
+    this.handshakeDone = false;
+    this.closed = false;
+    this.closeSent = false;
+    this.closeCode = null;
+    this.closeReason = '';
+    this.fragments = [];
+    this.fragmentOpcode = 0;
+    this.socket = null;
+    this.handshakeTimer = null;
+    this.connect();
+  }
+
+  fire(type, event = {}) {
+    const handler = this[`on${type}`];
+    if (typeof handler === 'function') {
+      try {
+        handler(event);
+      } catch (err) {
+        log(`websocket handler error (${type}): ${err?.message || err}`);
+      }
+    }
+  }
+
+  connect() {
+    const secure = this.url.protocol === 'wss:';
+    if (!secure && this.url.protocol !== 'ws:') {
+      queueMicrotask(() => this.fire('error', { message: `unsupported websocket scheme: ${this.url.protocol}` }));
+      return;
+    }
+    const host = this.url.hostname.replace(/^\[|\]$/g, '');
+    const port = Number(this.url.port || (secure ? 443 : 80));
+    const connectOptions = secure ? { host, port, servername: host } : { host, port };
+    this.socket = secure ? tls.connect(connectOptions) : net.connect(connectOptions);
+    this.socket.setNoDelay(true);
+
+    const beginHandshake = () => {
+      const key = crypto.randomBytes(16).toString('base64');
+      this.expectedAccept = crypto
+        .createHash('sha1')
+        .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+        .digest('base64');
+      const pathPart = `${this.url.pathname || '/'}${this.url.search || ''}`;
+      const hostHeader = this.url.host;
+      const lines = [
+        `GET ${pathPart} HTTP/1.1`,
+        `Host: ${hostHeader}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${key}`,
+        'Sec-WebSocket-Version: 13',
+      ];
+      for (const [name, value] of Object.entries(this.headers)) lines.push(`${name}: ${value}`);
+      this.socket.write(lines.join('\r\n') + '\r\n\r\n');
+    };
+
+    if (secure) this.socket.once('secureConnect', beginHandshake);
+    else this.socket.once('connect', beginHandshake);
+
+    this.handshakeTimer = setTimeout(() => {
+      if (!this.handshakeDone) {
+        this.fire('error', { message: 'websocket handshake timeout' });
+        this.close();
+      }
+    }, HTTP_TIMEOUT_MS);
+
+    this.socket.on('data', (chunk) => this.onSocketData(chunk));
+    this.socket.on('error', (err) => this.fire('error', { message: err?.message || 'socket error' }));
+    this.socket.on('close', () => {
+      if (this.closed) return;
+      this.closed = true;
+      clearTimeout(this.handshakeTimer);
+      this.fire('close', { code: this.closeCode ?? 1006, reason: this.closeReason || '' });
+    });
+  }
+
+  onSocketData(chunk) {
+    this.buffer = Buffer.concat([this.buffer, chunk]);
+    if (!this.handshakeDone) {
+      const end = this.buffer.indexOf('\r\n\r\n');
+      if (end === -1) {
+        if (this.buffer.length > 16384) {
+          this.fire('error', { message: 'websocket handshake response too large' });
+          this.close();
+        }
+        return;
+      }
+      const head = this.buffer.subarray(0, end).toString('latin1');
+      const rest = this.buffer.subarray(end + 4);
+      if (!/^HTTP\/1\.1 101(?:\s|$)/.test(head)) {
+        const status = head.split('\r\n', 1)[0] || 'empty handshake response';
+        this.fire('error', { message: `websocket handshake failed: ${status}` });
+        this.close();
+        return;
+      }
+      const headers = new Map();
+      for (const line of head.split('\r\n').slice(1)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) headers.set(line.slice(0, idx).trim().toLowerCase(), line.slice(idx + 1).trim());
+      }
+      if ((headers.get('sec-websocket-accept') || '') !== this.expectedAccept) {
+        this.fire('error', { message: 'websocket handshake accept mismatch' });
+        this.close();
+        return;
+      }
+      this.handshakeDone = true;
+      clearTimeout(this.handshakeTimer);
+      this.buffer = rest;
+      this.fire('open');
+    }
+    this.parseFrames();
+  }
+
+  parseFrames() {
+    for (;;) {
+      if (this.buffer.length < 2) return;
+      const b0 = this.buffer[0];
+      const b1 = this.buffer[1];
+      const fin = (b0 & 0x80) !== 0;
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let length = b1 & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (this.buffer.length < offset + 2) return;
+        length = this.buffer.readUInt16BE(offset);
+        offset += 2;
+      } else if (length === 127) {
+        if (this.buffer.length < offset + 8) return;
+        const bigLength = this.buffer.readBigUInt64BE(offset);
+        if (bigLength > BigInt(16 * 1024 * 1024)) {
+          this.fire('error', { message: 'websocket frame too large' });
+          this.close();
+          return;
+        }
+        length = Number(bigLength);
+        offset += 8;
+      }
+      const maskLength = masked ? 4 : 0;
+      if (this.buffer.length < offset + maskLength + length) return;
+      let payload = this.buffer.subarray(offset + maskLength, offset + maskLength + length);
+      if (masked) {
+        const mask = this.buffer.subarray(offset, offset + 4);
+        const unmasked = Buffer.alloc(length);
+        for (let i = 0; i < length; i += 1) unmasked[i] = payload[i] ^ mask[i % 4];
+        payload = unmasked;
+      }
+      this.buffer = this.buffer.subarray(offset + maskLength + length);
+
+      if (opcode === 8) {
+        this.closeCode = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
+        this.closeReason = payload.subarray(2).toString('utf8');
+        if (!this.closeSent) {
+          this.closeSent = true;
+          this.sendFrame(8, payload);
+        }
+        try {
+          const socket = this.socket;
+          socket?.end();
+          if (socket) {
+            setTimeout(() => {
+              try {
+                socket.destroy();
+              } catch {
+                /* already closed */
+              }
+            }, 1000).unref();
+          }
+        } catch {
+          /* already closing */
+        }
+        continue;
+      }
+      if (opcode === 9) {
+        this.sendFrame(10, payload);
+        continue;
+      }
+      if (opcode === 10) continue;
+      if (opcode === 1 || opcode === 2) {
+        if (fin) this.deliverMessage(opcode, payload);
+        else {
+          this.fragmentOpcode = opcode;
+          this.fragments = [payload];
+        }
+        continue;
+      }
+      if (opcode === 0) {
+        this.fragments.push(payload);
+        if (fin) {
+          this.deliverMessage(this.fragmentOpcode, Buffer.concat(this.fragments));
+          this.fragments = [];
+          this.fragmentOpcode = 0;
+        }
+      }
+    }
+  }
+
+  deliverMessage(opcode, payload) {
+    if (opcode === 1) this.fire('message', { data: payload.toString('utf8') });
+  }
+
+  sendFrame(opcode, payload = Buffer.alloc(0)) {
+    if (this.closed || !this.socket || this.socket.destroyed) return false;
+    const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+    const mask = crypto.randomBytes(4);
+    let header;
+    if (body.length < 126) {
+      header = Buffer.alloc(2);
+      header[1] = 0x80 | body.length;
+    } else if (body.length < 65536) {
+      header = Buffer.alloc(4);
+      header[1] = 0x80 | 126;
+      header.writeUInt16BE(body.length, 2);
+    } else {
+      header = Buffer.alloc(10);
+      header[1] = 0x80 | 127;
+      header.writeBigUInt64BE(BigInt(body.length), 2);
+    }
+    header[0] = 0x80 | opcode;
+    const masked = Buffer.alloc(body.length);
+    for (let i = 0; i < body.length; i += 1) masked[i] = body[i] ^ mask[i % 4];
+    try {
+      this.socket.write(Buffer.concat([header, mask, masked]));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendText(text) {
+    return this.sendFrame(1, Buffer.from(String(text), 'utf8'));
+  }
+
+  close() {
+    if (this.closed) return;
+    if (this.handshakeDone && !this.closeSent) {
+      this.closeSent = true;
+      this.sendFrame(8, Buffer.alloc(0));
+    }
+    try {
+      const socket = this.socket;
+      socket?.end();
+      if (socket) {
+        setTimeout(() => {
+          try {
+            socket.destroy();
+          } catch {
+            /* already closed */
+          }
+        }, 1000).unref();
+      }
+    } catch {
+      /* already closing */
+    }
   }
 }
 
-async function resolveChatroomId() {
-  const configured = process.env.KICK_CHATROOM_ID;
-  if (configured && /^\d+$/.test(configured)) return Number(configured);
-  const res = await fetch(`${KICK_API}${encodeURIComponent(SLUG)}`, {
-    headers: { Accept: 'application/json', 'User-Agent': BROWSER_UA },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) throw new Error(`channel lookup failed: HTTP ${res.status}`);
-  const body = await res.json();
-  const id = body?.chatroom?.id;
-  if (!id) throw new Error('channel lookup returned no chatroom id');
-  return Number(id);
+function makeHttpError(prefix, res) {
+  const err = new Error(`${prefix}: HTTP ${res.status}`);
+  err.status = res.status;
+  err.errorCode = res.status;
+  return err;
 }
 
-let stopping = false;
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => {
-    stopping = true;
-    log(`${sig} 受信 → 終了`);
-    process.exit(0);
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': BROWSER_UA,
+      ...(options.headers || {}),
+    },
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+  });
+  if (!res.ok) throw makeHttpError(options.errorPrefix || 'request failed', res);
+  return res.json();
+}
+
+async function postJson(url, body, errorPrefix) {
+  return fetchJson(url, {
+    method: 'POST',
+    errorPrefix,
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: KICK_BROWSER_ORIGIN,
+      Referer: `${KICK_BROWSER_ORIGIN}/`,
+    },
+    body: JSON.stringify(body),
   });
 }
 
-function connectOnce(chatroomId) {
+async function resolveChannelInfo({ requireChannelId = true } = {}) {
+  const configuredChatroom = process.env.KICK_CHATROOM_ID;
+  const configuredChannel = process.env.KICK_CHANNEL_ID;
+  let chatroomId = configuredChatroom && /^\d+$/.test(configuredChatroom) ? Number(configuredChatroom) : null;
+  let channelId = configuredChannel && /^\d+$/.test(configuredChannel) ? Number(configuredChannel) : null;
+  if (chatroomId !== null && channelId !== null) return { chatroomId, channelId };
+
+  const body = await fetchJson(`${CHANNEL_API_BASE}/${encodeURIComponent(SLUG)}`, {
+    errorPrefix: 'channel lookup failed',
+  });
+  if (chatroomId === null) {
+    const id = body?.chatroom?.id;
+    if (!id) throw new Error('channel lookup returned no chatroom id');
+    chatroomId = Number(id);
+  }
+  if (channelId === null) {
+    const id = body?.chatroom?.chatable_id ?? body?.chatroom?.channel_id ?? body?.id;
+    if (!id && requireChannelId) throw new Error('channel lookup returned no channel id');
+    if (id) channelId = Number(id);
+  }
+  return { chatroomId, channelId };
+}
+
+function providerConnection(negotiation, provider) {
+  const connections = negotiation?.data?.connections;
+  if (!Array.isArray(connections)) return null;
+  return connections.find((item) => item?.provider === provider) || null;
+}
+
+async function negotiateProvider(channelId, clientId, provider) {
+  const body = {
+    client: { id: clientId, type: 'web' },
+    capabilities: { accepted_providers: [{ provider }] },
+  };
+  const negotiation = await postJson(
+    `${WEB_API_BASE}/realtime/channels/${encodeURIComponent(String(channelId))}/chat/connection`,
+    body,
+    `${provider} negotiation failed`,
+  );
+  const connection = providerConnection(negotiation, provider);
+  if (!connection?.credentials) throw new Error(`${provider} negotiation returned no credentials`);
+  return connection;
+}
+
+async function fetchCentrifugoToken(clientId) {
+  const body = await postJson(`${WEB_API_BASE}/realtime/auth/connection`, { client_id: clientId }, 'centrifugo auth failed');
+  const token = body?.data?.token;
+  if (!token || typeof token !== 'string') throw new Error('centrifugo auth returned no token');
+  return token;
+}
+
+function buildPusherUrl(credentials) {
+  const appKey = String(credentials?.app_key || '');
+  const cluster = String(credentials?.cluster || '');
+  if (!appKey || !cluster) throw new Error('pusher negotiation returned no app_key/cluster');
+  return PUSHER_WS_URL_TEMPLATE.replaceAll('{app_key}', encodeURIComponent(appKey)).replaceAll(
+    '{cluster}',
+    encodeURIComponent(cluster),
+  );
+}
+
+function closeCategory(code) {
+  const n = Number(code);
+  if (n === 4001) return 'upstream/auth';
+  if (n === 401 || n === 403) return 'upstream/auth';
+  if (n === 103 || n === 109) return 'upstream/auth';
+  if ((n >= 3500 && n <= 3999) || (n >= 4500 && n <= 4999)) return 'terminal-upstream';
+  if ((n >= 3000 && n <= 3499) || (n >= 4000 && n <= 4499)) return 'upstream-transient';
+  return 'transport';
+}
+
+function logErrorClassification(provider, code, detail) {
+  const category = closeCategory(code);
+  if (category === 'upstream/auth') {
+    log(`upstream/auth error (provider=${provider}, code=${code}): ${detail || 'rejected by upstream'}`);
+  } else {
+    log(`${category} error (provider=${provider}, code=${code ?? 'n/a'}): ${detail || 'connection failed'}`);
+  }
+}
+
+function connectPusher({ url, chatroomId, providerSource }) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(PUSHER_URL);
+    const ws = new KickWebSocket(url, { headers: { 'User-Agent': BROWSER_UA } });
     let settled = false;
     let established = false;
     let activityTimeoutMs = 120000;
     let pingTimer = null;
     let idleTimer = null;
+    let errorCode = null;
 
-    const finish = (reason) => {
+    const finish = (reason, extra = {}) => {
       if (settled) return;
       settled = true;
       clearInterval(pingTimer);
@@ -252,7 +713,7 @@ function connectOnce(chatroomId) {
       } catch {
         /* already closing */
       }
-      resolve({ reason, established });
+      resolve({ provider: 'pusher', providerSource, reason, established, errorCode, ...extra });
     };
 
     // 無通信が activity_timeout を大きく超えたら、TCP が生きていても接続を捨てる。
@@ -263,7 +724,10 @@ function connectOnce(chatroomId) {
 
     ws.onopen = () => armIdleTimer();
     ws.onerror = (e) => finish(`ws-error: ${e?.message || 'unknown'}`);
-    ws.onclose = (e) => finish(`ws-close: ${e?.code ?? ''} ${e?.reason ?? ''}`.trim());
+    ws.onclose = (e) => {
+      if (!errorCode && e?.code) errorCode = e.code;
+      finish(`ws-close: ${e?.code ?? ''} ${e?.reason ?? ''}`.trim());
+    };
 
     ws.onmessage = (raw) => {
       armIdleTimer();
@@ -284,101 +748,388 @@ function connectOnce(chatroomId) {
         established = true;
         if (Number(info.activity_timeout) > 0) activityTimeoutMs = Number(info.activity_timeout) * 1000;
         armIdleTimer();
-        ws.send(JSON.stringify({ event: 'pusher:subscribe', data: { auth: '', channel: `chatrooms.${chatroomId}.v2` } }));
+        ws.sendText(JSON.stringify({ event: 'pusher:subscribe', data: { auth: '', channel: `chatrooms.${chatroomId}.v2` } }));
         clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           try {
-            ws.send(JSON.stringify({ event: 'pusher:ping', data: {} }));
+            ws.sendText(JSON.stringify({ event: 'pusher:ping', data: {} }));
           } catch {
             finish('ping-send-failed');
           }
         }, Math.max(30000, Math.floor(activityTimeoutMs / 2)));
-        log(`connected (chatroom=${chatroomId}, socket=${info.socket_id ?? '?'})`);
-        writeState({ chatroom_id: chatroomId, state: 'connected', socket_id: info.socket_id ?? null });
+        log(`connected (provider=pusher, source=${providerSource}, chatroom=${chatroomId}, socket=${info.socket_id ?? '?'})`);
+        noteConnected('pusher', {
+          chatroom_id: chatroomId,
+          socket_id: info.socket_id ?? null,
+          last_subscribed_at: nowIso(),
+        });
         return;
       }
       if (frame.event === 'pusher:ping') {
         try {
-          ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
+          ws.sendText(JSON.stringify({ event: 'pusher:pong', data: {} }));
         } catch {
           finish('pong-send-failed');
         }
         return;
       }
       if (frame.event === 'pusher:error') {
-        log(`pusher error: ${typeof frame.data === 'string' ? frame.data : JSON.stringify(frame.data)}`);
+        let data = frame.data;
+        if (typeof data === 'string') {
+          try {
+            data = JSON.parse(data);
+          } catch {
+            /* keep text */
+          }
+        }
+        errorCode = data?.code ?? null;
+        const detail = data?.message || (typeof frame.data === 'string' ? frame.data : JSON.stringify(frame.data));
+        logErrorClassification('pusher', errorCode, detail);
+        if (errorCode) established = false;
+        finish(`pusher-error:${errorCode ?? 'unknown'}`);
         return;
       }
-      if (!String(frame.event).includes('ChatMessage')) return;
-
-      let payload;
-      try {
-        payload = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;
-      } catch {
-        return;
-      }
-      const msgId = String(payload?.id ?? '').replace(/[^A-Za-z0-9-]/g, '');
-      const username = sanitizeUser(payload?.sender?.username);
-      const senderSlug = String(payload?.sender?.slug ?? '');
-      const stableUserId = payload?.sender?.id ?? payload?.sender?.user_id ?? '';
-      const message = sanitizeMessage(payload?.content);
-      if (!message || !username) return;
-      if (isIgnoredAuthor(payload?.sender?.username, senderSlug)) return;
-      // Spam patterns are written for the sanitized form (sanitizeMessage strips
-      // `$` and metacharacters), so evaluate the sanitized message here.
-      if (isSpam(message)) {
-        log(`spam dropped (author=${sanitizeMetadataToken(senderSlug || username, 80)}, reason=known-ad-template)`);
-        return;
-      }
-
-      compactRecentIds();
-      if (msgId && recentIdSeen(msgId)) return;
-
-      const line = `${username}: ${message}`;
-      try {
-        appendComment(msgId || `nid-${Date.now()}`, stableUserId, senderSlug, username, line);
-      } catch (err) {
-        log(`raw.log 追記に失敗: ${err?.message || err}`);
-        return;
-      }
-      if (msgId) markRecentId(msgId);
-      notifyOverlay(line);
+      handleKickEvent(frame.event, frame.data);
     };
   });
+}
+
+function centrifugoRetryableError(code, temporary) {
+  const n = Number(code);
+  return n < 100 || temporary === true || n === 109;
+}
+
+function centrifugoDisconnectTerminal(disconnect) {
+  const code = Number(disconnect?.code);
+  if ((code >= 3500 && code <= 3999) || (code >= 4500 && code <= 4999)) return true;
+  if (code >= 3000 && code <= 4999) return false;
+  return disconnect?.reconnect === false;
+}
+
+function connectCentrifugo({ url, token, clientId, chatroomId, channelId }) {
+  return new Promise((resolve) => {
+    const ws = new KickWebSocket(url, {
+      headers: {
+        Origin: KICK_BROWSER_ORIGIN,
+        'User-Agent': BROWSER_UA,
+      },
+    });
+    let settled = false;
+    let established = false;
+    let subscribed = false;
+    let resubscribeAttempted = false;
+    let nextId = 1;
+    let connectCommandId = null;
+    let subscribeCommandId = null;
+    let errorCode = null;
+    let idleTimer = null;
+    let connectTimer = null;
+    let subscribeTimer = null;
+    let refreshTimer = null;
+    let refreshing = false;
+    let pingSec = 0;
+
+    const finish = (reason, extra = {}) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idleTimer);
+      clearTimeout(connectTimer);
+      clearTimeout(subscribeTimer);
+      clearTimeout(refreshTimer);
+      try {
+        ws.close();
+      } catch {
+        /* already closing */
+      }
+      resolve({ provider: 'centrifugo', providerSource: 'negotiated', reason, established, subscribed, errorCode, ...extra });
+    };
+
+    const sendCommand = (command) => {
+      if (!ws.sendText(JSON.stringify(command))) {
+        finish('command-send-failed');
+        return false;
+      }
+      return true;
+    };
+
+    const armIdleTimer = () => {
+      if (!pingSec) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => finish('idle-timeout'), Math.max(10000, pingSec * 1000 + 20000));
+    };
+
+    const sendSubscribe = () => {
+      subscribeCommandId = nextId++;
+      if (!sendCommand({ id: subscribeCommandId, subscribe: { channel: `chatrooms.${chatroomId}.v2` } })) return;
+      clearTimeout(subscribeTimer);
+      subscribeTimer = setTimeout(() => finish('subscribe-timeout'), 15000);
+    };
+
+    const scheduleTokenRefresh = (reply) => {
+      clearTimeout(refreshTimer);
+      if (reply?.expires === false) return;
+      let ttlSec = Number(reply?.ttl);
+      if (!Number.isFinite(ttlSec) || ttlSec <= 0) return;
+      ttlSec = Math.min(Math.max(1, ttlSec), 86400);
+      const refreshAfterSec =
+        ttlSec > CENTRIFUGO_REFRESH_MARGIN_SEC
+          ? ttlSec - CENTRIFUGO_REFRESH_MARGIN_SEC
+          : Math.max(1, Math.floor(ttlSec * 0.7));
+      refreshTimer = setTimeout(refreshConnectionToken, refreshAfterSec * 1000);
+    };
+
+    const scheduleTokenRefreshRetry = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refreshConnectionToken, CENTRIFUGO_REFRESH_RETRY_SEC * 1000);
+    };
+
+    const refreshConnectionToken = async () => {
+      if (settled || refreshing) return;
+      refreshing = true;
+      let nextToken;
+      try {
+        nextToken = await fetchCentrifugoToken(clientId);
+      } catch (err) {
+        refreshing = false;
+        if (settled) return;
+        log(`token refresh auth failed (code=${stateErrorCode(err) ?? 'n/a'}): ${err?.message || err}; retry in ${CENTRIFUGO_REFRESH_RETRY_SEC}s`);
+        scheduleTokenRefreshRetry();
+        return;
+      }
+      if (settled) return;
+      sendCommand({ id: nextId++, refresh: { token: nextToken } });
+    };
+
+    const handleCommandReply = (frame) => {
+      if (frame.error) {
+        errorCode = frame.error.code ?? null;
+        const retryable = centrifugoRetryableError(errorCode, frame.error.temporary);
+        logErrorClassification('centrifugo', errorCode, frame.error.message);
+        finish(`centrifugo-error:${errorCode ?? 'unknown'}`, { terminal: !retryable });
+        return;
+      }
+      if (frame.connect) {
+        established = true;
+        clearTimeout(connectTimer);
+        const reportedPingSec = Number(frame.connect.ping) || 0;
+        pingSec = reportedPingSec > 0 ? Math.min(Math.max(1, reportedPingSec), 600) : 0;
+        armIdleTimer();
+        sendSubscribe();
+        log(`connected (provider=centrifugo, chatroom=${chatroomId}, channel=${channelId})`);
+        noteConnected('centrifugo', { chatroom_id: chatroomId, channel_id: channelId });
+        scheduleTokenRefresh(frame.connect);
+        return;
+      }
+      if (frame.subscribe && frame.id === subscribeCommandId) {
+        subscribed = true;
+        clearTimeout(subscribeTimer);
+        writeState({ last_subscribed_at: nowIso() });
+        log(`subscribed (provider=centrifugo, channel=chatrooms.${chatroomId}.v2)`);
+        return;
+      }
+      if (frame.refresh) {
+        refreshing = false;
+        scheduleTokenRefresh(frame.refresh);
+      }
+    };
+
+    const handleFrame = (frame) => {
+      armIdleTimer();
+      if (Object.keys(frame).length === 0) {
+        ws.sendText('{}');
+        return;
+      }
+      if (frame.id) {
+        handleCommandReply(frame);
+        return;
+      }
+      const push = frame.push;
+      if (!push) return;
+      if (push.disconnect) {
+        errorCode = push.disconnect.code ?? errorCode;
+        logErrorClassification('centrifugo', errorCode, push.disconnect.reason);
+        finish(`centrifugo-disconnect:${errorCode ?? 'unknown'}`, { terminal: centrifugoDisconnectTerminal(push.disconnect) });
+        return;
+      }
+      const unsub = push.unsub || push.unsubscribe;
+      if (unsub) {
+        errorCode = unsub.code ?? errorCode;
+        const unsubCode = Number(errorCode);
+        if (unsubCode >= 2500 && unsubCode < 3000 && !resubscribeAttempted && established) {
+          resubscribeAttempted = true;
+          log(`resubscribe requested by server (code=${errorCode ?? 'unknown'})`);
+          sendSubscribe();
+          return;
+        }
+        finish(`centrifugo-unsubscribe:${errorCode ?? 'unknown'}`);
+        return;
+      }
+      const data = push.pub?.data;
+      if (!data) return;
+      resubscribeAttempted = false;
+      handleKickEvent(data.event || push.pub?.tags?.event, data.data);
+    };
+
+    ws.onopen = () => {
+      connectCommandId = nextId++;
+      if (!sendCommand({ id: connectCommandId, connect: { token, name: 'js' } })) return;
+      connectTimer = setTimeout(() => finish('connect-timeout'), 15000);
+    };
+    ws.onerror = (e) => finish(`ws-error: ${e?.message || 'unknown'}`);
+    ws.onclose = (e) => {
+      if (!errorCode && e?.code) errorCode = e.code;
+      finish(`ws-close: ${e?.code ?? ''} ${e?.reason ?? ''}`.trim(), { terminal: closeCategory(e?.code) === 'terminal-upstream' });
+    };
+    ws.onmessage = (raw) => {
+      for (const line of String(raw.data).split('\n')) {
+        if (!line.trim()) continue;
+        let frame;
+        try {
+          frame = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        handleFrame(frame);
+      }
+    };
+  });
+}
+
+async function runConnectionRound(channelInfo) {
+  if (PUSHER_URL_OVERRIDE) {
+    return connectPusher({ url: PUSHER_URL_OVERRIDE, chatroomId: channelInfo.chatroomId, providerSource: 'override' });
+  }
+
+  const clientId = crypto.randomUUID();
+  const centrifugoFailures = [];
+  let centrifugoTerminal = false;
+  try {
+    const connection = await negotiateProvider(channelInfo.channelId, clientId, 'centrifugo');
+    const url = connection?.credentials?.url;
+    if (!url) throw new Error('centrifugo negotiation returned no websocket url');
+    const token = await fetchCentrifugoToken(clientId);
+    const result = await connectCentrifugo({
+      url,
+      token,
+      clientId,
+      chatroomId: channelInfo.chatroomId,
+      channelId: channelInfo.channelId,
+    });
+    if (result.established && result.subscribed) return result;
+    centrifugoTerminal = result.terminal === true || closeCategory(result.errorCode) === 'terminal-upstream';
+    centrifugoFailures.push(result.reason);
+  } catch (err) {
+    centrifugoFailures.push(String(err?.message || err));
+  }
+
+  const centrifugoSummary = centrifugoFailures.filter(Boolean).join('; ') || 'not offered';
+  log(`Centrifugo 接続に失敗 (${centrifugoSummary}) → Pusher dynamic fallback`);
+  try {
+    const connection = await negotiateProvider(channelInfo.channelId, clientId, 'pusher');
+    const url = buildPusherUrl(connection.credentials);
+    return await connectPusher({ url, chatroomId: channelInfo.chatroomId, providerSource: 'dynamic' });
+  } catch (err) {
+    const wrapped = new Error(`centrifugo failed (${centrifugoSummary}); pusher fallback failed (${err?.message || err})`);
+    wrapped.errorCode = stateErrorCode(err);
+    wrapped.terminal = centrifugoTerminal;
+    throw wrapped;
+  }
+}
+
+let stopping = false;
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => {
+    stopping = true;
+    log(`${sig} 受信 → 終了`);
+    process.exit(0);
+  });
+}
+
+function backoffMs(backoffSec) {
+  const jitterSec = backoffSec * Math.random() * 0.25;
+  return Math.round((backoffSec + jitterSec) * 1000);
+}
+
+let terminalCloses = 0;
+function terminalBackoffMs() {
+  const factor = Math.min(2 ** Math.min(terminalCloses, 3), 6);
+  terminalCloses += 1;
+  return backoffMs(TERMINAL_RECONNECT_SEC * factor);
 }
 
 async function main() {
   fs.mkdirSync(CHAT_DIR, { recursive: true });
   if (!fs.existsSync(RAW_LOG)) fs.writeFileSync(RAW_LOG, '');
 
-  let chatroomId = null;
-  let backoffSec = 2;
+  let channelInfo = null;
+  let backoffSec = RECONNECT_INITIAL_SEC;
   log(`起動 (slug=${SLUG}, pid=${process.pid}, chat_dir=${CHAT_DIR})`);
+  writeState({ state: 'starting' });
 
   while (!stopping) {
-    if (chatroomId === null) {
+    if (channelInfo === null) {
       try {
-        chatroomId = await resolveChatroomId();
-        log(`chatroom_id=${chatroomId} を解決`);
+        const configuredChatroom = process.env.KICK_CHATROOM_ID;
+        if (PUSHER_URL_OVERRIDE && configuredChatroom && /^\d+$/.test(configuredChatroom)) {
+          channelInfo = { chatroomId: Number(configuredChatroom), channelId: null };
+        } else {
+          channelInfo = await resolveChannelInfo({ requireChannelId: !PUSHER_URL_OVERRIDE });
+        }
+        log(`chatroom_id=${channelInfo.chatroomId}, channel_id=${channelInfo.channelId} を解決`);
+        writeState({ chatroom_id: channelInfo.chatroomId, channel_id: channelInfo.channelId });
       } catch (err) {
-        log(`chatroom 解決に失敗: ${err?.message || err} → ${backoffSec}s 後に再試行`);
-        writeState({ state: 'resolve-failed', error: String(err?.message || err) });
-        await new Promise((r) => setTimeout(r, backoffSec * 1000));
-        backoffSec = Math.min(backoffSec * 2, 60);
+        log(`chatroom/channel 解決に失敗: ${err?.message || err} → ${backoffSec}s 後に再試行`);
+        daemonState.consecutive_connect_failures += 1;
+        writeState({
+          state: 'reconnecting',
+          consecutive_connect_failures: daemonState.consecutive_connect_failures,
+          last_error_code: stateErrorCode(err),
+          last_disconnect_reason: String(err?.message || err),
+        });
+        await new Promise((r) => setTimeout(r, backoffMs(backoffSec)));
+        backoffSec = Math.min(backoffSec * 2, RECONNECT_MAX_SEC);
         continue;
       }
     }
 
-    const { reason, established } = await connectOnce(chatroomId);
+    let result;
+    try {
+      result = await runConnectionRound(channelInfo);
+    } catch (err) {
+      result = {
+        provider: null,
+        reason: String(err?.message || err),
+        established: false,
+        errorCode: stateErrorCode(err),
+        terminal: err?.terminal === true,
+      };
+    }
     if (stopping) break;
+
+    const reachedChatSubscription = result.established && result.subscribed !== false;
+    if (!reachedChatSubscription) {
+      noteConnectFailure(result.provider, { errorCode: result.errorCode }, result.reason);
+    } else {
+      writeState({
+        state: 'reconnecting',
+        last_disconnect_reason: result.reason,
+        last_error_code: result.errorCode ?? null,
+      });
+    }
     // 一度でも購読できた接続の切断は単発の事故として扱い、待ち時間を短く戻す。
-    if (established) backoffSec = 2;
-    noteReconnect(`disconnected (${reason}) → ${backoffSec}s 後に再接続`);
-    writeState({ chatroom_id: chatroomId, state: 'reconnecting', last_disconnect_reason: reason });
-    await new Promise((r) => setTimeout(r, backoffSec * 1000));
-    backoffSec = Math.min(backoffSec * 2, 60);
-    // 解決済み chatroom_id は使い回すが、連続失敗時は取り直して chatroom 変更に追従する。
-    if (backoffSec >= 60) chatroomId = null;
+    if (reachedChatSubscription) {
+      backoffSec = RECONNECT_INITIAL_SEC;
+      terminalCloses = 0;
+    }
+    const terminalFailure = result.terminal === true || closeCategory(result.errorCode) === 'terminal-upstream';
+    const waitMs = terminalFailure ? terminalBackoffMs() : backoffMs(backoffSec);
+    noteReconnect(
+      `disconnected (provider=${result.provider || 'none'}, category=${closeCategory(result.errorCode)}, terminal=${terminalFailure}, reason=${result.reason}) → ${(waitMs / 1000).toFixed(1)}s 後に再接続`,
+    );
+    await new Promise((r) => setTimeout(r, waitMs));
+    if (!terminalFailure) backoffSec = Math.min(backoffSec * 2, RECONNECT_MAX_SEC);
+    // 解決済み id は使い回すが、連続失敗時は取り直して chatroom/channel 変更に追従する。
+    if (backoffSec >= RECONNECT_MAX_SEC) channelInfo = null;
   }
 }
 

@@ -117,6 +117,8 @@ TMP_STATE_DIR="tmp/state"
 TMP_MARKERS_DIR="tmp/markers"
 TMP_HISTORY_DIR="tmp/history"
 TMP_DEBUG_DIR="tmp/debug"
+KICK_CHAT_DIR_PATH="${KICK_CHAT_DIR:-tmp/.kick_chat}"
+KICK_CHAT_DEGRADED_AFTER_SEC="${KICK_CHAT_DEGRADED_AFTER_SEC:-180}"
 LATEST_DROP_LOG="${SHOW_STATUS_LATEST_DROP_LOG:-game_history/latest.jsonl}"
 CURRENT_STRATEGY_RUN_FILE="$TMP_STATE_DIR/current_strategy_run.json"
 ACTIVE_BRANCH_FILE="$TMP_STATE_DIR/active_branch.json"
@@ -2388,6 +2390,38 @@ PY
 		(( ${#youtube_latest} > max_yt )) && youtube_latest="${youtube_latest[1,$((max_yt-3))]}..."
 	fi
 
+	# --- Kick chat daemon 状態 (プロセス生存 + daemon_state.json) ---
+	local kick_pending=0
+	if [[ -f "$KICK_CHAT_DIR_PATH/pending.log" ]] && [[ -s "$KICK_CHAT_DIR_PATH/pending.log" ]]; then
+		kick_pending=$(wc -l < "$KICK_CHAT_DIR_PATH/pending.log" | tr -d ' ')
+	fi
+	local kick_state="missing" kick_state_age=0 kick_provider="" kick_last_error_code="" kick_health="UNKNOWN"
+	local kick_last_connected_at="" kick_last_subscribed_at="" kick_last_message_at="" kick_connect_failures=0 kick_state_pid=""
+	local kick_state_info=""
+	kick_state_info=$(python3 lib/kick_daemon_state.py \
+		--file "$KICK_CHAT_DIR_PATH/daemon_state.json" \
+		--degraded-after "$KICK_CHAT_DEGRADED_AFTER_SEC" 2>/dev/null || true)
+	if [[ -n "$kick_state_info" ]]; then
+		IFS='|' read -r kick_state kick_state_age kick_provider kick_last_error_code kick_health \
+			kick_last_connected_at kick_last_subscribed_at kick_last_message_at kick_connect_failures kick_state_pid <<<"$kick_state_info"
+	fi
+	local kick_daemon_running=false kick_daemon_pid=""
+	if [[ -f "$KICK_CHAT_DIR_PATH/daemon.pid" ]]; then
+		_read_first_line "$KICK_CHAT_DIR_PATH/daemon.pid"; kick_daemon_pid="$REPLY"
+	fi
+	if [[ -z "$kick_daemon_pid" && -n "$kick_state_pid" ]]; then
+		kick_daemon_pid="$kick_state_pid"
+	fi
+	if [[ -n "$kick_daemon_pid" ]] && _pid_exists "$kick_daemon_pid"; then
+		kick_daemon_running=true
+	fi
+	local kick_latest=""
+	if [[ -f tmp/kick_comments.txt ]] && [[ -s tmp/kick_comments.txt ]]; then
+		kick_latest=$(tail -1 tmp/kick_comments.txt)
+		local max_kick=$(( W - 18 ))
+		(( ${#kick_latest} > max_kick )) && kick_latest="${kick_latest[1,$((max_kick-3))]}..."
+	fi
+
 	# 最新ドロップ
 	local latest_drop=""
 	latest_drop=$(_latest_drop_summary)
@@ -2891,6 +2925,39 @@ PY
 
 	if [[ -n "$youtube_latest" ]]; then
 		printf "    ${C_DIM}▸ Latest     ${youtube_latest}${C_RESET}\n"
+	fi
+
+	echo ""
+
+	# === セクション: Kick ===
+	printf "  ${C_BOLD}KICK${C_RESET}\n"
+
+	if $kick_worker_enabled; then
+		if $kick_daemon_running; then
+			if [[ "$kick_health" == "DEGRADED" ]]; then
+				local kick_degraded_detail="state=${kick_state} err=${kick_last_error_code:-none} ${kick_state_age}s provider=${kick_provider:-unknown}"
+				(( ${#kick_degraded_detail} > 48 )) && kick_degraded_detail="${kick_degraded_detail:0:45}..."
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}DEGRADED${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$kick_degraded_detail"
+			elif [[ "$kick_health" == "CONNECTED" ]]; then
+				printf "    ${C_GREEN}●${C_RESET} Chat        ${C_GREEN}CONNECTED${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} provider=${kick_provider:-unknown}${C_RESET}\n"
+			elif [[ "$kick_state" == "reconnecting" ]]; then
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}RECONNECTING${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} ${kick_state_age}s${C_RESET}\n"
+			else
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}STARTING${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} state=${kick_state}${C_RESET}\n"
+			fi
+		else
+			printf "    ${C_RED}○${C_RESET} Chat        ${C_DIM}DISCONNECTED${C_RESET}\n"
+		fi
+	else
+		printf "    ${C_DIM}○${C_RESET} Chat        ${C_DIM}DISABLED${C_RESET}\n"
+	fi
+
+	if (( kick_pending > 0 )); then
+		printf "    ${C_MAGENTA}▸${C_RESET} Pending     ${C_MAGENTA}${kick_pending} comments${C_RESET}\n"
+	fi
+
+	if [[ -n "$kick_latest" ]]; then
+		printf "    ${C_DIM}▸ Latest     ${kick_latest}${C_RESET}\n"
 	fi
 
 	echo ""
