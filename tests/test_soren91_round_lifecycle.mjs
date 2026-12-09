@@ -8,7 +8,7 @@ import { LoopMetrics } from '../soren91/loop_metrics.mjs';
 import { midgameCommentStatus } from '../soren91/commentary_schedule.mjs';
 import { rejectedFrameReason, saveRejectedFrame } from '../soren91/rejected_frame_diagnostics.mjs';
 import { createConnectionErrorProbe, createBoardMovingEscapePolicy, createHoldEscapePolicy, holdEscapeObservationReason,
-  unknownFrameLimit, usableCalibration } from '../soren91/observation_guard.mjs';
+  gateObservation, markDropSent, unknownFrameLimit, usableCalibration } from '../soren91/observation_guard.mjs';
 
 // Exercise the production loop without a browser, disk writes, or network I/O.
 const mainSource = readFileSync(new URL('../soren91/main.mjs', import.meta.url), 'utf8');
@@ -21,11 +21,23 @@ const move = (ranking = null) => ({ state: 'MOVE', ranking });
 const waiting = (ranking = null) => ({ state: 'WAITING', ranking });
 const repeat = (count, frame) => Array.from({ length: count }, () => ({ ...frame }));
 
+const guardCalibration = () => ({
+  coordinateSchema: 2,
+  screen: { width: 1280, height: 720 },
+  confidence: 0.82,
+  method: 'deadline-floor',
+  board: { left: 450, right: 800, top: 220, bottom: 636, width: 350, height: 416 },
+  arena: { left: 450, right: 800, top: 130, bottom: 636, width: 350, height: 506 },
+  hud: { top: 0, bottom: 130 },
+});
+
 async function replay(frames, {
   diagnosticSave = saveRejectedFrame, diagnosticsEnabled = false, captureMs = 1300,
+  useObservationGuard = false,
 } = {}) {
   let now = 0, shots = 0, drops = 0, holds = 0, reentries = 0;
   let current;
+  const calibration = guardCalibration();
   const ended = [], history = [], logs = [], decisions = [];
   const context = {
     join, dirname, fileURLToPath,
@@ -55,11 +67,14 @@ async function replay(frames, {
     midgameCommentStatus,
     captureGameScreenshot: async () => { current = frames[shots++]; now += captureMs; return null; },
     loadModule: async () => ({
-      analyzeScreenshot: async () => ({
-        state: current.state, pieces: current.state === 'MOVE' ? [{}] : [],
-        confidence: 1, rank: current.liveRank ?? null,
-        perception: { reason: current.state === 'MOVE' ? 'stable' : 'non-move' },
-      }),
+      analyzeScreenshot: async () => {
+        if (useObservationGuard) return gateObservation(current, calibration, now);
+        return {
+          state: current.state, pieces: current.state === 'MOVE' ? [{}] : [],
+          confidence: 1, rank: current.liveRank ?? null,
+          perception: { reason: current.state === 'MOVE' ? 'stable' : 'non-move' },
+        };
+      },
       detectRankingScreen: async () => current.ranking,
       detectConnectionErrorScreen: async () => false,
     }),
@@ -68,7 +83,11 @@ async function replay(frames, {
       return { x: 0, reason: 'test', hold: Boolean(current.requestHold && state.canHold) };
     } }),
     executeHold: async () => { holds++; now += 300; },
-    executeDrop: async () => { drops++; now += 200; },
+    executeDrop: async () => {
+      drops++;
+      now += 200;
+      if (useObservationGuard) markDropSent(calibration, now);
+    },
     handleGameOver: async (_page, game, turns, state, historyFile) => {
       ended.push({ game, turns, rank: state.rank, historyFile });
     },
@@ -81,9 +100,55 @@ async function replay(frames, {
     sleep: async ms => { now += ms; },
   };
   const loop = vm.runInNewContext(`(${loopSource})`, context);
-  await loop({}, {}, 1);
+  await loop({}, useObservationGuard ? calibration : {}, 1);
   return { shots, drops, holds, ended, history, reentries, logs, decisions, elapsedMs: () => now };
 }
+
+const guardPreview = type => ({ type, r: 0.207, confidence: 0.9, y: 4.32 });
+const guardPiece = (type, x, y) => ({ type, x, y, r: 0.207, confidence: 0.9 });
+const guardFrame = (types, pieces) => {
+  const nextPieces = types.map(type => guardPreview(type));
+  return {
+    state: 'MOVE',
+    pieces,
+    next: nextPieces[0],
+    nextPieces,
+    hold: null,
+    holdObservedEmpty: false,
+    garbage: { columns: [] },
+    confidence: 0.9,
+    currentDetection: 'detected-current',
+  };
+};
+
+async function withRemoteGuardEnv(fn) {
+  const values = {
+    SOREN91_REMOTE_CDP_URL: 'http://remote-cdp.invalid:9222',
+    SOREN91_SINGLE_FRAME_ADVANCE_MS: '1200',
+    SOREN91_OBSERVATION_MAX_STALE_MS: '15000',
+  };
+  const saved = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try { return await fn(); }
+  finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('the production loop reuses a same-type post-drop spawn without another capture', async () => {
+  const before = () => guardFrame([1, 1, 1], [guardPiece(2, 0, -4)]);
+  const after = () => guardFrame([1, 1, 1], [guardPiece(2, 0, -4), guardPiece(1, 1, -4)]);
+  const result = await withRemoteGuardEnv(() => replay(
+    [before(), before(), after()],
+    { useObservationGuard: true, captureMs: 1300 },
+  ));
+  assert.equal(result.shots, 3);
+  assert.equal(result.drops, 2);
+  assert.equal(result.logs.filter(message => message.includes('reason=stable-slow-advance-postdrop')).length, 1);
+});
 
 test('a diagnostic save exception cannot stop the next game observation', async () => {
   let attempts = 0;

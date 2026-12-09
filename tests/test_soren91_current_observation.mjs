@@ -182,6 +182,53 @@ test('post-drop fast path is one-shot and never bypasses same-type vertical moti
   assert.equal(settled.perception.reason, 'stable');
 }));
 
+test('a stationary same-type spawn can use post-drop board count evidence at the fast time floor', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const positioned = (types, pieces) => {
+    const state = observation(types, 0, { pieces });
+    state.next.y = 4.32;
+    return state;
+  };
+  const beforePieces = board([[2, 0, -4]]);
+  gateObservation(positioned([1, 1, 1], beforePieces), cal, 1000);
+  assert.equal(gateObservation(positioned([1, 1, 1], beforePieces), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  const afterPieces = board([[2, 0, -4], [1, 1, -4]]);
+  const advanced = gateObservation(positioned([1, 1, 1], afterPieces), cal, 3700);
+  assert.equal(advanced.state, 'MOVE');
+  assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
+}));
+
+test('a stationary same-type spawn can use post-drop queue-tail evidence without a count change', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const positioned = (types, x) => {
+    const state = observation(types, x, { pieces: board([[2, x, -4]]) });
+    state.next.y = 4.32;
+    return state;
+  };
+  gateObservation(positioned([1, 1, 2], 0), cal, 1000);
+  assert.equal(gateObservation(positioned([1, 1, 2], 0), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  // The merge can leave the piece count unchanged. The shifted future slots
+  // (1,2 -> 2,3) are independent evidence that the same-type spawn is new.
+  const advanced = gateObservation(positioned([1, 2, 3], 0.3), cal, 3700);
+  assert.equal(advanced.state, 'MOVE');
+  assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
+}));
+
+test('a stationary same-type spawn without acceptance evidence still waits', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const positioned = (types, x) => {
+    const state = observation(types, x, { pieces: board([[2, x, -4]]) });
+    state.next.y = 4.32;
+    return state;
+  };
+  gateObservation(positioned([1, 1, 1], 0), cal, 1000);
+  assert.equal(gateObservation(positioned([1, 1, 1], 0), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  assertBlocked(gateObservation(positioned([1, 1, 1], 0.3), cal, 3700), 'board-moving');
+}));
+
 test('post-drop single-frame optimization has an explicit kill switch', () => withRemoteCadence(() => {
   const saved = process.env.SOREN91_POSTDROP_SINGLE_FRAME;
   process.env.SOREN91_POSTDROP_SINGLE_FRAME = '0';

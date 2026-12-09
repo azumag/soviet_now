@@ -273,7 +273,9 @@ export function markDropSent(calibration, now = Date.now()) {
   // against it proves the queue advanced even when the first post-click frame
   // could not identify anything.
   pendingDrops.set(calibration, { at: now, previousAt: previous.at,
-    previousCurrent: previewType(previous.next) });
+    previousCurrent: previewType(previous.next),
+    previousPiecesLength: previous.pieces.length,
+    previousQueue: previous.detectedQueue.map(piece => piece ? { ...piece } : null) });
   pendingHolds.delete(calibration);
   return true;
 }
@@ -437,14 +439,86 @@ function stableBoard(previous, state) {
   return candidates.every((_matches, i) => assign(i, new Uint8Array(assigned.length)));
 }
 
+function postHoldPieceNoise(piece) {
+  return piece?.type === 0 || (Number.isFinite(piece?.confidence) && piece.confidence < 0.6);
+}
+
+function postHoldPieceMatches(previousPieces, currentPieces) {
+  const candidates = previousPieces.map(p => {
+    const matches = [];
+    for (let i = 0; i < currentPieces.length; i++) {
+      const q = currentPieces[i];
+      if (Math.hypot(p.x - q.x, p.y - q.y) <= 0.5
+          && Math.abs((p.r || 0) - (q.r || 0)) < 0.2) matches.push(i);
+    }
+    return matches;
+  });
+  const currentToPrevious = new Array(currentPieces.length).fill(-1);
+  function assign(piece, seen) {
+    for (const candidate of candidates[piece]) {
+      if (seen[candidate]) continue;
+      seen[candidate] = 1;
+      if (currentToPrevious[candidate] === -1 || assign(currentToPrevious[candidate], seen)) {
+        currentToPrevious[candidate] = piece;
+        return true;
+      }
+    }
+    return false;
+  }
+  for (let i = 0; i < previousPieces.length; i++) assign(i, new Uint8Array(currentPieces.length));
+  const matchedPrevious = new Set();
+  const matchedCurrent = new Set();
+  for (let i = 0; i < currentToPrevious.length; i++) {
+    if (currentToPrevious[i] >= 0) {
+      matchedCurrent.add(i);
+      matchedPrevious.add(currentToPrevious[i]);
+    }
+  }
+  return { matched: matchedCurrent.size, matchedPrevious, matchedCurrent };
+}
+
 function postHoldBoardCompatible(previous, state) {
-  if (previous.pieces.length !== state.pieces.length) return false;
-  const compatiblePieces = state.pieces.every(p => previous.pieces.some(q =>
-    Math.hypot(p.x - q.x, p.y - q.y) <= 0.5
-    && Math.abs((p.r || 0) - (q.r || 0)) < 0.2));
   const previousColumns = previous.garbage?.columns || [];
   const columns = state.garbage?.columns || [];
-  return compatiblePieces && columns.length === previousColumns.length;
+  if (columns.length !== previousColumns.length) return false;
+  if (Math.abs(previous.pieces.length - state.pieces.length) > 1) return false;
+
+  const { matched, matchedPrevious, matchedCurrent } = postHoldPieceMatches(previous.pieces, state.pieces);
+  const total = Math.max(previous.pieces.length, state.pieces.length);
+  if (total === 0) return true;
+  if (matched * 2 < total) return false;
+  const unmatched = [
+    ...previous.pieces.filter((_piece, i) => !matchedPrevious.has(i)),
+    ...state.pieces.filter((_piece, i) => !matchedCurrent.has(i)),
+  ];
+  return unmatched.length <= 1 && unmatched.every(postHoldPieceNoise);
+}
+
+function spawnRestY(calibration) {
+  const board = calibration?.board;
+  if (!board || ![board.width, board.height, board.top, board.bottom].every(Number.isFinite)) return null;
+  const spawnCenterY = board.top - board.width / 7;
+  return -5 + (board.bottom - spawnCenterY) / board.height * 8.32;
+}
+
+function spawnCurrentAtRest(next, calibration) {
+  const expectedY = spawnRestY(calibration);
+  return expectedY != null && Number.isFinite(next?.y) && Math.abs(next.y - expectedY) <= 0.18;
+}
+
+function postDropQueueTailEvidence(previousQueue, currentQueue) {
+  const p = Array.isArray(previousQueue) ? previousQueue : [];
+  const c = Array.isArray(currentQueue) ? currentQueue : [];
+  const { evidence, conflict } = queueAdvanceEvidence(p, c);
+  if (evidence < 1 || conflict !== 0) return false;
+  const shiftedTail = previewType(p[2]) != null && previewType(c[1]) != null
+    && previewType(p[2]) === previewType(c[1]);
+  let changedTailSlots = 0;
+  for (const index of [1, 2]) {
+    if (previewType(p[index]) != null && previewType(c[index]) != null
+        && previewType(p[index]) !== previewType(c[index])) changedTailSlots += 1;
+  }
+  return shiftedTail || changedTailSlots >= 2;
 }
 
 function stableGarbage(previous, state) {
@@ -588,6 +662,15 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && previewType(next) != null
       && pendingDrop.previousCurrent != null
       && previewType(next) !== pendingDrop.previousCurrent;
+    const sameTypePostDropAccepted = !!pendingDrop && postDropBoundary
+      && previewType(next) != null
+      && previewType(next) === pendingDrop.previousCurrent
+      && spawnCurrentAtRest(next, calibration)
+      && (
+        (Number.isInteger(pendingDrop.previousPiecesLength)
+          && state.pieces.length !== pendingDrop.previousPiecesLength)
+        || postDropQueueTailEvidence(pendingDrop.previousQueue, detectedQueue)
+      );
 
     // Do not mistake the expected PRE-drop -> POST-drop board delta for ongoing
     // motion. This is only available after a click was actually sent, only
@@ -599,7 +682,8 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && !sameTypeVerticalMotion
       && !boardStable
       && (
-        ((currentChanged || postDropCurrentChanged) && postDropElapsedMs >= singleFrameAdvanceMs())
+        ((currentChanged || postDropCurrentChanged || sameTypePostDropAccepted)
+          && postDropElapsedMs >= singleFrameAdvanceMs())
         || postDropElapsedMs >= postDropBoardAdvanceMs()
       );
 
