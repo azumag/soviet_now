@@ -151,6 +151,10 @@ _prediction_ab_test_running() {
 	# its runtime toggle remains during a partial cleanup/restart.
 	[ -f "$state_file" ] && return 0
 	[ -n "${SOREN_AB_ALT_STRATEGY:-}" ] && return 0
+	# A complete candidate is waiting for the next game boundary; do not open
+	# a public prediction round that would keep that boundary occupied.
+	local ab_candidate_dir="${AB_CANDIDATE_DIR:-${TMP_STATE_DIR:-tmp/state}/ab_candidate}"
+	[ -f "$ab_candidate_dir/meta.json" ] && [ -f "$ab_candidate_dir/strategy.py" ] && return 0
 	return 1
 }
 
@@ -229,6 +233,15 @@ _prediction_notice_mode() {
 	esac
 }
 
+_prediction_notice_blocked() {
+	# The helper distinguishes a far clock (a new cycle may still fit) from an
+	# imminent clock, a live prediction hold, or an unknown fail-safe hold.
+	# A missing/broken projection is fail-open, matching the mode helper.
+	local blocked
+	blocked=$(python3 lib/corner_notice_state.py blocked prediction 2>/dev/null) || return 1
+	[ "$blocked" = "1" ]
+}
+
 _prediction_corner_busy() {
 	# docich's canonical state names a corner in two windows: a confirmed slot
 	# that is about to start (corner_rotation.json pending/manual_pending) and
@@ -249,22 +262,22 @@ _prediction_cycle_start_allowed() {
 	48) ;;
 	*) return 1 ;;
 	esac
-	# While docich promises a clock, a new prediction must not start: its
-	# boundary would hold that corner back. ``prediction-pending`` is the one
-	# window where the rotation wants the prediction first, so it bypasses
-	# the accumulator/improvement checks below but never A/B or hot streak.
+	# A far clock still leaves room for the next 48-game cycle; only an
+	# imminent clock, live/unknown hold, or confirmed/running corner blocks
+	# creation. ``prediction-pending`` no longer bypasses the accumulator or
+	# improvement checks below.
 	local _notice_mode
 	_notice_mode=$(_prediction_notice_mode)
-	if [ "$_notice_mode" != "$_PREDICTION_NOTICE_LOGGED" ]; then
-		case "$_notice_mode" in
-		clear | pending) ;;
-		*) _log "予想作成スキップ: 次コーナー掲示中 (${_notice_mode})" ;;
-		esac
-		_PREDICTION_NOTICE_LOGGED="$_notice_mode"
+	if _prediction_notice_blocked; then
+		if [ "$_notice_mode" != "$_PREDICTION_NOTICE_LOGGED" ]; then
+			case "$_notice_mode" in
+			clear | pending) ;;
+			*) _log "予想作成スキップ: 次コーナー掲示中 (${_notice_mode})" ;;
+			esac
+			_PREDICTION_NOTICE_LOGGED="$_notice_mode"
+		fi
+		return 1
 	fi
-	case "$_notice_mode" in
-	time | prediction | blocked) return 1 ;;
-	esac
 	# A running (or just-confirmed) corner has no Soren game to cover: the
 	# next_corner notice is withdrawn at the same moment, so check the
 	# canonical pending/on-air state too.
@@ -278,12 +291,6 @@ _prediction_cycle_start_allowed() {
 	_PREDICTION_CORNER_LOGGED=0
 	_prediction_ab_test_running && return 1
 	[ ! -f "$HOT_STREAK_PREDICTION_PENDING_FILE" ] || return 1
-	if [ "$_notice_mode" = "pending" ]; then
-		# Dedicated prediction round (v2) counts its own 48 games, so an
-		# existing improvement batch or a running improvement does not make
-		# the public promise wrong.
-		return 0
-	fi
 	[ "${current_acc_count:-0}" -eq 0 ] 2>/dev/null || return 1
 	[ "${improve_status:-}" != "running" ] || return 1
 	[ ! -f "${IMPROVE_LOCK_FILE:-tmp/improve.lock}" ] || return 1
