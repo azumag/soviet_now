@@ -226,3 +226,52 @@ test('post-hold accepts bounded micro-motion without a second strict frame', () 
   assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
   assert.ok(observation.perception.reason.startsWith('stable-posthold'), observation.perception.reason);
 }));
+
+function postHoldObservationWithPieces(c, beforePieces, afterPieces) {
+  const initial = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  initial.pieces = beforePieces;
+  const second = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  second.pieces = beforePieces.map(p => ({ ...p }));
+  gateObservation(initial, c, 1000);
+  assert.equal(gateObservation(second, c, 2200).state, 'MOVE');
+  markHoldSent(c, 2500);
+  const after = state(piece(1), [piece(1), piece(2), piece(3)], 'detected-current');
+  after.pieces = afterPieces;
+  return gateObservation(after, c, 4500);
+}
+
+test('post-hold tolerates one added type-zero silhouette fragment', () => withPostHold(() => {
+  const c = calibration();
+  const settled = [piece(1, { x: 0, y: -4 }), piece(2, { x: 1, y: -4 })];
+  const withNoise = [
+    ...settled.map(p => ({ ...p })),
+    piece(0, { x: -1, y: -4, confidence: 0.9 }),
+  ];
+  const observation = postHoldObservationWithPieces(c, settled, withNoise);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.ok(observation.perception.reason.startsWith('stable-posthold'), observation.perception.reason);
+}));
+
+test('post-hold tolerates one disappearing low-confidence fragment', () => withPostHold(() => {
+  const c = calibration();
+  const settled = [piece(1, { x: 0, y: -4 }), piece(2, { x: 1, y: -4 })];
+  const before = [
+    ...settled.map(p => ({ ...p })),
+    piece(3, { x: -1, y: -4, confidence: 0.5 }),
+  ];
+  const observation = postHoldObservationWithPieces(c, before, settled);
+  assert.equal(observation.state, 'MOVE', JSON.stringify(observation.perception));
+  assert.ok(observation.perception.reason.startsWith('stable-posthold'), observation.perception.reason);
+}));
+
+test('post-hold still rejects an added high-confidence piece', () => withPostHold(() => {
+  const c = calibration();
+  const settled = [piece(1, { x: 0, y: -4 }), piece(2, { x: 1, y: -4 })];
+  const withExtra = [
+    ...settled.map(p => ({ ...p })),
+    piece(3, { x: -1, y: -4, confidence: 0.9 }),
+  ];
+  const observation = postHoldObservationWithPieces(c, settled, withExtra);
+  assert.equal(observation.state, 'DROP');
+  assert.equal(observation.perception.reason, 'board-moving');
+}));
