@@ -616,6 +616,10 @@ export ANALYZE_BOARD_MERGE_TOP_MODEL
 # ./set_toggle.sh ANALYZE_BOARD_WALL_CLAMP=1 (次ゲームから)。decide hash には映らない (analyzer_modes に記録)。
 ANALYZE_BOARD_WALL_CLAMP="${ANALYZE_BOARD_WALL_CLAMP:-0}"
 export ANALYZE_BOARD_WALL_CLAMP
+# issue #890: 端接触レーンの側方遮蔽を保守的に締切リスクへ反映する (1=有効/既定, 0=旧式)。
+# ./set_toggle.sh ANALYZE_BOARD_EDGE_OCCLUSION=0 (次ゲームから)。decide hash には映らない (analyzer_modes に記録)。
+ANALYZE_BOARD_EDGE_OCCLUSION="${ANALYZE_BOARD_EDGE_OCCLUSION:-1}"
+export ANALYZE_BOARD_EDGE_OCCLUSION
 # インターリーブ A/B (strategy/ab_interleave.sh): 代替戦略ファイルを指定すると試合ごとに root(A)/代替(B) を
 # SOREN_AB_PATTERN (既定 ABBA) で交互実行する。開始/終了は tools/ab_ctl.sh。空 = 無効 (既定)。
 SOREN_AB_ALT_STRATEGY="${SOREN_AB_ALT_STRATEGY:-}"

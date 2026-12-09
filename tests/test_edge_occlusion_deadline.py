@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import unittest
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -84,6 +85,11 @@ class EdgeOcclusionDeadlineTests(unittest.TestCase):
         row = results[0]
         self.assertFalse(row["edge_occlusion_applied"])
         self.assertFalse(row["crosses_deadline"])
+
+    def test_safety_valve_is_wired_to_runtime_toggles(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("core/config.sh", "core/runtime_toggles.sh", "set_toggle.sh"):
+            self.assertIn("ANALYZE_BOARD_EDGE_OCCLUSION", (root / rel).read_text())
 
 
 class EdgeOcclusionHistoryRecordTests(unittest.TestCase):
