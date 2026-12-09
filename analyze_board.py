@@ -761,6 +761,94 @@ def get_deadline_landing_y(drop_x, drop_r, pieces, deadline_radii, drop_type=0):
     return landing_y
 
 
+# issue #890: a first hit near the horizontal edge of its support can glance or
+# roll onto a neighbouring stack.  Only that edge band gets a bounded lateral
+# occlusion envelope; widening every lane would recreate the over-conservative
+# deadline fallback failure mode.
+EDGE_OCCLUSION_EDGE_MARGIN = 0.12
+EDGE_OCCLUSION_LATERAL_PAD = 0.20
+
+
+def edge_occlusion_mode():
+    """ANALYZE_BOARD_EDGE_OCCLUSION: 1=edge-hit lateral occlusion risk (default), 0=off."""
+    raw = str(os.environ.get("ANALYZE_BOARD_EDGE_OCCLUSION", "1") or "").strip().lower()
+    if raw in ("0", "false", "off", "no"):
+        return 0
+    return 1
+
+
+def get_edge_occlusion_landing_info(drop_x, drop_r, pieces, deadline_radii, drop_type=0):
+    """Return a bounded conservative landing estimate for edge first-hits.
+
+    The exact column model is kept as the primary estimate.  When its first
+    support is contacted within EDGE_OCCLUSION_EDGE_MARGIN of the horizontal
+    edge, this function re-scans only a small lateral envelope and reports the
+    highest support surface inside it.  The result is a risk input, not a
+    replacement for the merge/contact ``landing_hit_id`` contract.
+    """
+    inactive = {
+        "applied": False,
+        "landing_y": None,
+        "hit_id": None,
+        "support_hit_id": None,
+        "edge_clearance": None,
+    }
+    if edge_occlusion_mode() != 1:
+        return dict(inactive)
+    try:
+        _, support_hit_id = get_landing_info(drop_x, drop_r, pieces, deadline_radii, drop_type)
+        if support_hit_id is None:
+            return dict(inactive)
+        support = next((p for p in pieces if p.get("id") == support_hit_id), None)
+        if support is None:
+            return dict(inactive)
+        drop_info = (deadline_radii or {}).get(drop_type, {})
+        drop_horiz = float(drop_info.get("horiz", drop_r * COLLISION_POLY_FACTOR))
+        drop_bottom = float(drop_info.get("bottom", drop_r))
+        support_horiz = float(piece_deadline_horiz_radius(support, deadline_radii))
+        reach = drop_horiz + support_horiz
+        dx = abs(float(drop_x) - float(support.get("x", 0.0) or 0.0))
+        edge_clearance = reach - dx
+        if not all(math.isfinite(v) for v in (reach, dx, edge_clearance, drop_bottom)):
+            return dict(inactive)
+        if edge_clearance < 0.0 or edge_clearance > EDGE_OCCLUSION_EDGE_MARGIN:
+            return dict(inactive)
+
+        widened_drop_horiz = drop_horiz + EDGE_OCCLUSION_LATERAL_PAD
+        landing_y = FLOOR_Y + drop_bottom
+        hit_id = None
+        _arc = landing_arc_mode() in (1, 3)
+        for piece in pieces:
+            piece_horiz = piece_deadline_horiz_radius(piece, deadline_radii)
+            piece_dx = abs(float(drop_x) - float(piece.get("x", 0.0) or 0.0))
+            piece_reach = widened_drop_horiz + piece_horiz
+            if piece_dx >= piece_reach:
+                continue
+            piece_top = piece_deadline_top_radius(piece, deadline_radii)
+            if _arc:
+                r_v = piece_top + drop_bottom
+                if piece_reach > 1e-9:
+                    ratio = max(0.0, 1.0 - (piece_dx * piece_dx) / (piece_reach * piece_reach))
+                    dy = r_v * math.sqrt(ratio)
+                else:
+                    dy = r_v
+            else:
+                dy = piece_top + drop_bottom
+            collision_y = float(piece.get("y", FLOOR_Y) or FLOOR_Y) + dy
+            if collision_y > landing_y:
+                landing_y = collision_y
+                hit_id = piece.get("id")
+        return {
+            "applied": True,
+            "landing_y": landing_y,
+            "hit_id": hit_id,
+            "support_hit_id": support_hit_id,
+            "edge_clearance": edge_clearance,
+        }
+    except Exception:
+        return dict(inactive)
+
+
 WALL_CLAMP_PAD = 0.30
 
 
@@ -1004,6 +1092,9 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         ly, hit_id = get_landing_info(x, next_r, pieces, eff_radii, next_type)
         # デッドライン判定用: ポリゴン補正で着地予測（crosses_deadline の偽陽性を抑制）
         ly_poly = get_deadline_landing_y(x, next_r, pieces, deadline_eff_radii, next_type)
+        edge_occlusion = get_edge_occlusion_landing_info(
+            x, next_r, pieces, deadline_eff_radii, next_type
+        )
 
         # ポリゴン形状によるドリフト推定
         drift_x, drift_unc = estimate_polygon_drift(
@@ -1161,10 +1252,18 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
             if _merge_top_mode == 1
             else (min(legacy_merge_top_candidates) if legacy_merge_top_candidates else None)
         )
+        edge_occlusion_top_after_drop = (
+            float(edge_occlusion["landing_y"]) + next_top_r
+            if edge_occlusion.get("applied") and edge_occlusion.get("landing_y") is not None
+            else None
+        )
         risk_top_after_drop = max(
             top_after_drop,
             edge_vertical_top_y if edge_vertical_top_y is not None else top_after_drop,
             _risk_merge_top if _risk_merge_top is not None else top_after_drop,
+            edge_occlusion_top_after_drop
+            if edge_occlusion_top_after_drop is not None
+            else top_after_drop,
         )
         # v729 NOTE: 較正値は min(legacy, ·) で旧式を上限とするため、旧式より高い値は決して出ない
         # (299,798 候補で 0 件)。下の「過剰フラグ化 → DEADLINE_FALLBACK 嵐」は構造的に再発しない。
@@ -1248,6 +1347,18 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                     "wall_rotation_risk": wall_rotation_risk,
                     "wall_clearance": round(wall_clearance, 3),
                     "risk_top_y_after_drop": round(risk_top_after_drop, 3),
+                    "edge_occlusion_applied": bool(edge_occlusion.get("applied")),
+                    "edge_occlusion_support_hit_id": edge_occlusion.get("support_hit_id"),
+                    "edge_occlusion_hit_id": edge_occlusion.get("hit_id"),
+                    "edge_occlusion_edge_clearance": round(edge_occlusion["edge_clearance"], 3)
+                    if edge_occlusion.get("edge_clearance") is not None
+                    else None,
+                    "edge_occlusion_landing_y": round(edge_occlusion["landing_y"], 3)
+                    if edge_occlusion.get("landing_y") is not None
+                    else None,
+                    "edge_occlusion_top_y_after_drop": round(edge_occlusion_top_after_drop, 3)
+                    if edge_occlusion_top_after_drop is not None
+                    else None,
                     "merge_result_top_y": round(merge_result_top_y, 3)
                     if merge_result_top_y is not None
                     else None,

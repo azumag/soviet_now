@@ -795,6 +795,12 @@ def _analyzer_modes_for_record():
             "merge_top_model": int(_merge_top_model_mode()),
             "wall_clamp": int(_wall_clamp_mode()),
         }
+        try:  # edge occlusion envelope (issue #890)。古い analyze_board には無い。
+            from analyze_board import edge_occlusion_mode
+
+            modes["edge_occlusion"] = int(edge_occlusion_mode())
+        except Exception:
+            pass
         try:  # 着地モデル (ANALYZE_BOARD_LANDING_ARC)。古い analyze_board には無い。
             from analyze_board import landing_arc_mode
 
