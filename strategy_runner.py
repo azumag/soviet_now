@@ -988,6 +988,24 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_risk_top_y_after_drop": round(float(chosen_result.get("risk_top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_merge_result_crosses_deadline": bool(chosen_result.get("merge_result_crosses_deadline", False)) if chosen_result else False,
         "decision_merge_result_top_y": round(float(chosen_result.get("merge_result_top_y", 0.0) or 0.0), 2) if chosen_result else None,
+        "decision_edge_occlusion": (
+            {
+                "applied": bool(chosen_result.get("edge_occlusion_applied")),
+                "support_hit_id": chosen_result.get("edge_occlusion_support_hit_id"),
+                "hit_id": chosen_result.get("edge_occlusion_hit_id"),
+                "edge_clearance": round(float(chosen_result["edge_occlusion_edge_clearance"]), 3)
+                if chosen_result.get("edge_occlusion_edge_clearance") is not None
+                else None,
+                "landing_y": round(float(chosen_result["edge_occlusion_landing_y"]), 3)
+                if chosen_result.get("edge_occlusion_landing_y") is not None
+                else None,
+                "top_y_after_drop": round(float(chosen_result["edge_occlusion_top_y_after_drop"]), 3)
+                if chosen_result.get("edge_occlusion_top_y_after_drop") is not None
+                else None,
+            }
+            if chosen_result and "edge_occlusion_applied" in chosen_result
+            else None
+        ),
         "deadline_safe_candidate_count": len([r for r in results if not r.get("crosses_deadline", False)]),
         "deadline_clean_candidate_count": deadline_clean_candidate_count,
         "deadline_candidate_count": len(results),

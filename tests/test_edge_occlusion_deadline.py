@@ -7,6 +7,8 @@ risk model must therefore re-evaluate that edge hit with a bounded lateral
 occlusion envelope instead of trusting the lower support top.
 """
 
+import io
+import json
 import os
 import sys
 import unittest
@@ -15,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import analyze_board as ab  # noqa: E402
+import strategy_runner  # noqa: E402
 
 
 NEXT_TYPE = 6
@@ -81,6 +84,62 @@ class EdgeOcclusionDeadlineTests(unittest.TestCase):
         row = results[0]
         self.assertFalse(row["edge_occlusion_applied"])
         self.assertFalse(row["crosses_deadline"])
+
+
+class EdgeOcclusionHistoryRecordTests(unittest.TestCase):
+    def _record(self, results):
+        analysis = {
+            "results": results,
+            "deadline": {
+                "deadline_y": ab.DEADLINE_Y,
+                "deadline_margin": 1.0,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+                "min_redline_time": 0.0,
+            },
+            "reactor": {"reactive_pairs": []},
+        }
+        game_state = {
+            "pieces": _pieces(),
+            "next": {"type": NEXT_TYPE, "r": NEXT_R},
+            "nextNext": {"type": 1, "r": ab.TYPE_RADII[1]},
+            "score": 0,
+        }
+        out = io.StringIO()
+        strategy_runner.record_turn(
+            out, 1, game_state, {"x": 0.0, "reason": "TEST"}, analysis, strategy_hash="test"
+        )
+        return json.loads(out.getvalue())
+
+    def test_record_turn_writes_chosen_edge_occlusion_trace(self):
+        results, _ = ab.analyze_drops(
+            _pieces(), NEXT_TYPE, NEXT_R, {}, sample_xs_override=[0.0]
+        )
+        row = results[0]
+        record = self._record(results)
+        trace = record["decision_edge_occlusion"]
+        self.assertEqual(
+            trace,
+            {
+                "applied": True,
+                "support_hit_id": row["edge_occlusion_support_hit_id"],
+                "hit_id": row["edge_occlusion_hit_id"],
+                "edge_clearance": row["edge_occlusion_edge_clearance"],
+                "landing_y": row["edge_occlusion_landing_y"],
+                "top_y_after_drop": row["edge_occlusion_top_y_after_drop"],
+            },
+        )
+
+    def test_record_turn_keeps_legacy_analysis_without_edge_trace_empty(self):
+        results, _ = ab.analyze_drops(
+            _pieces(), NEXT_TYPE, NEXT_R, {}, sample_xs_override=[0.0]
+        )
+        legacy = [dict(results[0])]
+        for key in list(legacy[0]):
+            if key.startswith("edge_occlusion_"):
+                legacy[0].pop(key)
+        record = self._record(legacy)
+        self.assertIsNone(record["decision_edge_occlusion"])
 
 
 if __name__ == "__main__":
