@@ -1070,85 +1070,6 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             or 999.0
         )
 
-    # docich#6097: 「安全な代替が存在するのに死活的併合で超過」を許さない。
-    # 死活的（DESPERATE）宣言は候補が無いときの最終手段であり、deadline 内に
-    # 着地できる別候補があるなら通常の安全弁へ落とす（turn76: x=3.0 top=3.215 が
-    # 存在したのに x=-0.043 top=3.77 を選び deadline を割った）。
-    _safe_alternative_exists = any(
-        isinstance(r, dict)
-        and not r.get("crosses_deadline", False)
-        and not r.get("merge_result_crosses_deadline", False)
-        and _early_risk_top(r) <= deadline_y
-        and abs(float(r.get("x", 0.0) or 0.0) - chosen_x) > 1e-9
-        for r in results
-    )
-
-    # v747 ENDGAME_MERGE_FIRST: 戦略が DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、かつ理由に
-    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、併合後も deadline を
-    # 超えない場合に限り、落下ピースの超過フラグを理由に差し戻さない
-    # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
-    # docich#6097: merge_result_crosses_deadline=True は「併合が成立しても超過する」
-    # 証拠なので免除しない。死活的併合も、deadline 内に代替候補がある場合は免除しない。
-    if (
-        strategy_module is not None
-        and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
-        and (
-            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING")
-             and chosen.get("merge_grade", "NO") == "DIRECT"
-             and not chosen.get("merge_result_crosses_deadline", False))
-            # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
-            # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
-            # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
-            or (reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
-                and not _safe_alternative_exists)
-        )
-    ):
-        return decision
-    deadline_buffer_y = deadline_y - 0.75
-    deadline = analysis.get("deadline", {}) if isinstance(analysis, dict) else {}
-    current_top_edge_y = float(deadline.get("top_edge_y", -5.0) or -5.0)
-    deadline_crossed = bool(deadline.get("deadline_crossed", False))
-    danger_piece_count = int(deadline.get("danger_piece_count", 0) or 0)
-
-    grade_rank = {"DIRECT": 0, "NEAR": 1, "FAR": 2, "NO": 3}
-
-    def risk_top(r):
-        return float(
-            r.get(
-                "risk_top_y_after_drop",
-                r.get("top_y_after_drop", r.get("landing_y", 999.0)),
-            )
-            or 999.0
-        )
-
-    def rank_candidate(r):
-        grade = r.get("merge_grade", "NO")
-        return (
-            grade_rank.get(grade, 9),
-            risk_top(r),
-            abs(float(r.get("x", 0.0) or 0.0)),
-        )
-
-    crossing_xs = [
-        float(r.get("x", 0.0) or 0.0)
-        for r in results
-        if isinstance(r, dict) and r.get("crosses_deadline", False)
-    ]
-
-    def cliff_dx(r):
-        """Nearest deadline-crossing candidate column distance.
-
-        The analyzer evaluates each drop x as a static column, so a safe
-        candidate on a narrow shelf next to a crossing column can still be
-        lost to drift/edge contact (soren-deadline-e3f304e1901c385e2b76:
-        x=2.85 predicted safe on support 152 but settled on the tall stack).
-        Used only as a tie-break so equal-risk safe picks prefer clearance.
-        """
-        if not crossing_xs:
-            return float("inf")
-        x = float(r.get("x", 0.0) or 0.0)
-        return min(abs(x - cx) for cx in crossing_xs)
-
     next_type = 0
     try:
         next_type = int(((game_state or {}).get("next") or {}).get("type", 0) or 0)
@@ -1229,6 +1150,98 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         if option.get("wall_rotation_risk") and edge_top is not None and edge_top >= deadline_y:
             return None
         return (option_geom_top, option)
+
+
+    # docich#6097: 「安全な代替が存在するのに死活的併合で超過」を許さない。
+    # 死活的（DESPERATE）宣言は候補が無いときの最終手段であり、deadline 内に
+    # 着地できる別候補があるなら通常の安全弁へ落とす（turn76: x=3.0 top=3.215 が
+    # 存在したのに x=-0.043 top=3.77 を選び deadline を割った）。
+    _safe_alternative_exists = any(
+        isinstance(r, dict)
+        and not r.get("crosses_deadline", False)
+        and not r.get("merge_result_crosses_deadline", False)
+        and _early_risk_top(r) <= deadline_y
+        and abs(float(r.get("x", 0.0) or 0.0) - chosen_x) > 1e-9
+        for r in results
+    )
+    # The analyzer's crossing bit is conservative in both directions.  A
+    # crossing-labelled NO lane can still be a real deadline-legal landing;
+    # count it here so the DESPERATE exemption cannot bypass the later
+    # geometry escape before the safety pass even starts (2026-12-09 turn88).
+    def geometric_safe_alternative_exists():
+        return any(
+            abs(float(r.get("x", 0.0) or 0.0) - chosen_x) > 1e-9
+            and geometry_deadline_legal_no_merge(r) is not None
+            for r in results
+            if isinstance(r, dict)
+        )
+
+    # v747 ENDGAME_MERGE_FIRST: 戦略が DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、かつ理由に
+    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、併合後も deadline を
+    # 超えない場合に限り、落下ピースの超過フラグを理由に差し戻さない
+    # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
+    # docich#6097: merge_result_crosses_deadline=True は「併合が成立しても超過する」
+    # 証拠なので免除しない。死活的併合も、deadline 内に代替候補がある場合は免除しない。
+    if (
+        strategy_module is not None
+        and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
+        and (
+            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING")
+             and chosen.get("merge_grade", "NO") == "DIRECT"
+             and not chosen.get("merge_result_crosses_deadline", False))
+            # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
+            # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
+            # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
+            or (reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
+                and not _safe_alternative_exists
+                and not geometric_safe_alternative_exists())
+        )
+    ):
+        return decision
+    deadline_buffer_y = deadline_y - 0.75
+    deadline = analysis.get("deadline", {}) if isinstance(analysis, dict) else {}
+    current_top_edge_y = float(deadline.get("top_edge_y", -5.0) or -5.0)
+    deadline_crossed = bool(deadline.get("deadline_crossed", False))
+    danger_piece_count = int(deadline.get("danger_piece_count", 0) or 0)
+
+    grade_rank = {"DIRECT": 0, "NEAR": 1, "FAR": 2, "NO": 3}
+
+    def risk_top(r):
+        return float(
+            r.get(
+                "risk_top_y_after_drop",
+                r.get("top_y_after_drop", r.get("landing_y", 999.0)),
+            )
+            or 999.0
+        )
+
+    def rank_candidate(r):
+        grade = r.get("merge_grade", "NO")
+        return (
+            grade_rank.get(grade, 9),
+            risk_top(r),
+            abs(float(r.get("x", 0.0) or 0.0)),
+        )
+
+    crossing_xs = [
+        float(r.get("x", 0.0) or 0.0)
+        for r in results
+        if isinstance(r, dict) and r.get("crosses_deadline", False)
+    ]
+
+    def cliff_dx(r):
+        """Nearest deadline-crossing candidate column distance.
+
+        The analyzer evaluates each drop x as a static column, so a safe
+        candidate on a narrow shelf next to a crossing column can still be
+        lost to drift/edge contact (soren-deadline-e3f304e1901c385e2b76:
+        x=2.85 predicted safe on support 152 but settled on the tall stack).
+        Used only as a tie-break so equal-risk safe picks prefer clearance.
+        """
+        if not crossing_xs:
+            return float("inf")
+        x = float(r.get("x", 0.0) or 0.0)
+        return min(abs(x - cx) for cx in crossing_xs)
 
     def risky_merge_result_deadline(r):
         return (

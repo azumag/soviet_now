@@ -215,6 +215,53 @@ class DeadlineGeometryEscapeTests(unittest.TestCase):
         self.assertAlmostEqual(float(out["x"]), 0.85, places=3)
         self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
 
+    def test_desperate_open_twin_does_not_bypass_a_geometric_deadline_escape(self):
+        # 2026-12-09 12:55:54 JST / monitor line 3647.  The analyzer still
+        # labelled every landing unsafe, so the early OPEN_TWIN_MERGE_DESPERATE
+        # exemption returned x=-2.606 unchanged even though independent circle
+        # geometry proves x=3.0 lands at top 3.237 (< deadline 3.38).
+        import json
+
+        fixture_path = os.path.join(
+            ROOT, "tests", "fixtures", "deadline_desperate_open_twin_turn88_20261209.json"
+        )
+        with open(fixture_path, encoding="utf-8") as stream:
+            fixture = json.load(stream)
+        board = {
+            "pieces": fixture["pieces"],
+            "next": fixture["next"],
+            "nextNext": fixture["nextNext"],
+        }
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 3.43,
+                "deadline_crossed": True,
+                "danger_piece_count": 1,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [
+                _candidate(-2.606, 4.55, True),
+                _candidate(3.0, 4.60, True),
+            ],
+        }
+
+        class _Strategy:
+            DEADLINE_ALLOW_DIRECT_CROSS = True
+
+        out = sr.enforce_deadline_safety(
+            {
+                "x": fixture["logged_decision_x"],
+                "reason": fixture["logged_reason"],
+            },
+            analysis,
+            board,
+            _Strategy,
+        )
+        self.assertAlmostEqual(float(out["x"]), fixture["geometric_escape_x"], places=3)
+        self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
+
+
 
 if __name__ == "__main__":
     unittest.main()

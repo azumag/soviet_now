@@ -225,7 +225,13 @@ class DeadlinePostconditionOrderTests(unittest.TestCase):
     def test_desperate_merge_without_any_clean_lane_keeps_its_exemption(self):
         # Without a deadline-clean alternative the desperate merge is the
         # intended last resort and must still be honoured unchanged.
-        pieces = [{"id": 1, "type": 12, "x": 0.0, "y": 1.0, "r": 1.068}]
+        pieces = [
+            {"id": 1, "type": 12, "x": 0.0, "y": 1.0, "r": 1.068},
+            # The exemption test must have no clean lane under either the
+            # analyzer or the newer independent circle-geometry check.  Close
+            # the otherwise open x=3 floor lane with a tall support.
+            {"id": 2, "type": 12, "x": 3.0, "y": 2.5, "r": 1.068},
+        ]
         for idx in range(32):
             pieces.append({
                 "id": 100 + idx,
