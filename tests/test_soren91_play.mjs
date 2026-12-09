@@ -146,6 +146,48 @@ test('empty HOLD needs explicit evidence, not missing image detection', () => {
   const b = board([piece(5, 1)], piece(1), { hold: null, nextPieces: [piece(1), piece(5)], canHold: true });
   assert.equal(decide(b).hold, false); assert.equal(decide({ ...b, holdKnownEmpty: true }).hold, true);
 });
+test('safe clearance alone does not trigger HOLD for a merely smaller piece', () => {
+  const current = piece(4);
+  const b = board([], current, {
+    hold: piece(2), canHold: true, nextPieces: [current, piece(1)],
+  });
+  const d = decide(b);
+  assert.equal(d.diagnostics.pathRisk, 0, JSON.stringify(d));
+  assert.equal(d.hold, false, JSON.stringify(d));
+});
+test('danger-zone clearance improvement still permits HOLD', () => {
+  const pieces = [
+    [7, 2.4493, -4.441], [8, -1.439, -4.34], [5, -1.9176, -3.3785],
+    [9, 0.3519, -4.254], [2, 1.9758, -3.774], [2, 0.2511, -3.2541],
+    [1, 0.2352, -2.7883], [7, -1.6739, -2.4365], [10, -0.315, -1.8905],
+    [9, 0.7386, -0.697], [8, 1.0584, 0.6722], [9, 1.5631, 1.9845],
+  ].map(([type, x, y]) => piece(type, x, y));
+  const current = piece(9);
+  const b = board(pieces, current, {
+    hold: piece(5), canHold: true, nextPieces: [current, piece(2), piece(3)],
+  });
+  const normal = decide({ ...b, canHold: false });
+  const held = decide(b);
+  assert.equal(normal.diagnostics.pathRisk, 1, JSON.stringify(normal));
+  assert.equal(held.diagnostics.pathRisk, 1, JSON.stringify(held));
+  assert.ok(held.diagnostics.minFutureClearance > normal.diagnostics.minFutureClearance + 0.18,
+    JSON.stringify({ normal: normal.diagnostics, held: held.diagnostics }));
+  assert.equal(held.hold, true, JSON.stringify(held));
+});
+test('swap comparison preserves the reserve value of the already-held piece', () => {
+  const pieces = [
+    [6, 0.4567, -4.53], [6, -1.2956, -4.53],
+    [4, -2.1324, -4.3809], [8, -0.9596, -3.4511],
+  ].map(([type, x, y]) => piece(type, x, y));
+  const current = piece(10);
+  const b = board(pieces, current, {
+    hold: piece(5), canHold: true, nextPieces: [current, piece(3), piece(7)],
+  });
+  // The raw plan improvement is only 14.22, just over the old one-sided +14
+  // hysteresis. Counting the type-5 piece already in HOLD (reserve value 2)
+  // on the no-swap side makes this marginal size/shape trade insufficient.
+  assert.equal(decide(b).hold, false, JSON.stringify(decide(b)));
+});
 test('same-type HOLD is not spent on a tie', () => assert.equal(decide(board([], piece(1), { canHold: true, hold: piece(1) })).hold, false));
 test('reject missing/current fallback instead of blind center click', () => {
   assert.throws(() => decide(board([], null)));

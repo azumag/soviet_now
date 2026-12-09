@@ -77,6 +77,7 @@ export function summarizeGame(rows, summary = null) {
   let terminalEscapes = 0;
   let risk2 = 0;
   let holds = 0;
+  let canHoldFalseRows = 0;
   let lossOverlayFrames = 0;
   let maxType = 0;
   let finalTop = -5;
@@ -86,6 +87,9 @@ export function summarizeGame(rows, summary = null) {
     const name = state.state ?? 'unknown';
     states[name] = (states[name] ?? 0) + 1;
     if (state.lossOverlay === true) lossOverlayFrames += 1;
+    // HOLD itself returns to observation before history write; the following
+    // canHold=false drop row is the persisted proxy for one completed HOLD use.
+    if (state.canHold === false) canHoldFalseRows += 1;
     let detection = null;
     if (typeof state.currentDetection === 'string') {
       detections[state.currentDetection] = (detections[state.currentDetection] ?? 0) + 1;
@@ -143,6 +147,8 @@ export function summarizeGame(rows, summary = null) {
     terminalEscapes,
     risk2,
     holds,
+    canHoldFalseRows,
+    holdProxyRate: rows.length > 0 ? round(canHoldFalseRows / rows.length) : 0,
     lossOverlayFrames,
     maxType,
     finalTop: round(finalTop),
@@ -186,11 +192,11 @@ function mergeDetectionStats(target, source) {
 export function summarizeGames(games) {
   const ranks = games.map(game => game.rank).filter(Number.isSafeInteger).sort((a, b) => a - b);
   const totals = games.reduce((acc, game) => {
-    for (const key of ['turns', 'moves', 'escapes', 'terminalEscapes', 'risk2', 'holds', 'lossOverlayFrames']) {
+    for (const key of ['turns', 'moves', 'escapes', 'terminalEscapes', 'risk2', 'holds', 'canHoldFalseRows', 'lossOverlayFrames']) {
       acc[key] += game[key];
     }
     return acc;
-  }, { turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, lossOverlayFrames: 0 });
+  }, { turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, canHoldFalseRows: 0, lossOverlayFrames: 0 });
   const detectionStats = games.reduce((acc, game) => mergeDetectionStats(acc, game.detectionStats), {});
   const typeEvidenceStats = games.reduce((acc, game) => mergeTypeEvidenceStats(acc, game.typeEvidenceStats), {});
   const typeEvidence = games.reduce((acc, game) => {
@@ -227,6 +233,7 @@ export function summarizeGames(games) {
     mergeDecisions,
     mergeRate: decisions > 0 ? round(mergeDecisions / decisions) : 0,
     escapeRate: decisions > 0 ? round(totals.escapes / decisions) : 0,
+    holdProxyRate: totals.turns > 0 ? round(totals.canHoldFalseRows / totals.turns) : 0,
     // Negative means more drops produced a better (lower) rank. Recorded as a
     // signal only: the sample is small and opponents differ per round.
     turnsRankCorrelation: pearson(ranked.map(game => game.turns), ranked.map(game => game.rank)),
@@ -289,12 +296,12 @@ function formatCountMap(object) {
 
 function formatTable(result) {
   const lines = [];
-  const header = ['game', 'rank', 'turns', 'moves', 'escapes', 'terminal', 'risk2', 'holds', 'maxType', 'cadenceMs'];
+  const header = ['game', 'rank', 'turns', 'moves', 'escapes', 'terminal', 'risk2', 'holds', 'canHoldFalse', 'maxType', 'cadenceMs'];
   lines.push(header.join('\t'));
   for (const game of result.perGame) {
     lines.push([
       game.game ?? '?', game.rank ?? '?', game.turns, game.moves, game.escapes,
-      game.terminalEscapes, game.risk2, game.holds, game.maxType, game.medianMs ?? '?',
+      game.terminalEscapes, game.risk2, game.holds, game.canHoldFalseRows, game.maxType, game.medianMs ?? '?',
     ].join('\t'));
   }
   const t = result.totals;
@@ -302,6 +309,7 @@ function formatTable(result) {
   lines.push(`games=${result.games} rank_p50=${result.rankP50 ?? 'n/a'} turns=${t.turns} `
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
+    + `can_hold_false_rows=${t.canHoldFalseRows} hold_proxy_rate=${result.holdProxyRate} `
     + `median_interval_ms=${result.medianDropIntervalMs ?? 'n/a'} `
     + `turns_rank_corr=${result.turnsRankCorrelation ?? 'n/a'} `
     + `merge_decisions=${result.mergeDecisions} merge_rate=${result.mergeRate}`);
