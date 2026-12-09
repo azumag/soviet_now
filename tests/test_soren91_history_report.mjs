@@ -61,6 +61,22 @@ test('a game summary separates moves, fallback drops and terminal drops', () => 
   assert.deepEqual(game.states, { MOVE: 2, DROP: 1 });
 });
 
+test('canHold=false rows are reported as a HOLD frequency reference', () => {
+  const move = { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } };
+  const rows = [
+    { turn: 0, state: { state: 'MOVE', pieces: [], canHold: true }, decision: move },
+    { turn: 1, state: { state: 'MOVE', pieces: [], canHold: false }, decision: move },
+    { turn: 2, state: { state: 'MOVE', pieces: [], canHold: true }, decision: move },
+    { turn: 3, state: { state: 'MOVE', pieces: [], canHold: false }, decision: move },
+  ];
+  const game = summarizeGame(rows, { gameNumber: 1, turns: 4 });
+  assert.equal(game.canHoldFalseRows, 2);
+  assert.equal(game.holdProxyRate, 0.5);
+  const aggregate = summarizeGames([game]);
+  assert.equal(aggregate.totals.canHoldFalseRows, 2);
+  assert.equal(aggregate.holdProxyRate, 0.5);
+});
+
 test('a missing or malformed summary never invents a rank', () => {
   const rows = [{ turn: 0, state: { state: 'MOVE', pieces: [] }, decision: { x: 0, reason: 'structured-stack; risk=0' } }];
   assert.equal(summarizeGame(rows).rank, null);
@@ -97,7 +113,8 @@ test('directory aggregation joins summaries by game number and ignores truncated
   assert.equal(result.perGame[0].risk2, 1);
   assert.equal(result.perGame[1].rank, null);
   assert.deepEqual(result.totals, {
-    turns: 4, moves: 3, escapes: 1, terminalEscapes: 1, risk2: 1, holds: 0, lossOverlayFrames: 1,
+    turns: 4, moves: 3, escapes: 1, terminalEscapes: 1, risk2: 1, holds: 0,
+    canHoldFalseRows: 0, lossOverlayFrames: 1,
   });
   assert.equal(result.escapeRate, 0.25);
   assert.deepEqual(result.detections, { 'detected-current': 1 });
@@ -114,7 +131,7 @@ test('table output includes detection totals and their decision breakdown', () =
   writeFileSync(join(history, 'game_0001.jsonl'), [
     row(0, { state: 'MOVE', currentDetection: 'detected-current', pieces: [] },
       { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
-    row(1, { state: 'MOVE', currentDetection: 'ambiguous-flag', pieces: [] },
+    row(1, { state: 'MOVE', currentDetection: 'ambiguous-flag', pieces: [], canHold: false },
       { x: 1, reason: 'structured-stack; risk=2', diagnostics: { risk: 2 } }),
     row(2, { state: 'DROP', currentDetection: 'ambiguous-flag', pieces: [] },
       { x: 0, reason: 'recognition-hold-fallback' }),
@@ -124,6 +141,7 @@ test('table output includes detection totals and their decision breakdown', () =
 
   const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
   assert.ok(output.includes('merge_decisions=0 merge_rate=0'), output);
+  assert.ok(output.includes('can_hold_false_rows=1 hold_proxy_rate=0.25'), output);
   assert.ok(output.includes('detections=ambiguous-flag:2,detected-current:1'), output);
   assert.ok(output.includes('type_evidence=none'), output);
   assert.ok(output.includes('type_evidence_breakdown=none'), output);
@@ -191,7 +209,8 @@ test('aggregation of zero games reports null rank and zero totals', () => {
   assert.equal(result.rankP50, null);
   assert.equal(result.escapeRate, 0);
   assert.deepEqual(result.totals, {
-    turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, lossOverlayFrames: 0,
+    turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0,
+    canHoldFalseRows: 0, lossOverlayFrames: 0,
   });
   assert.deepEqual(result.detections, {});
   assert.deepEqual(result.detectionStats, {});

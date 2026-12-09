@@ -672,9 +672,12 @@ export function decide(boardState) {
       // material. Keep a meaningful hysteresis so tiny heuristic noise does not
       // burn HOLD, while allowing it to escape a worse future risk tier.
       const holdValue = result.value + reserveValue(current, pieces);
-      const normalValue = normal.value;
+      // An occupied HOLD slot is reserve material on both sides of the swap:
+      // keeping it in place must count the same as replacing it with current.
+      const normalValue = normal.value + (boardState.hold ? reserveValue(held, pieces) : 0);
       const betterRisk = result.pathRisk < normal.pathRisk
-        || (result.pathRisk === normal.pathRisk && result.minClearance > normal.minClearance + 0.18);
+        || (normal.pathRisk > 0 && result.pathRisk === normal.pathRisk
+          && result.minClearance > normal.minClearance + 0.18);
       const betterPlan = result.pathRisk === normal.pathRisk && holdValue > normalValue + 14
         && (result.pathRisk !== 2 || result.minClearance >= normal.minClearance);
       if (held.type !== current.type && (betterRisk || betterPlan)) {
