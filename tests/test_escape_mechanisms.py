@@ -10076,8 +10076,8 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         self.assertFalse(event["has_lower_alternative"])
         self.assertIsNone(event["best_merge_alternative"])
 
-    def test_deadline_monitor_still_flags_merge_alternative_at_different_x(self):
-        """別xの併合機会(実topより低い)は引き続き inappropriate にする。"""
+    def test_deadline_monitor_merge_alternative_at_different_x_is_telemetry_only(self):
+        """別xの併合機会(実topより低い)でも、締切内着地代替が無ければ inappropriate にしない。"""
         import deadline_misplacement_monitor as monitor
 
         prev = {
@@ -10112,7 +10112,7 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         event = monitor.evaluate_transition(prev, curr)
 
         self.assertIsNotNone(event)
-        self.assertEqual(event["status"], "inappropriate")
+        self.assertEqual(event["status"], "appropriate")
         self.assertTrue(event["has_merge_alternative"])
         self.assertTrue(event["merge_alternative_improves_top"])
         self.assertFalse(event["has_lower_alternative"])
