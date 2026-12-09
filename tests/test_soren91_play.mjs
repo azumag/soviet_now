@@ -207,6 +207,26 @@ test('image: an isolated radius-only circle keeps size type evidence', () => {
   assert.equal(ps[0].typeEvidence, 'radius-only');
   assert.ok(ps[0].typeConfidence > 0.6, JSON.stringify(ps));
 });
+
+test('image: a dark silhouette with colour fragments remains one untyped obstacle', () => {
+  const im = image(), c = cal();
+  const cx = 625, cy = 550, rx = 55, ry = 40;
+  for (let y = cy - ry; y <= cy + ry; y++) {
+    for (let x = cx - rx; x <= cx + rx; x++) {
+      if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1) continue;
+      const i = (y * im.w + x) * 4;
+      im.data[i] = im.data[i + 1] = im.data[i + 2] = 0;
+    }
+  }
+  disc(im, cx + 12, cy - 4, 8, [230, 190, 30]);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].type, 0, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'untyped-silhouette');
+  assert.equal(ps[0].typeConfidence, 0);
+  assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
+});
 test('image: multicolour flag fragments form one circle', () => {
   const im = image(), c = cal(); disc(im, 625, 550, 19, (_x, y) => y < 550 ? [210, 50, 50] : [50, 100, 210]);
   const ps = detectPieces(im.data, im.w, im.h, c); assert.equal(ps.length, 1, JSON.stringify(ps));

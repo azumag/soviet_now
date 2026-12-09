@@ -620,6 +620,9 @@ function annotateTypeEvidence(records) {
     if (piece.recognitionSource === 'flag-template') {
       return { ...record, piece: { ...piece, typeEvidence: 'flag-template', typeConfidence: piece.confidence } };
     }
+    if (piece.type === 0) {
+      return { ...record, piece: { ...piece, typeEvidence: 'untyped-silhouette', typeConfidence: 0 } };
+    }
     return {
       ...record,
       piece: {
@@ -715,21 +718,64 @@ function detectPieces(data, width, height, calibration, excludedPixels = null) {
     // not add that silhouette on top of the existing physical obstacle.
     const represented = overlap.filter(match =>
       match.count >= match.record.blob.sampledPixels.length * 0.85).map(match => match.record);
-    if (overlap.some(match => !represented.includes(match.record))) continue;
+    // Dark country sprites are mostly below the colour-blob scan threshold,
+    // while their small saturated details still become fragment records. When
+    // the connected silhouette is much larger than such an interior fragment,
+    // the fragment is evidence inside the silhouette, not a separate piece.
+    // Keep the conservative untyped obstacle instead of dropping the whole
+    // physical shape (2026-12-09: the large dark type-11-shaped piece in game
+    // 37 turn 2 disappeared from board geometry).
+    let darkPixels = 0;
+    for (const pixel of component.pixels) {
+      const i = pixel * 4;
+      if ((data[i] + data[i + 1] + data[i + 2]) / 3 < 28) darkPixels++;
+    }
+    const darkSilhouette = darkPixels / Math.max(1, component.pixelCount) >= 0.35;
+    const componentArea = Math.max(1, component.pixelCount);
+    const interiorFragments = new Set();
+    let touchesOutsideRecord = false;
+    for (const record of records) {
+      const b = blobBounds(record.blob);
+      const intersects = b.left < bounds.right && b.right >= bounds.left
+        && b.top < bounds.bottom && b.bottom >= bounds.top;
+      if (!intersects) continue;
+      const centerX = (b.left + b.right) / 2;
+      const centerY = (b.top + b.bottom) / 2;
+      const inside = centerX >= bounds.left && centerX < bounds.right
+        && centerY >= bounds.top && centerY < bounds.bottom;
+      const muchSmallerThanSilhouette = componentArea >= blobSampleArea(record.blob) * 3;
+      if (inside && muchSmallerThanSilhouette) interiorFragments.add(record);
+      else touchesOutsideRecord = true;
+    }
     const label = classifySpriteComponent(data, width, height, component);
     const radius = TYPE_RADII[label?.type];
     const known = radius && label.confidence >= 0.65 && !component.touchesBoundary
       && Math.abs(shape.measuredRadius - radius) <= radius * 0.45;
     if (known) {
-      for (const record of represented) records.splice(records.indexOf(record), 1);
+      if (overlap.some(match => !represented.includes(match.record) && !interiorFragments.has(match.record))) continue;
+      for (const record of new Set([...represented, ...interiorFragments])) {
+        const index = records.indexOf(record);
+        if (index >= 0) records.splice(index, 1);
+      }
       records.push({ blob, piece: { ...shape, type: label.type, r: radius,
         confidence: label.confidence, recognitionSource: 'flag-template' } });
-    } else if (overlap.length === 0 && !records.some(record => {
-      const b = blobBounds(record.blob);
-      return b.left < bounds.right && b.right >= bounds.left
-        && b.top < bounds.bottom && b.bottom >= bounds.top;
-    })) {
-      records.push({ blob, piece: { ...shape, confidence: Math.min(shape.confidence, 0.45) } });
+    } else if (darkSilhouette) {
+      if (touchesOutsideRecord) continue;
+      for (const record of interiorFragments) {
+        const index = records.indexOf(record);
+        if (index >= 0) records.splice(index, 1);
+      }
+      records.push({ blob, piece: { ...shape, type: 0, r: shape.measuredRadius,
+        confidence: Math.min(shape.confidence, 0.45) } });
+    } else {
+      if (overlap.some(match => !represented.includes(match.record))) continue;
+      if (overlap.length === 0 && !records.some(record => {
+        const b = blobBounds(record.blob);
+        return b.left < bounds.right && b.right >= bounds.left
+          && b.top < bounds.bottom && b.bottom >= bounds.top;
+      })) {
+        records.push({ blob, piece: { ...shape, confidence: Math.min(shape.confidence, 0.45) } });
+      }
     }
   }
   return annotateTypeEvidence(records).map(record => record.piece);
