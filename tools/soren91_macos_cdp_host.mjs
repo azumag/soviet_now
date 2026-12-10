@@ -400,6 +400,34 @@ export async function waitForStableCanvasGeometry(sampleFn, {
     await sleepFn(Math.max(0, Math.min(pollMs, deadline - now)));
   }
 }
+// The game URL shows up in /json/list before the page's <title> is parsed:
+// unityroom loads a blocking <script> ahead of it, so a single read came back
+// empty and every start failed (2026-12-10). Poll for the title instead. Only
+// an empty title, or an evaluation torn down by the navigation itself, is
+// retried; other errors surface, and an empty result at the deadline still
+// fails closed in the caller.
+export const TITLE_POLL_MS = 250;
+export const TITLE_TIMEOUT_MS = 30_000;
+
+export async function waitForPageTitle(page, {
+  pollMs = TITLE_POLL_MS,
+  timeoutMs = TITLE_TIMEOUT_MS,
+  sleepFn = sleep,
+  now = Date.now,
+} = {}) {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    let title = '';
+    try {
+      title = await page.title();
+    } catch (error) {
+      if (!/execution context was destroyed/i.test(String(error?.message))) throw error;
+    }
+    if (title || now() >= deadline) return title;
+    await sleepFn(pollMs);
+  }
+}
+
 // Crop rectangle in capture-frame pixels. The ScreenCaptureKit helper sets
 // SCStreamConfiguration.width/height to outerWidth/outerHeight and
 // scalesToFit=true, so every raw BGRA frame is already resampled into the same
@@ -1000,7 +1028,7 @@ export async function main(argv = process.argv.slice(2), { platform = process.pl
       } catch {}
     }
     console.error(`[cdp-host] content after calibration (best-effort): ${JSON.stringify(inner)} (content target ${options.contentWidth}x${options.contentHeight}, chromeTop=${options.chromeTop})`);
-    const windowTitle = await page.title();
+    const windowTitle = await waitForPageTitle(page);
     if (!windowTitle) throw new Error('page title is empty; cannot build a fail-closed window match');
     console.log(`SOREN91_CDP_HOST_WINDOW_TITLE=${JSON.stringify(windowTitle)}`);
     // Fail-closed offscreen proof (measured rect vs physical displays).
