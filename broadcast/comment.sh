@@ -4408,8 +4408,8 @@ RETRYCOMMENT
 
 			comments_talk="$attempt_talk"
 			comment_model_used="$attempt_model"
-			log "[COMMENT] コメント返し ${#comments_talk}字 → キュー追加: $queue_file (model=${comment_model_used:-unknown}, batch=${comment_batch_hash:-none}, attempt=${attempt}/${comment_retry_max})"
 			_cg_done_preview=$(printf '%s' "$comments_talk" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-120)
+			log "[COMMENT] コメント返し ${#comments_talk}字 → キュー追加: $queue_file (model=${comment_model_used:-unknown}, batch=${comment_batch_hash:-none}, attempt=${attempt}/${comment_retry_max}, preview=${_cg_done_preview})"
 			_write_comment_gen_detail "$_comment_mode_generated" "${comment_model_used:-$comment_agent_list}" "${comment_batch_count:-0}" "$attempt" "$comment_retry_max" "$comment_batch_hash" "$_cg_done_preview" "$_cg_my_pid"
 			if [ -x ./overlay_notify.sh ]; then
 				local _ov_reply
