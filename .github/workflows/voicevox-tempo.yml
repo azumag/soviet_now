@@ -1,0 +1,36 @@
+name: VOICEVOX tempo priority
+
+on:
+  pull_request:
+    paths:
+      - 'say_enqueue.sh'
+      - 'voicevox_tts.sh'
+      - 'config/voicevox_tempo_map.txt'
+      - 'tests/test_say_streaming.py'
+      - 'tests/test_voicevox_tempo_priority.py'
+      - '.github/workflows/voicevox-tempo.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'say_enqueue.sh'
+      - 'voicevox_tts.sh'
+      - 'config/voicevox_tempo_map.txt'
+      - 'tests/test_say_streaming.py'
+      - 'tests/test_voicevox_tempo_priority.py'
+      - '.github/workflows/voicevox-tempo.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Shell syntax
+        run: bash -n say_enqueue.sh voicevox_tts.sh
+      - name: Tempo priority contract
+        run: python3 -m unittest tests.test_voicevox_tempo_priority tests.test_say_streaming -v

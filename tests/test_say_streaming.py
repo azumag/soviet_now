@@ -29,6 +29,8 @@ class TestSayStreaming(unittest.TestCase):
         truncate_min: str | None = None,
         country_names: bool = False,
         copy_country_names: bool = True,
+        voicevox_tempo: str | None = None,
+        tempo_map_content: str | None = None,
     ):
         raw_dir = tempfile.TemporaryDirectory()
         root = Path(raw_dir.name)
@@ -45,6 +47,11 @@ class TestSayStreaming(unittest.TestCase):
             shutil.copy2(
                 REPO_ROOT / "lib" / "country_names.py",
                 root / "lib" / "country_names.py",
+            )
+
+        if tempo_map_content is not None:
+            (root / "config" / "voicevox_tempo_map.txt").write_text(
+                tempo_map_content, encoding="utf-8"
             )
 
         event_log = root / "events.log"
@@ -83,6 +90,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 printf 'synth-start:%s\\n' "$(basename "$out")" >> "$TEST_EVENT_LOG"
+printf 'synth-tempo:%s\\n' "${VOICEVOX_TEMPO-UNSET}" >> "$TEST_EVENT_LOG"
 if [ -n "$input" ]; then
   normalized=$(tr '\\n' ' ' < "$input")
   printf 'synth-text:%s\\n' "$normalized" >> "$TEST_EVENT_LOG"
@@ -146,6 +154,9 @@ printf 'play-end:%s\\n' "$name" >> "$TEST_EVENT_LOG"
                 "TEST_CAPTION_LOG": str(caption_log),
             }
         )
+        env.pop("VOICEVOX_TEMPO", None)
+        if voicevox_tempo is not None:
+            env["VOICEVOX_TEMPO"] = voicevox_tempo
         if fail_caption_index is not None:
             env["TEST_CAPTION_FAIL_PREPARE"] = str(fail_caption_index)
         if truncate_min is not None:
@@ -325,6 +336,41 @@ printf 'play-end:%s\\n' "$name" >> "$TEST_EVENT_LOG"
         starts = [line.split(":", 1)[1] for line in events if line.startswith("play-start:")]
         self.assertEqual(starts.count("chunk_1.wav"), 1, events)
         self.assertIn("再試行せず完了扱い", result.stderr)
+
+    def test_missing_tempo_map_entry_preserves_inherited_voicevox_tempo(self):
+        result, events, _ = self._run(
+            "テストです。",
+            synth_sleep="0.01",
+            play_sleep="0.01",
+            voicevox_tempo="1.23",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("synth-tempo:1.23", events)
+
+    def test_missing_tempo_map_entry_without_global_tempo_stays_empty_for_docich_default(self):
+        result, events, _ = self._run(
+            "テストです。",
+            synth_sleep="0.01",
+            play_sleep="0.01",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("synth-tempo:", events)
+        self.assertNotIn("synth-tempo:UNSET", events)
+
+    def test_tempo_map_entry_wins_over_inherited_global_voicevox_tempo(self):
+        result, events, _ = self._run(
+            "テストです。",
+            synth_sleep="0.01",
+            play_sleep="0.01",
+            voicevox_tempo="1.23",
+            tempo_map_content="1|0.8\n",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("synth-tempo:0.8", events)
+        self.assertNotIn("synth-tempo:1.23", events)
 
 
 if __name__ == "__main__":
