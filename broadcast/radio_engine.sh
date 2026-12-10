@@ -1357,7 +1357,7 @@ _ensure_corner_announce() {
 	dinner) announce="今日の夕飯の献立を考えようコーナーです。" ;;
 	deals) announce="お得情報コーナーです。" ;;
 	survival) announce="明日を生き延びるサバイバル知識コーナーです。" ;;
-	jiji) announce="時事ニュースコーナーです。" ;;
+	jiji) announce="時事ニュース速報です。" ;;
 	rollback) announce="粛清ラジオです。" ;;
 	rakugo) announce="創作落語コーナーです。" ;;
 	finance) announce="金融の仕組みコーナーです。" ;;

@@ -184,13 +184,14 @@ Soviet/Soren パズルゲーム（ソ連共和国）の AI 自動プレイプロ
 
 ### スケジュール
 
-`broadcast/scheduler.sh` が時刻ベースで管理する。毎時00分・30分にニュース、15分・45分に時事ニュース、5分に雑談テーマとランダムコーナーを生成する（いずれも±15分の発火ウィンドウ）。落語を含む各コーナーは、毎時5分の候補プールからランダムに1つ選ばれる。
+`broadcast/scheduler.sh` が時刻ベースで管理する。毎時00分・30分にニュース、15分・45分に時事ニュース速報、5分に雑談テーマとランダムコーナーを生成する（いずれも±15分の発火ウィンドウ）。落語を含む各コーナーは、毎時5分の候補プールからランダムに1つ選ばれる。
 
 #### 再生制御
 - コメント優先: コメントキューがあるとラジオ再生は deferred queue に回し、コメント消化後に再生
 - 手動トリガー: `tmp/.manual_audio_triggers/` に `{corner名}.cmd` を置くと任意コーナーを強制発火（1ループ最大3個）
 
 ### コンテンツ設定
+
 
 - 雑談テーマ: `data/radio_themes.txt`（685件。料理・文化・神社・日本神話・神道・オカルト等）
 - ソ連テーマ: `data/radio_soviet_themes.txt`
@@ -202,6 +203,10 @@ Soviet/Soren パズルゲーム（ソ連共和国）の AI 自動プレイプロ
 - ピーク時間帯のモデル優先順位入替え: ピーク時間帯（既定 `PEAK_HOURS_WINDOWS=10-13,15-19`、JST）は `RADIO_AGENTS`/`COMMENT_AGENTS` の候補順序だけを入替え、`PEAK_HOURS_PRIORITY_AGENT`（既定 MiniMax）を先頭に。DeepSeekは削除されずフォールバックに残る。`PEAK_HOURS_AGENT_SWAP_ENABLED=0` で無効化。issue #5 のキュー滞留時ラジオ生成抑止（常時有効、MAX=5）とは独立
 - ピーク時間帯限定のキューゲート: ピーク中はキューが完全に空（0件）になるまで新規ラジオ生成を開始しない追加ゲート（issue #5のMAX=5より厳しい）。同一tick内で複数コーナーの時刻窓が重なった場合はゲート開放時にまとめて生成されうる（厳密な1件ずつの直列化は未保証）。`PEAK_HOURS_QUEUE_GATE_ENABLED=0` で無効化。ピーク外はこのゲート自体が働かない
 - 旧 issue #14（`RADIO_PEAK_HOUR_DEFER_ENABLED`: ピーク中は新規生成を丸ごと止めてdeferred再生のみで凌ぐ方式）は撤去済み。IMPROVE側の同種機構（`IMPROVE_PEAK_HOUR_DEFER_ENABLED`）は対象外で維持
+
+### 時事ニュース速報アーカイブ
+
+`jiji` の放送生成が成功すると、採用した速報を `${TMP_HISTORY_DIR:-tmp/history}/jiji_breaking_archive.jsonl` へ1行JSONで追記する。最新100件を保持し、各行は `id` / `ts` / `headline` / `summary` / `grounding_excerpt` / `urls` / `source_mode` を持つ。docich側のまとめ・深掘りコーナーはこのJSONLを参照する。
 
 ## 配信画面構成
 
