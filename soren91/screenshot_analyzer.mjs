@@ -732,6 +732,7 @@ function detectPieces(data, width, height, calibration, excludedPixels = null) {
     }
     const darkSilhouette = darkPixels / Math.max(1, component.pixelCount) >= 0.35;
     const componentArea = Math.max(1, component.pixelCount);
+    const overlapCounts = new Map(overlap.map(match => [match.record, match.count]));
     const interiorFragments = new Set();
     let touchesOutsideRecord = false;
     for (const record of records) {
@@ -745,8 +746,10 @@ function detectPieces(data, width, height, calibration, excludedPixels = null) {
         && centerY >= bounds.top && centerY < bounds.bottom;
       const muchSmallerThanSilhouette = componentArea >= blobSampleArea(record.blob) * 3;
       if (inside && muchSmallerThanSilhouette) interiorFragments.add(record);
-      else touchesOutsideRecord = true;
+      else if ((overlapCounts.get(record) ?? 0) > 0) touchesOutsideRecord = true;
     }
+    const fragmentOnlyOverlap = overlap.length > 0
+      && overlap.every(match => interiorFragments.has(match.record));
     const label = classifySpriteComponent(data, width, height, component);
     const radius = TYPE_RADII[label?.type];
     const known = radius && label.confidence >= 0.65 && !component.touchesBoundary
@@ -759,7 +762,7 @@ function detectPieces(data, width, height, calibration, excludedPixels = null) {
       }
       records.push({ blob, piece: { ...shape, type: label.type, r: radius,
         confidence: label.confidence, recognitionSource: 'flag-template' } });
-    } else if (darkSilhouette) {
+    } else if (darkSilhouette || fragmentOnlyOverlap) {
       if (touchesOutsideRecord) continue;
       for (const record of interiorFragments) {
         const index = records.indexOf(record);

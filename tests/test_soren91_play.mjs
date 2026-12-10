@@ -269,6 +269,26 @@ test('image: a dark silhouette with colour fragments remains one untyped obstacl
   assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
   assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
 });
+test('image: contacting ambiguous silhouettes remain untyped obstacles', async () => {
+  const frame = readFileSync(new URL('./fixtures/soren91-sprites/game_0044_turn_2.jpg', import.meta.url));
+  const calibration = {
+    coordinateSchema: 2,
+    screen: { width: 1280, height: 720 },
+    board: { left: 442, right: 836, top: 223, bottom: 691, width: 394, height: 468 },
+    arena: { left: 442, right: 836, top: 135, bottom: 691, width: 394, height: 556 },
+    hud: { top: 0, bottom: 135 },
+    confidence: 0.82,
+  };
+  await analyzeScreenshot(frame, calibration);
+  const state = await analyzeScreenshot(frame, calibration);
+  assert.equal(state.pieces.length, 2, JSON.stringify(state.pieces));
+  assert.ok(state.pieces.every(p => p.type === 0
+    && p.typeEvidence === 'untyped-silhouette'
+    && p.typeConfidence === 0
+    && p.confidence <= 0.45), JSON.stringify(state.pieces));
+  assert.ok(state.pieces.some(p => Math.hypot(p.x - -1.96, p.y - -3.66) < 0.08 && p.measuredRadius > 0.9), JSON.stringify(state.pieces));
+  assert.ok(state.pieces.some(p => Math.hypot(p.x - 0.63, p.y - -3.79) < 0.08 && p.measuredRadius > 0.7), JSON.stringify(state.pieces));
+});
 test('image: multicolour flag fragments form one circle', () => {
   const im = image(), c = cal(); disc(im, 625, 550, 19, (_x, y) => y < 550 ? [210, 50, 50] : [50, 100, 210]);
   const ps = detectPieces(im.data, im.w, im.h, c); assert.equal(ps.length, 1, JSON.stringify(ps));
