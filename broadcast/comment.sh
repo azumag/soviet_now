@@ -1068,14 +1068,25 @@ _comment_soren91_game_state_note() {
 _comment_game_profile() {
 	local ctx="${DOCICH_GAME_SWITCH_CANONICAL_FILE:-/home/ubuntu/docich/run-soren-live/game_switch.json}"
 	local launcher="${DOCICH_COMMENT_PROFILE:-/home/ubuntu/docich/bin/docich-comment-profile}"
+	local comments_text=""
+	local comments_file=""
+	# 任意引数: コメント本文、または `--comments-file <path>`。本文は launcher の
+	# --comments-file へ渡すために短命な一時ファイルへ写し、Python の finally で必ず消す。
+	if [ "${1:-}" = "--comments-file" ]; then
+		comments_file="${2:-}"
+	else
+		comments_text="${1:-}"
+	fi
 	[ -f "$ctx" ] && [ -x "$launcher" ] || return 0
-	python3 - "$ctx" "$launcher" <<'PY' 2>/dev/null
+	python3 - "$ctx" "$launcher" "$comments_text" "$comments_file" <<'PY' 2>/dev/null
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 
-ctx, launcher = sys.argv[1:3]
+ctx, launcher, comments_text, comments_file = sys.argv[1:5]
 try:
     with open(ctx, encoding="utf-8") as fh:
         active = json.load(fh).get("active")
@@ -1084,13 +1095,49 @@ except Exception:
     raise SystemExit(0)
 if not isinstance(game, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", game) or game in ("sorengame", "soren91"):
     raise SystemExit(0)
+
+
+def run_launcher(argv):
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+
+tmp_comments = ""
 try:
-    done = subprocess.run([launcher, game], capture_output=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
-    if done.returncode != 0 or not done.stdout or len(done.stdout) > 16384:
+    argv = [launcher, game]
+    with_comments = False
+    if comments_file:
+        argv = [launcher, game, "--comments-file", comments_file]
+        with_comments = True
+    elif comments_text:
+        fd, tmp_comments = tempfile.mkstemp(prefix="eloop_comment_profile_", text=True)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(comments_text)
+        argv = [launcher, game, "--comments-file", tmp_comments]
+        with_comments = True
+
+    done = run_launcher(argv)
+    # 旧 docich-comment-profile は --comments-file を知らず非0で終わる。
+    # その場合だけ従来の1引数呼び出しへ退ける。timeout/起動失敗はここで再試しない。
+    if with_comments and done is not None and done.returncode != 0:
+        done = run_launcher([launcher, game])
+
+    try:
+        if done is None or done.returncode != 0 or not done.stdout or len(done.stdout) > 16384:
+            raise SystemExit(0)
+        data = json.loads(done.stdout.decode("utf-8"))
+    except SystemExit:
+        raise
+    except Exception:
         raise SystemExit(0)
-    data = json.loads(done.stdout.decode("utf-8"))
-except Exception:
-    raise SystemExit(0)
+finally:
+    if tmp_comments:
+        try:
+            os.unlink(tmp_comments)
+        except OSError:
+            pass
 if not isinstance(data, dict) or data.get("schema") != 1 or data.get("game") != game:
     raise SystemExit(0)
 
@@ -3605,7 +3652,7 @@ generate_comment_response() {
 	# docich のゲーム別 profile (半熟英雄など)。soren91 中は使わない。失敗・不在は空 = 従来どおり。
 	local _game_profile_json=""
 	if [ "$_spoken_ctx_mode" != "soren91" ]; then
-		_game_profile_json=$(_comment_game_profile 2>/dev/null || true)
+		_game_profile_json=$(_comment_game_profile "$twitch_comments_for_prompt" 2>/dev/null || true)
 		_comment_log_game_profile "$_game_profile_json" || true
 	fi
 	local game_state_context=""
