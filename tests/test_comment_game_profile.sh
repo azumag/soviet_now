@@ -34,6 +34,7 @@ make_launcher() { # name, body
 	printf '%s' "$TMP/$1"
 }
 GOOD='{"schema":1,"game":"hanjuku-hero","persona_replace":[["自分自身がソ連ゲームをプレイしているプレイヤーでもあります。","ゲームの担当は現在のメイン画面に従います。"]],"game_state":"現在のメイン画面: hanjuku-hero(PROFILE-STATE)","ui_memo":"","ops_lines":["- PROFILE-OPS-HEADER","  ・PROFILE-OPS-BODY"]}'
+GLOSSARY='{"schema":1,"game":"hanjuku-hero","game_state":"PROFILE-GLOSSARY-STATE","ui_memo":"PROFILE-GLOSSARY-UI"}'
 
 # --- 1. 正常: 半熟が画面なら launcher の内容が検証済み JSON で返る ---
 set_game hanjuku-hero
@@ -47,6 +48,32 @@ _comment_profile_field "$prof" ui_memo >/dev/null && ok "空の ui_memo は有�
 [ -z "$(_comment_profile_field "$prof" ui_memo)" ] && ok "空 ui_memo は空文字" || not_ok "ui_memo が空でない"
 _comment_profile_field "$prof" nothing >/dev/null && not_ok "存在しないキーが成功" || ok "存在しないキーは失敗(rc 1)"
 _comment_profile_field "" game_state >/dev/null && not_ok "空 JSON が成功" || ok "空 JSON は失敗(rc 1)"
+
+# --- 1b. コメント本文連携: 本文を一時ファイルで渡し、終了後は消す。path 形式も通す ---
+rm -f "$TMP/calls" "$TMP/comments_copy" "$TMP/tmp_path"
+DOCICH_COMMENT_PROFILE=$(make_launcher comments_new.sh "printf '%s|%s|%s\\n' \"\$#\" \"\$1\" \"\$2\" >>\"$TMP/calls\"; printf '%s' \"\$3\" >\"$TMP/tmp_path\"; cat \"\$3\" >\"$TMP/comments_copy\" 2>/dev/null; printf '%s' '$GLOSSARY'")
+comment_body=$(printf 'viewer: ウゴカザルって何？\nviewer: 強い？')
+prof=$(_comment_game_profile "$comment_body")
+[ "$(_comment_profile_field "$prof" game_state)" = "PROFILE-GLOSSARY-STATE" ] && ok "コメントつき profile の game_state が返る" || not_ok "game_state: $prof"
+[ "$(_comment_profile_field "$prof" ui_memo)" = "PROFILE-GLOSSARY-UI" ] && ok "コメントつき profile の ui_memo が返る" || not_ok "ui_memo: $prof"
+grep -q '^3|hanjuku-hero|--comments-file$' "$TMP/calls" && ok "launcher へ --comments-file を渡す" || not_ok "calls: $(cat "$TMP/calls" 2>/dev/null)"
+[ "$(cat "$TMP/comments_copy" 2>/dev/null)" = "$comment_body" ] && ok "今回のコメント本文がファイルへ入る" || not_ok "本文が違う: $(cat "$TMP/comments_copy" 2>/dev/null)"
+tmp_path=$(cat "$TMP/tmp_path" 2>/dev/null)
+[ -n "$tmp_path" ] && [ ! -e "$tmp_path" ] && ok "本文用の一時ファイルは残らない" || not_ok "一時ファイルが残った/未記録: $tmp_path"
+
+printf '%s' 'viewer: ファイル経由' >"$TMP/input_comments"
+prof=$(_comment_game_profile --comments-file "$TMP/input_comments")
+[ "$(cat "$TMP/tmp_path" 2>/dev/null)" = "$TMP/input_comments" ] && [ -f "$TMP/input_comments" ] \
+	&& ok "--comments-file 形式は既存pathをそのまま渡し caller のfileは消さない" || not_ok "path形式: $(cat "$TMP/tmp_path" 2>/dev/null)"
+
+rm -f "$TMP/calls" "$TMP/tmp_path"
+DOCICH_COMMENT_PROFILE=$(make_launcher comments_old.sh "printf 'call:%s:%s\\n' \"\$#\" \"\$1\" >>\"$TMP/calls\"; if [ \"\$#\" -gt 1 ]; then printf '%s' \"\$3\" >\"$TMP/tmp_path\"; exit 2; fi; printf '%s' '$GOOD'")
+prof=$(_comment_game_profile "viewer: ウゴカザルって何？")
+[ -n "$prof" ] && ok "--comments-file を拒否する旧 launcher では1引数へフォールバック" || not_ok "旧 launcher で profile が空"
+grep -q '^call:3:hanjuku-hero$' "$TMP/calls" && grep -q '^call:1:hanjuku-hero$' "$TMP/calls" \
+	&& ok "3引数失敗のあと1引数で呼び直す" || not_ok "fallback calls: $(cat "$TMP/calls" 2>/dev/null)"
+tmp_path=$(cat "$TMP/tmp_path" 2>/dev/null)
+[ -n "$tmp_path" ] && [ ! -e "$tmp_path" ] && ok "旧 launcher fallback 時も一時ファイルは残らない" || not_ok "fallback後に残った: $tmp_path"
 
 # --- 2. fail-open: どんな失敗でも「profile なし」(空) ---
 check_empty() { # label
@@ -101,10 +128,11 @@ res=$(printf '%s' "$persona" | _comment_profile_apply_persona "{broken"); [ "$re
 # --- 6. 本物の呼び出しコード(状態メモ・ペルソナ/UIメモ)をスタブ付きで実行 ---
 _build_comment_game_context() { printf 'SOVIET-STATS'; }
 _comment_soren91_game_state_note() { printf 'SOREN91-NOTE'; }
+_comment_log_game_profile() { :; }
 awk '/^\tlocal _game_profile_json=""$/{f=1} f{print} f&&/_build_comment_game_context "\$GAME_STATE"/{g=1} g&&/^\tfi$/{exit}' "$SRC" >"$TMP/gs_block.sh"
 [ -s "$TMP/gs_block.sh" ] || { not_ok "状態メモの呼び出しブロックを抽出できない"; exit 1; }
 run_gs() { # mode
-	local _spoken_ctx_mode="$1" GAME_STATE=x
+	local _spoken_ctx_mode="$1" GAME_STATE=x twitch_comments_for_prompt='viewer: ウゴカザルって何？'
 	eval "$(cat "$TMP/gs_block.sh")"
 	printf '%s' "$game_state_context"
 }
@@ -163,7 +191,7 @@ for g in sorengame soren91; do : >"$LOGF"; set_game "$g"; _comment_log_game_prof
 : >"$LOGF"; rm -f "$CANON"; _comment_log_game_profile ""; [ ! -s "$LOGF" ] && ok "canonical 不在ではログを出さない" || not_ok "canonical 不在でログ"
 
 # --- 8. 配線: 呼び出しは fail-open で、soren91 では取得しない ---
-grep -q '_game_profile_json=$(_comment_game_profile 2>/dev/null || true)' "$SRC" && ok "profile 取得は失敗しても継続する" || not_ok "取得の fail-open が無い"
+grep -q '_game_profile_json=$(_comment_game_profile "$twitch_comments_for_prompt" 2>/dev/null || true)' "$SRC" && ok "profile 取得はコメント本文つきで失敗しても継続する" || not_ok "取得の fail-open/本文連携が無い"
 grep -q '_build_comment_ops_context "$_spoken_ctx_mode" "$_game_profile_json"' "$SRC" && ok "運用メモへ profile を渡している" || not_ok "運用メモへ渡していない"
 grep -q '_comment_log_game_profile "$_game_profile_json" || true' "$SRC" && ok "profile 取得の直後に適用ログを出す(失敗しても継続)" || not_ok "適用ログの呼び出しが無い"
 n=$(grep -c '"\$_spoken_ctx_mode" != "soren91"' "$SRC"); [ "$n" -ge 1 ] && ok "soren91 では profile を取得しない" || not_ok "soren91 ガードなし"
