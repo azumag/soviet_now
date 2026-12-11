@@ -271,9 +271,8 @@ function readSummary(directory, gameNumber) {
 
 /** Read every `game_*.jsonl` in a directory and summarize it. */
 export function summarizeDirectory(directory, { summariesDirectory = null } = {}) {
-  const files = readdirSync(directory)
-    .filter(name => /^game_\d{4}\.jsonl$/.test(name))
-    .sort();
+  const names = readdirSync(directory).sort();
+  const files = names.filter(name => /^game_\d{4}\.jsonl$/.test(name));
   const games = files.map(name => {
     const number = Number(name.match(/(\d{4})\.jsonl$/)[1]);
     const summary = readSummary(summariesDirectory, number);
@@ -282,7 +281,16 @@ export function summarizeDirectory(directory, { summariesDirectory = null } = {}
     return summarizeGame(readJsonLines(join(directory, name)),
       summary ? { ...summary, gameNumber: number } : { gameNumber: number });
   });
-  return summarizeGames(games);
+  const abandonedGames = names
+    .filter(name => /^abandoned_.*\.jsonl$/.test(name))
+    .map(name => ({
+      ...summarizeGame(readJsonLines(join(directory, name))),
+      game: null,
+      rank: null,
+      abandoned: true,
+      file: name,
+    }));
+  return { ...summarizeGames(games), abandonedGames };
 }
 
 function sortedEntries(object) {
@@ -304,9 +312,15 @@ function formatTable(result) {
       game.terminalEscapes, game.risk2, game.holds, game.canHoldFalseRows, game.maxType, game.medianMs ?? '?',
     ].join('\t'));
   }
+  if (result.abandonedGames.length) {
+    lines.push('abandoned:');
+    for (const game of result.abandonedGames) {
+      lines.push(`  ${game.file} turns=${game.turns} escapes=${game.escapes}`);
+    }
+  }
   const t = result.totals;
   lines.push('');
-  lines.push(`games=${result.games} rank_p50=${result.rankP50 ?? 'n/a'} turns=${t.turns} `
+  lines.push(`games=${result.games} abandoned=${result.abandonedGames.length} rank_p50=${result.rankP50 ?? 'n/a'} turns=${t.turns} `
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
     + `can_hold_false_rows=${t.canHoldFalseRows} hold_proxy_rate=${result.holdProxyRate} `

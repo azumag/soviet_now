@@ -127,6 +127,104 @@ test('directory aggregation joins summaries by game number and ignores truncated
   });
 }));
 
+test('abandoned histories are reported separately without changing completed-game aggregates', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    row(1, { state: 'MOVE', pieces: [] },
+      { x: 1, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    row(1, { state: 'DROP', pieces: [] },
+      { x: 0, reason: 'recognition-hold-fallback' }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.equal(result.games, 1);
+  assert.equal(result.perGame.length, 1);
+  assert.equal(result.totals.turns, 2);
+  assert.equal(result.totals.escapes, 0);
+  assert.equal(result.escapeRate, 0);
+  assert.equal(result.abandonedGames.length, 1);
+  const [abandoned] = result.abandonedGames;
+  assert.equal(abandoned.file, 'abandoned_0007_123_0.jsonl');
+  assert.equal(abandoned.abandoned, true);
+  assert.equal(abandoned.game, null);
+  assert.equal(abandoned.rank, null);
+  assert.equal(abandoned.turns, 2);
+  assert.equal(abandoned.escapes, 1);
+}));
+
+test('a directory without abandoned histories reports an empty abandonedGames list', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.equal(result.games, 1);
+  assert.deepEqual(result.abandonedGames, []);
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('games=1 abandoned=0 '), output);
+  assert.ok(!output.includes('abandoned:'), output);
+}));
+
+test('abandoned histories skip malformed lines like completed histories', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    '{"turn":1,"state":{"state":"MOV',
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.equal(result.games, 0);
+  assert.equal(result.totals.turns, 0);
+  assert.equal(result.abandonedGames.length, 1);
+  assert.equal(result.abandonedGames[0].turns, 1);
+}));
+
+test('abandoned histories are sorted by file name', () => withHistory(({ history, summaries }) => {
+  const line = row(0, { state: 'MOVE', pieces: [] },
+    { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } });
+  writeFileSync(join(history, 'abandoned_0009_123_0.jsonl'), line);
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), line);
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.abandonedGames.map(game => game.file), [
+    'abandoned_0007_123_0.jsonl',
+    'abandoned_0009_123_0.jsonl',
+  ]);
+}));
+
+test('CLI output lists abandoned rounds and JSON includes them separately', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    row(1, { state: 'DROP', pieces: [] },
+      { x: 0, reason: 'recognition-hold-fallback' }),
+  ].join('\n'));
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('games=1 abandoned=1 '), output);
+  assert.ok(output.includes('abandoned:\n  abandoned_0007_123_0.jsonl turns=2 escapes=1'), output);
+
+  const json = JSON.parse(execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries, '--json'], { encoding: 'utf8' }));
+  assert.equal(json.perGame.length, 1);
+  assert.equal(json.totals.turns, 1);
+  assert.equal(json.abandonedGames.length, 1);
+  assert.equal(json.abandonedGames[0].file, 'abandoned_0007_123_0.jsonl');
+  assert.equal(json.abandonedGames[0].abandoned, true);
+  assert.equal(json.abandonedGames[0].turns, 2);
+  assert.equal(json.abandonedGames[0].escapes, 1);
+}));
+
 test('table output includes detection totals and their decision breakdown', () => withHistory(({ history, summaries }) => {
   writeFileSync(join(history, 'game_0001.jsonl'), [
     row(0, { state: 'MOVE', currentDetection: 'detected-current', pieces: [] },
