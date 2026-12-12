@@ -125,6 +125,39 @@ race_after=$(wc -l <"$STUB_LOG" | tr -d ' ')
 race_sent_after=$(ls "$OUTBOUND_CHAT_SENT_DIR" | wc -l | tr -d ' ')
 [ "$((race_sent_after - race_sent_before))" = "1" ] && pass 'race item moved to sent' || not_ok "unexpected sent delta=$((race_sent_after - race_sent_before))"
 
+# ==== protocol: capacity defer / retry cap DLQ / unknown non-resend ====
+export OUTBOUND_CHAT_MAX_COUNT=1 OUTBOUND_CHAT_HIGH_WATERMARK_PCT=100 OUTBOUND_CHAT_LOW_WATERMARK_PCT=0
+enqueue_chat_message "容量一" twitch 3 capkey1
+enqueue_chat_message "容量二" twitch 3 capkey2
+[ "$OUTBOUND_CHAT_ENQUEUE_RESULT" = "deferred" ] && pass 'capacity overflow enqueue result is deferred' || not_ok "capacity result=$OUTBOUND_CHAT_ENQUEUE_RESULT"
+[ "$(ls "$OUTBOUND_CHAT_PENDING_DIR" | wc -l | tr -d ' ')" = "1" ] && pass 'capacity overflow item is not admitted' || not_ok 'capacity overflow item admitted'
+outbound_queue_consume_once && pass 'capacity item drains after deferral' || not_ok 'capacity item did not drain'
+unset OUTBOUND_CHAT_MAX_COUNT OUTBOUND_CHAT_HIGH_WATERMARK_PCT OUTBOUND_CHAT_LOW_WATERMARK_PCT
+
+export STUB_MODE=fail OUTBOUND_CHAT_MAX_ATTEMPTS=2
+enqueue_chat_message "到達不能" twitch 3 dlqkey1
+outbound_queue_consume_once || true
+outbound_queue_consume_once || true
+[ "$(ls "$OUTBOUND_CHAT_DLQ_DIR" | wc -l | tr -d ' ')" = "1" ] && pass 'retry cap moves item to dlq' || not_ok 'retry cap did not move item to dlq'
+[ "$(ls "$OUTBOUND_CHAT_PENDING_DIR" | wc -l | tr -d ' ')" = "0" ] && pass 'dlq item is not retried' || not_ok 'dlq item returned to pending'
+unset OUTBOUND_CHAT_MAX_ATTEMPTS
+
+export STUB_MODE=ok STUB_SLEEP=0.7 OUTBOUND_CHAT_LEASE_SEC=0.2
+enqueue_chat_message "結果不明" twitch 3 unknownkey1
+unknown_before=$(wc -l <"$STUB_LOG" | tr -d ' ')
+outbound_queue_consume_once &
+unknown_consumer=$!
+sleep 0.4
+python3 "$ROOT/lib/outbound_queue_state.py" reap --queue-dir "$OUTBOUND_CHAT_QUEUE_DIR" >/dev/null
+wait "$unknown_consumer" || true
+export STUB_SLEEP=0
+unset OUTBOUND_CHAT_LEASE_SEC
+unknown_after=$(wc -l <"$STUB_LOG" | tr -d ' ')
+[ "$((unknown_after - unknown_before))" = "1" ] && pass 'in-flight send completed exactly once before unknown recovery' || not_ok "unknown send delta=$((unknown_after - unknown_before))"
+[ "$(ls "$OUTBOUND_CHAT_UNKNOWN_DIR" | wc -l | tr -d ' ')" = "1" ] && pass 'stale lease moves in-flight item to unknown' || not_ok 'stale lease did not move item to unknown'
+outbound_queue_consume_once && not_ok 'unknown item was re-sent automatically' || pass 'unknown item is never auto-retried'
+[ "$(ls "$OUTBOUND_CHAT_PENDING_DIR" | wc -l | tr -d ' ')" = "0" ] && pass 'unknown item does not return to pending' || not_ok 'unknown item returned to pending'
+
 # ==== ownership boundary: daemon は ingest、consumer は chat_worker のみ ====
 if grep -q 'outbound_queue_consume_once' "$ROOT/twitch_chat_daemon.sh"; then
     not_ok 'twitch_chat_daemon.sh still consumes outbound queue'
