@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 import {
   acquireCommentAudioLock,
@@ -94,6 +95,116 @@ test('an existing shell-compatible .enqueue.lock defers publication', () => {
     const accepted = withCommentAudioAdmission(queue, 2, () => { published = true; });
     assert.equal(accepted, 'accepted');
     assert.equal(published, true);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+
+test('release after owner-token loss does not remove a recreated lock', () => {
+  const { dir, queue } = tempQueue();
+  try {
+    const handle = acquireCommentAudioLock(queue, 50);
+    assert.ok(handle);
+    unlinkSync(join(handle.path, handle.token));
+    rmdirSync(handle.path);
+    mkdirSync(handle.path);
+    releaseCommentAudioLock(handle);
+    assert.equal(existsSync(handle.path), true);
+    rmdirSync(handle.path);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('a fresh tokenless lock is not treated as stale', () => {
+  const { dir, queue } = tempQueue();
+  try {
+    const lockPath = join(queue, '.enqueue.lock');
+    mkdirSync(lockPath);
+    assert.equal(acquireCommentAudioLock(queue, 30), null);
+    assert.equal(existsSync(lockPath), true);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('stale tokenized lock recovery permits a new owner', () => {
+  const { dir, queue } = tempQueue();
+  try {
+    const lockPath = join(queue, '.enqueue.lock');
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, '.owner.stale'), 'stale\n');
+    const old = new Date(Date.now() - 60000);
+    utimesSync(join(lockPath, '.owner.stale'), old, old);
+    utimesSync(lockPath, old, old);
+    const handle = acquireCommentAudioLock(queue, 500);
+    assert.ok(handle);
+    assert.notEqual(handle.token, '.owner.stale');
+    releaseCommentAudioLock(handle);
+    assert.equal(existsSync(lockPath), false);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+function workerResult(worker) {
+  return new Promise((resolve, reject) => {
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => {
+      if (code !== 0) reject(new Error(`worker exited with ${code}`));
+    });
+  });
+}
+
+test('stale lock recovery never overlaps Node critical sections', async () => {
+  const { dir, queue } = tempQueue();
+  try {
+    const lockPath = join(queue, '.enqueue.lock');
+    mkdirSync(lockPath);
+    const old = new Date(Date.now() - 60000);
+    utimesSync(lockPath, old, old);
+    const shared = new SharedArrayBuffer(4);
+    const moduleUrl = new URL('../soren91/comment_audio_admission.mjs', import.meta.url).href;
+    const workerPath = join(dir, 'lock-worker.mjs');
+    writeFileSync(workerPath, `
+import { parentPort, workerData } from 'node:worker_threads';
+const admission = await import(workerData.moduleUrl);
+const active = new Int32Array(workerData.shared);
+function sleepSync(ms) {
+  const buffer = new SharedArrayBuffer(4);
+  const view = new Int32Array(buffer);
+  Atomics.wait(view, 0, 0, ms);
+}
+while (Date.now() < workerData.startAt) {}
+let maxActive = 0;
+let acquired = 0;
+for (let round = 0; round < workerData.rounds; round += 1) {
+  const handle = admission.acquireCommentAudioLock(workerData.queueDir, 5000);
+  if (!handle) continue;
+  acquired += 1;
+  const current = Atomics.add(active, 0, 1) + 1;
+  maxActive = Math.max(maxActive, current);
+  sleepSync(30);
+  Atomics.sub(active, 0, 1);
+  admission.releaseCommentAudioLock(handle);
+}
+parentPort.postMessage({ maxActive, acquired });
+`);
+    const startAt = Date.now() + 100;
+    const workers = Array.from({ length: 6 }, () => new Worker(workerPath, {
+      workerData: {
+        queueDir: queue,
+        shared,
+        startAt,
+        rounds: 2,
+        moduleUrl,
+      },
+    }));
+    const results = await Promise.all(workers.map(workerResult));
+    assert.equal(results.reduce((total, result) => total + result.acquired, 0), 12);
+    assert.deepEqual(results.map((result) => result.maxActive), [1, 1, 1, 1, 1, 1]);
   } finally {
     cleanup(dir);
   }

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import fcntl
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -309,6 +310,19 @@ def _comment_audio_capacity_admit(queue: Path, message_bytes: int) -> bool:
     return True
 
 
+def _load_outbound_queue_state():
+    path = Path(__file__).resolve().with_name("outbound_queue_state.py")
+    spec = importlib.util.spec_from_file_location("weather_outbound_queue_state", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("outbound queue state helper unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_OUTBOUND_QUEUE_STATE = _load_outbound_queue_state()
+
+
 @contextmanager
 def _comment_audio_enqueue_lock(queue: Path):
     """Use the cross-producer mkdir lock owned by lib/outbound_queue.sh.
@@ -317,38 +331,11 @@ def _comment_audio_enqueue_lock(queue: Path):
     the atomic text publish.  Weather uses the same lock so its idempotent
     recovery publish cannot race another producer past capacity.
     """
-    lock = queue / ".enqueue.lock"
-    deadline = time.time() + 5.0
-    acquired = False
-    while not acquired:
-        try:
-            lock.mkdir()
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                age = time.time() - lock.stat().st_mtime
-            except OSError:
-                age = 0.0
-            if age > 30.0:
-                try:
-                    lock.rmdir()
-                except OSError:
-                    pass
-                continue
-            if time.time() >= deadline:
-                break
-            time.sleep(0.02)
-        except OSError:
-            break
+    handle = _OUTBOUND_QUEUE_STATE._acquire_enqueue_lock(queue)
     try:
-        yield acquired
+        yield handle is not None
     finally:
-        if acquired:
-            try:
-                lock.rmdir()
-            except OSError:
-                pass
+        _OUTBOUND_QUEUE_STATE._release_enqueue_lock(handle)
 
 
 def _receipt_dir(queue: Path) -> Path:
