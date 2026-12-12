@@ -318,7 +318,7 @@ function knownQueue(queue, start) {
   const out = [];
   const values = Array.isArray(queue) ? queue : [];
   for (const p of values.slice(start, start + 2)) {
-    if (!p || !TYPE_RADII[p.type] || certainty(p) < 0.6) break;
+    if (!p || !TYPE_RADII[p.type] || typeCertainty(p) < 0.6) break;
     out.push(normalizePiece(p));
   }
   return out;

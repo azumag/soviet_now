@@ -132,6 +132,16 @@ test('queue holes do not promote slot 3 into slot 2', () => {
   const a = decide(board(ps, piece(1), { nextPieces: [piece(1), null, piece(5)] }));
   const b = decide(board(ps)); assert.deepEqual(a, b);
 });
+test('low type-confidence NEXT stops lookahead instead of compacting later slots', () => {
+  const queuePiece = (type, extra = {}) => ({ type, r: TYPE_RADII[type], confidence: 0.9, ...extra });
+  const current = queuePiece(5);
+  const uncertainNext = queuePiece(4, { typeEvidence: 'radius-only', typeConfidence: 0.45 });
+  const laterMerge = queuePiece(2);
+  const target = piece(2, -1.499);
+  const input = extra => board([target], current, { nextPieces: [current, extra, laterMerge] });
+
+  assert.deepEqual(decide(input(uncertainNext)), decide(input(null)));
+});
 test('lookahead carries negative values instead of zero-clipping', () => {
   const ps = [-2, 0, 2].map(x => piece(10, x, 1.7));
   const now = decide(board(ps));
