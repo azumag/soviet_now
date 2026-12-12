@@ -9,7 +9,7 @@ unset _docich_outbound_queue
 # lib/outbound_queue.sh - outbound chat queue helpers
 #
 # 全 worker は配信チャットに直接投稿せず、この queue にメッセージを積む。
-# 送信は chat_worker (暫定: twitch_chat_daemon.sh) が一元的に行う。
+# 送信は chat_worker が一元的に行う。twitch_chat_daemon.sh は IRC ingest 専用。
 
 OUTBOUND_CHAT_QUEUE_DIR="${OUTBOUND_CHAT_QUEUE_DIR:-tmp/.outbound_chat_queue}"
 OUTBOUND_CHAT_PENDING_DIR="$OUTBOUND_CHAT_QUEUE_DIR/pending"
