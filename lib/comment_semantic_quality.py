@@ -15,6 +15,8 @@ WH_RE = re.compile(r"何|なに|なん|いつ|どこ|どなた|誰|だれ|どの
 QUESTION_RE = re.compile(r"[?？]|ますか|でしょうか|ですか|しませんか|ませんか|できる|できます|のかな|かな")
 FOLLOWUP_RE = re.compile(r"さっき|前の質問|前の返答|さっきの返答|何の話|どういう意味|それは違う|やめて")
 OPINION_RE = re.compile(r"どう思|感想|思う\?|思います\?")
+STATUS_QUESTION_RE = re.compile(r"調子|順調|進捗|状況|具合")
+STATUS_ANSWER_RE = re.compile(r"順調|問題ありません|大丈夫|進んでいます")
 GAME_HINT_RE = re.compile(
     r"ゲーム|盤面|駒|ソ連|ロシア|建国|スコア|順位|何位|戦略|ターン|国|右|左|上|下|落ち|落と|積|連鎖"
 )
@@ -28,7 +30,7 @@ POLAR_ANSWER_RE = re.compile(
     r"あります|ありません|います|いません|そうです|違います)"
 )
 GENERIC_NONANSWER_RE = re.compile(
-    r"頑張|応援|ありがとう|感謝|嬉しい|楽しんで|盛り上げ|進めていき|やっていき|同志|計画経済|配信へようこそ|"
+    r"頑張|応援|ありがとう|感謝|嬉しい|楽しんで|盛り上げ|進めていき|やっていき|計画経済|配信へようこそ|"
     r"配信は順調|ゲームは順調|順調です|これからも|っていき"
 )
 GAME_PIVOT_RE = re.compile(
@@ -142,11 +144,10 @@ def numeric_answer_acceptable(question: str, response: str) -> bool:
 
 
 def mostly_boilerplate(spoken: str, pattern: re.Pattern[str]) -> bool:
-    compact = re.sub(r"\s+", "", normalize(spoken))
-    scrubbed = pattern.sub("", compact)
-    scrubbed = re.sub(r"(?:ります|でした|ました|ます|です|ね|よ|な|[。、！？!?])", "", scrubbed)
-    scrubbed = re.sub(r"[はがをにへでもやの]", "", scrubbed)
-    return len(scrubbed) <= 2
+    sentences = [part for part in re.split(r"[。！？!?\n]+", normalize(spoken)) if part.strip()]
+    if not sentences:
+        return bool(pattern.search(spoken))
+    return all(bool(pattern.search(part)) for part in sentences)
 
 
 def evaluate_response(response: str, comments: list[str]) -> dict:
@@ -167,6 +168,8 @@ def evaluate_response(response: str, comments: list[str]) -> dict:
         if is_polar_question(question) and POLAR_ANSWER_RE.search(spoken):
             continue
         if numeric_answer_acceptable(question, spoken):
+            continue
+        if STATUS_QUESTION_RE.search(question) and STATUS_ANSWER_RE.search(spoken):
             continue
         generic = bool(GENERIC_NONANSWER_RE.search(spoken)) and mostly_boilerplate(spoken, GENERIC_NONANSWER_RE)
         off_topic_game_pivot = (

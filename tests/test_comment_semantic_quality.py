@@ -131,6 +131,20 @@ class SemanticFloorTest(unittest.TestCase):
         )
         self.assertTrue(result["accepted"])
 
+    def test_persona_address_does_not_invalidate_concise_answer(self):
+        result = self.evaluate(
+            "フランスの首都は？",
+            "同志、パリです。",
+        )
+        self.assertTrue(result["accepted"])
+
+    def test_accepts_direct_status_answer(self):
+        result = self.evaluate(
+            "調子はどう？",
+            "順調です。",
+        )
+        self.assertTrue(result["accepted"])
+
     def test_advice_blocks_do_not_create_false_topic_overlap(self):
         response = "配信は順調です。\n\n===ADVICE===\n天気の話題に触れる\n===ADVICE==="
         result = self.evaluate("明日の天気は？", response)
