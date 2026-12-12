@@ -1605,7 +1605,7 @@ _ai_dispatch() {
 	if [ "$_dispatch_rc" -eq 0 ]; then
 		local _dispatch_output
 		_dispatch_output=$(cat "$_dispatch_output_file" 2>/dev/null || true)
-		if [ -n "$_dispatch_output" ] && { [ -z "$validator" ] || "$validator" "$_dispatch_output"; }; then
+		if [ -n "$_dispatch_output" ] && { [ -z "$validator" ] || "$validator" "$_dispatch_output" "$prompt_file" "$label"; }; then
 			if [ "${AI_DISPATCH_RECORD_WINNER:-0}" = "1" ]; then
 				_ai_stats_record "winner" "$label" "$agent" "$_dispatch_rc" "$resolved_model"
 			fi
@@ -1649,7 +1649,7 @@ ai_generate() {
 	if [ "$rc" -eq "$AI_QUEUE_GIVEUP_RC" ]; then
 		return "$AI_QUEUE_GIVEUP_RC"
 	fi
-	if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output"; }; then
+	if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output" "$prompt_file" "$label"; }; then
 		AI_GENERATE_LAST_AGENT="$primary"
 		printf '%s' "$output"
 		return 0
@@ -1666,7 +1666,7 @@ ai_generate() {
 		if [ "$rc" -eq "$AI_QUEUE_GIVEUP_RC" ]; then
 			return "$AI_QUEUE_GIVEUP_RC"
 		fi
-		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output"; }; then
+		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output" "$prompt_file" "$label"; }; then
 			AI_GENERATE_LAST_AGENT="$fallback"
 			printf '%s' "$output"
 			return 0
@@ -1993,7 +1993,7 @@ ai_generate_list() {
 			return "$AI_QUEUE_GIVEUP_RC"
 		fi
 		AI_DISPATCH_VALIDATOR=""
-		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output"; }; then
+		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output" "$prompt_file" "$label"; }; then
 			AI_GENERATE_LAST_AGENT="$agent"
 			AI_GENERATE_LIST_LAST_AGENT="$agent"
 			[ -n "$last_agent_file" ] && printf '%s\n' "$agent" >"$last_agent_file"
