@@ -238,6 +238,119 @@ def _queue_lock(queue: Path):
         os.close(fd)
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    # Match lib/outbound_queue.sh: only an unsigned decimal integer is a
+    # valid override; negative or partially numeric values fall back.
+    if raw is None or not re.fullmatch(r"[0-9]+", raw):
+        return default
+    return int(raw)
+
+
+def _comment_audio_active_stats(queue: Path) -> tuple[int, int]:
+    """Count the same public payload files as lib/outbound_queue.sh."""
+    count = 0
+    total_bytes = 0
+    try:
+        entries = list(queue.iterdir())
+    except OSError:
+        return 0, 0
+    for entry in entries:
+        if not entry.name.startswith("comment_"):
+            continue
+        if not (entry.name.endswith(".txt") or entry.name.endswith(".playing")):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            total_bytes += entry.stat().st_size
+            count += 1
+        except OSError:
+            continue
+    return count, total_bytes
+
+
+def _comment_audio_capacity_admit(queue: Path, message_bytes: int) -> bool:
+    """Apply the shared audio queue count/bytes/watermark admission contract."""
+    max_count = _positive_int_env("COMMENT_AUDIO_MAX_COUNT", 100)
+    max_bytes = _positive_int_env("COMMENT_AUDIO_MAX_BYTES", 262144)
+    high = _positive_int_env("COMMENT_AUDIO_HIGH_WATERMARK_PCT", 90)
+    low = _positive_int_env("COMMENT_AUDIO_LOW_WATERMARK_PCT", 70)
+    if low > high:
+        low = high
+    message_bytes = max(0, int(message_bytes))
+    count, active_bytes = _comment_audio_active_stats(queue)
+    count_util = 0
+    bytes_util = 0
+    if max_count > 0:
+        if count + 1 > max_count:
+            return False
+        count_util = (count * 100) // max_count
+    if max_bytes > 0:
+        if active_bytes + message_bytes > max_bytes:
+            return False
+        bytes_util = (active_bytes * 100) // max_bytes
+    util = max(count_util, bytes_util)
+    marker = queue / ".capacity_pressure"
+    if marker.exists():
+        if util <= low:
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+        else:
+            return False
+    if util >= high:
+        try:
+            marker.write_text(f"{int(time.time())}\n", encoding="utf-8")
+        except OSError:
+            pass
+        return False
+    return True
+
+
+@contextmanager
+def _comment_audio_enqueue_lock(queue: Path):
+    """Use the cross-producer mkdir lock owned by lib/outbound_queue.sh.
+
+    Shell and Node producers hold this lock from their capacity check through
+    the atomic text publish.  Weather uses the same lock so its idempotent
+    recovery publish cannot race another producer past capacity.
+    """
+    lock = queue / ".enqueue.lock"
+    deadline = time.time() + 5.0
+    acquired = False
+    while not acquired:
+        try:
+            lock.mkdir()
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > 30.0:
+                try:
+                    lock.rmdir()
+                except OSError:
+                    pass
+                continue
+            if time.time() >= deadline:
+                break
+            time.sleep(0.02)
+        except OSError:
+            break
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                lock.rmdir()
+            except OSError:
+                pass
+
+
 def _receipt_dir(queue: Path) -> Path:
     path = queue / ".weather_audio_receipts"
     path.mkdir(mode=0o700, exist_ok=True)
@@ -796,24 +909,29 @@ def _queue_request(raw: str, queue: Path) -> dict[str, object]:
             _reject_record(queue, path, record, request, "worker_interrupted")
             return record["receipt"]
         sidecar = _target_sidecar(item_txt)
-        _atomic_write(sidecar, _json_bytes(request) + b"\n")
-        temporary = queue / f".{queue_filename}.{os.getpid()}.{time.time_ns()}.tmp"
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(temporary, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write((request["text"] + "\n").encode("utf-8"))
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, item_txt)
-        except OSError:
+        payload = (request["text"] + "\n").encode("utf-8")
+        with _comment_audio_enqueue_lock(queue) as admission_lock:
+            if not admission_lock or not _comment_audio_capacity_admit(queue, len(payload)):
+                sidecar.unlink(missing_ok=True)
+                return _reject_record(queue, path, record, request, "queue_rejected")
+            _atomic_write(sidecar, _json_bytes(request) + b"\n")
+            temporary = queue / f".{queue_filename}.{os.getpid()}.{time.time_ns()}.tmp"
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(temporary, flags, 0o600)
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
-            receipt = _reject_record(queue, path, record, request, "queue_rejected")
-            sidecar.unlink(missing_ok=True)
-            return receipt
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, item_txt)
+            except OSError:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
+                receipt = _reject_record(queue, path, record, request, "queue_rejected")
+                sidecar.unlink(missing_ok=True)
+                return receipt
         return record["receipt"]
 
 

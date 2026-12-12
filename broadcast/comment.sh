@@ -1,5 +1,16 @@
 # broadcast/comment.sh - コメント応答生成, コンテキスト構築, advice抽出
 
+# 直接 comment_*.txt をpublishする経路も、enqueue_audio_text と同じ
+# queue-wide admission lock/capacity を使う。eloop_lib では既に読み込まれているが、
+# 単体sourceでも制御を欠かないように明示する。
+_COMMENT_MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -n "$_COMMENT_MODULE_DIR" ] && [ -f "$_COMMENT_MODULE_DIR/../lib/outbound_queue.sh" ] &&
+	{ ! declare -F _comment_audio_lock_acquire >/dev/null 2>&1 ||
+		! declare -F _comment_audio_capacity_admit >/dev/null 2>&1; }; then
+	. "$_COMMENT_MODULE_DIR/../lib/outbound_queue.sh"
+fi
+unset _COMMENT_MODULE_DIR
+
 #=== コメント関連 ===
 
 _kill_comment_gen() {
@@ -96,18 +107,41 @@ _comment_replace_country_references() {
 }
 
 _comment_write_country_named_queue_file() {
-	local text="${1:-}" target="${2:-}" normalized tmp
+	local text="${1:-}" target="${2:-}" normalized tmp text_bytes rc=0
 	[ -n "$target" ] || return 1
+	COMMENT_AUDIO_ENQUEUE_RESULT=rejected
 	normalized=$(printf '%s' "$text" | _comment_replace_country_references 2>/dev/null) || return 1
-	tmp="${target}.country.$$.${RANDOM}.tmp"
-	printf '%s\n' "$normalized" >"$tmp" 2>/dev/null || {
-		rm -f "$tmp" 2>/dev/null || true
-		return 1
-	}
-	mv "$tmp" "$target" 2>/dev/null || {
-		rm -f "$tmp" 2>/dev/null || true
-		return 1
-	}
+
+	# This legacy producer writes a comment_*.txt file directly instead of
+	# calling enqueue_audio_text.  Keep the central admission lock held from
+	# the capacity check through the atomic publish so shell, weather and
+	# soren91 producers cannot race each other past the queue-wide limit.
+	if ! declare -F _comment_audio_lock_acquire >/dev/null 2>&1 ||
+		! declare -F _comment_audio_capacity_admit >/dev/null 2>&1; then
+		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
+		return 2
+	fi
+	if ! _comment_audio_lock_acquire; then
+		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
+		return 2
+	fi
+	text_bytes=$(printf '%s\n' "$normalized" | wc -c | tr -d ' ')
+	if ! _comment_audio_capacity_admit "$text_bytes"; then
+		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
+		rc=2
+	else
+		tmp="${target}.country.$$.${RANDOM}.tmp"
+		if printf '%s\n' "$normalized" >"$tmp" 2>/dev/null && mv "$tmp" "$target" 2>/dev/null; then
+			COMMENT_AUDIO_ENQUEUE_RESULT=accepted
+			rc=0
+		else
+			rm -f "$tmp" 2>/dev/null || true
+			COMMENT_AUDIO_ENQUEUE_RESULT=rejected
+			rc=1
+		fi
+	fi
+	_comment_audio_lock_release
+	return "$rc"
 }
 
 _comment_failure_backoff_remaining() {
@@ -4294,7 +4328,25 @@ RETRYCOMMENT
 				fi
 				rm -f "$viewer_memory_reply_file"
 			fi
-			if ! _comment_write_country_named_queue_file "$attempt_talk" "$queue_file"; then
+			local queue_write_rc=0
+			_comment_write_country_named_queue_file "$attempt_talk" "$queue_file" || queue_write_rc=$?
+			if [ "$queue_write_rc" -eq 2 ]; then
+				log "[COMMENT] 音声キュー capacity admission により返信音声を defer (result=${COMMENT_AUDIO_ENQUEUE_RESULT:-unknown})"
+				_comment_clear_generation_meta "$queue_file"
+				[ -n "$comment_speech_meta_file" ] && rm -f "$comment_speech_meta_file"
+				comment_speech_meta_file=""
+				if "$viewer_chat_script" ack-batch "$comment_batch_file"; then
+					_mark_comment_batch_processed "$comment_batch_hash"
+					_record_processed_comment_lines "$twitch_comments"
+				else
+					log "[COMMENT] capacity defer後の ack-batch 失敗 → 個別行ハッシュ記録"
+					_record_processed_comment_lines "$twitch_comments"
+					_mark_comment_batch_processed "$comment_batch_hash"
+				fi
+				generation_ok=true
+				break
+			fi
+			if [ "$queue_write_rc" -ne 0 ]; then
 				log "[COMMENT] queue直前の国名正規化失敗のため未変換本文を破棄して再生成 (attempt ${attempt}/${comment_retry_max})"
 				_comment_clear_generation_meta "$queue_file"
 				[ -n "$comment_speech_meta_file" ] && rm -f "$comment_speech_meta_file"
@@ -4330,10 +4382,9 @@ RETRYCOMMENT
 				continue
 			fi
 
-			# 生成経路は enqueue_audio_text を通らず直接ファイルを作るため、
-			# ここで本文単位の原子的な投入権を取得する。別の生成プロセスが
-			# 同じ返信を先にキューへ積んだ場合は、現在のバッチだけ消化して
-			# 2本目の音声を作らない。
+			# capacity admission は writer 内で完了している。ここでは本文単位の
+			# 重複投入権だけを取得する。別の生成プロセスが同じ返信を先に
+			# キューへ積んだ場合は、現在のバッチだけ消化して2本目の音声を作らない。
 			if declare -F _comment_audio_claim_enqueue_key >/dev/null 2>&1 &&
 				! _comment_audio_claim_enqueue_key "$attempt_talk"; then
 				log "[COMMENT] 同一本文が音声キューへ投入済みのため重複返信を破棄"

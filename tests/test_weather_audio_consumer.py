@@ -386,6 +386,52 @@ class TestWeatherAudioConsumer(unittest.TestCase):
         assert mismatch_receipt["reason"] == "runtime_mismatch"
         assert list(self.queue.glob("*_weather_audio_item.txt")) == []
 
+    def test_enqueue_capacity_defers_over_count_without_publishing(self):
+        self.env.update(
+            COMMENT_AUDIO_MAX_COUNT="1",
+            COMMENT_AUDIO_HIGH_WATERMARK_PCT="100",
+            COMMENT_AUDIO_LOW_WATERMARK_PCT="0",
+        )
+        first = self.enqueue(_request(index=1, text="一件目"))
+        second = self.enqueue(_request(index=2, text="二件目"))
+        assert first.returncode == second.returncode == 0
+        assert json.loads(first.stdout)["status"] == "queued"
+        second_receipt = json.loads(second.stdout)
+        assert second_receipt["status"] == "rejected"
+        assert second_receipt["reason"] == "queue_rejected"
+        assert len(list(self.queue.glob("*_weather_audio_item.txt"))) == 1
+
+    def test_enqueue_capacity_defers_over_bytes_without_publishing(self):
+        self.env.update(
+            COMMENT_AUDIO_MAX_BYTES="3",
+            COMMENT_AUDIO_HIGH_WATERMARK_PCT="100",
+            COMMENT_AUDIO_LOW_WATERMARK_PCT="0",
+        )
+        first = self.enqueue(_request(index=1, text="1"))
+        second = self.enqueue(_request(index=2, text="2"))
+        assert first.returncode == second.returncode == 0
+        assert json.loads(first.stdout)["status"] == "queued"
+        second_receipt = json.loads(second.stdout)
+        assert second_receipt["status"] == "rejected"
+        assert second_receipt["reason"] == "queue_rejected"
+        assert len(list(self.queue.glob("*_weather_audio_item.txt"))) == 1
+
+    def test_enqueue_capacity_uses_shared_lock_while_publishing(self):
+        self.env.update(
+            COMMENT_AUDIO_MAX_COUNT="1",
+            COMMENT_AUDIO_HIGH_WATERMARK_PCT="100",
+            COMMENT_AUDIO_LOW_WATERMARK_PCT="0",
+        )
+        # A live cross-language producer lock must fail closed as a deferral,
+        # not bypass capacity merely because weather uses an idempotent retry path.
+        (self.queue / ".enqueue.lock").mkdir(parents=True)
+        result = self.enqueue(_request(index=1, text="ロック中"))
+        assert result.returncode == 0
+        receipt = json.loads(result.stdout)
+        assert receipt["status"] == "rejected"
+        assert receipt["reason"] == "queue_rejected"
+        assert list(self.queue.glob("*_weather_audio_item.txt")) == []
+
     def test_player_start_rechecks_identity_and_expiry_before_dummy_process(self):
         queued = self.enqueue(_request(index=6))
         assert queued.returncode == 0
