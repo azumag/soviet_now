@@ -2301,9 +2301,13 @@ PY
 		improve_daemon_pid=$(_activity_label "tmp/state/improve_daemon.pid" "heartbeat")
 	fi
 	# --- Outbound chat queue ---
-	local outbound_pending=0
-	if [[ -d tmp/.outbound_chat_queue/pending ]]; then
-		outbound_pending=$(find tmp/.outbound_chat_queue/pending -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+	local outbound_queue_dir="${OUTBOUND_CHAT_QUEUE_DIR:-tmp/.outbound_chat_queue}"
+	local outbound_pending=0 outbound_processing=0
+	if [[ -d "$outbound_queue_dir/pending" ]]; then
+		outbound_pending=$(find "$outbound_queue_dir/pending" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+	fi
+	if [[ -d "$outbound_queue_dir/processing" ]]; then
+		outbound_processing=$(find "$outbound_queue_dir/processing" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
 	fi
 	local twitch_send_error=""
 	if [[ -f tmp/debug/last_twitch_send_error.txt ]] && _recent_file_active "tmp/debug/last_twitch_send_error.txt" 900; then
@@ -2882,8 +2886,8 @@ PY
 		printf "    ${C_MAGENTA}▸${C_RESET} Pending     ${C_MAGENTA}${twitch_pending} comments${C_RESET}\n"
 	fi
 
-	if (( outbound_pending > 0 )); then
-		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}${outbound_pending} messages${C_RESET}\n"
+	if (( outbound_pending > 0 || outbound_processing > 0 )); then
+		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}pending=${outbound_pending} proc=${outbound_processing} owner=chat_worker${C_RESET}\n"
 	fi
 
 	if [[ -n "$twitch_send_error" ]]; then

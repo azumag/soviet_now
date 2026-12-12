@@ -584,23 +584,7 @@ while true; do
     # テストは無限再接続ループを避けるため1セッションで終了させる必要がある)。
     { [ -n "${TWITCH_CHAT_DAEMON_TEST_INPUT:-}" ] || [ "${TWITCH_CHAT_DAEMON_TEST_SINGLE_SESSION:-0}" = "1" ]; } && break
     echo "[$(date '+%H:%M:%S')] IRC session ended; reconnecting in 5s" >> "$CHAT_DIR/daemon_reconnect.log"
-    # --- Outbound chat queue consumer ---
-    # chat_worker 配下では親 worker が送信を一元管理する。standalone daemon の時だけ消化する。
-    _chat_worker_pid=""
-    if [ -f "tmp/state/chat_worker.pid" ]; then
-        _chat_worker_pid=$(cat "tmp/state/chat_worker.pid" 2>/dev/null || true)
-    fi
-    case "$_chat_worker_pid" in
-        ''|*[!0-9]*) _chat_worker_pid="" ;;
-    esac
-    if [ -z "$_chat_worker_pid" ] || ! _pid_alive "$_chat_worker_pid"; then
-        if source lib/outbound_queue.sh 2>/dev/null; then
-            _outbound_rate_sec=2
-            while outbound_queue_consume_once; do
-                sleep "$_outbound_rate_sec"
-            done
-            outbound_queue_cleanup_sent 3600 2>/dev/null || true
-        fi
-    fi
+    # Outbound chat queue の送信 consumer は chat_worker だけが持つ。
+    # この daemon は IRC ingest 専用で、standalone 動作時も queue を消化しない。
     sleep 5
 done
