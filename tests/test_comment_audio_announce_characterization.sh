@@ -111,6 +111,60 @@ wait
 [ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'parallel audio producers do not exceed count capacity' || not_ok 'parallel audio producers exceeded count capacity'
 unset COMMENT_AUDIO_MAX_COUNT COMMENT_AUDIO_HIGH_WATERMARK_PCT COMMENT_AUDIO_LOW_WATERMARK_PCT
 
+# ==== legacy direct producer: shell の comment_*.txt 直書き経路も同じ capacity admission を通る ====
+export COMMENT_QUEUE_DIR="$TMP/capacity-direct-q"
+export COMMENT_AUDIO_MAX_COUNT=1 COMMENT_AUDIO_HIGH_WATERMARK_PCT=100 COMMENT_AUDIO_LOW_WATERMARK_PCT=0
+source broadcast/comment.sh
+direct_one="$COMMENT_QUEUE_DIR/comment_direct_one.txt"
+direct_two="$COMMENT_QUEUE_DIR/comment_direct_two.txt"
+_comment_write_country_named_queue_file "直接音声一" "$direct_one" && pass 'direct shell first item accepted' || not_ok 'direct shell first item rejected'
+direct_rc=0
+_comment_write_country_named_queue_file "直接音声二" "$direct_two" || direct_rc=$?
+[ "$direct_rc" = "2" ] && pass 'direct shell count overflow returns admission deferral' || not_ok "direct shell overflow rc=$direct_rc"
+[ "$COMMENT_AUDIO_ENQUEUE_RESULT" = "deferred" ] && pass 'direct shell count overflow reports deferred' || not_ok "direct shell result=$COMMENT_AUDIO_ENQUEUE_RESULT"
+[ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'direct shell overflow item not queued' || not_ok 'direct shell overflow item queued'
+[ ! -e "$direct_two" ] && pass 'direct shell overflow leaves no payload file' || not_ok 'direct shell overflow payload exists'
+unset COMMENT_AUDIO_MAX_COUNT COMMENT_AUDIO_HIGH_WATERMARK_PCT COMMENT_AUDIO_LOW_WATERMARK_PCT
+
+# ==== cross-language race: shell/direct producer と soren91 Node producer は同じ lock で直列化される ====
+export COMMENT_QUEUE_DIR="$TMP/capacity-cross-q"
+export COMMENT_AUDIO_MAX_COUNT=1 COMMENT_AUDIO_HIGH_WATERMARK_PCT=100 COMMENT_AUDIO_LOW_WATERMARK_PCT=0
+cat >"$TMP/node_audio_producer.mjs" <<EOF_NODE
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { withCommentAudioAdmission } from '$ROOT/soren91/comment_audio_admission.mjs';
+const queue = process.argv[2];
+const text = process.argv[3];
+const result = withCommentAudioAdmission(queue, Buffer.byteLength(text + '\n', 'utf8'), () => {
+  writeFileSync(join(queue, 'comment_node_race.txt'), text + '\n');
+});
+console.log(result);
+EOF_NODE
+(
+	if _comment_write_country_named_queue_file "競合直接音声" "$COMMENT_QUEUE_DIR/comment_shell_race.txt" >/dev/null 2>&1; then
+		printf 'accepted\n'
+	else
+		printf '%s\n' "${COMMENT_AUDIO_ENQUEUE_RESULT:-rejected}"
+	fi >"$TMP/cross_shell.result"
+) &
+shell_race_pid=$!
+node "$TMP/node_audio_producer.mjs" "$COMMENT_QUEUE_DIR" "競合Node音声" >"$TMP/cross_node.result" 2>"$TMP/cross_node.err" &
+node_race_pid=$!
+(
+	if enqueue_audio_text "競合helper音声" weather "" "" "crossrace" >/dev/null 2>&1; then
+		printf '%s\n' "${COMMENT_AUDIO_ENQUEUE_RESULT:-accepted}"
+	else
+		printf 'rejected\n'
+	fi >"$TMP/cross_helper.result"
+) &
+helper_race_pid=$!
+wait "$shell_race_pid" "$node_race_pid" "$helper_race_pid"
+[ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'cross-language audio producers do not exceed count capacity' || not_ok 'cross-language audio producers exceeded count capacity'
+[ "$(cat "$TMP/cross_shell.result" "$TMP/cross_node.result" "$TMP/cross_helper.result" 2>/dev/null | grep -c '^accepted$' | tr -d ' ')" = "1" ] && pass 'cross-language race has exactly one accepted producer' || not_ok 'cross-language race acceptance count mismatch'
+[ "$(cat "$TMP/cross_shell.result" "$TMP/cross_node.result" "$TMP/cross_helper.result" 2>/dev/null | grep -c '^deferred$' | tr -d ' ')" = "2" ] && pass 'cross-language race defers the remaining producers' || not_ok 'cross-language race deferral count mismatch'
+[ ! -d "$COMMENT_QUEUE_DIR/.enqueue.lock" ] && pass 'cross-language admission lock is released' || not_ok 'cross-language admission lock remains'
+unset COMMENT_AUDIO_MAX_COUNT COMMENT_AUDIO_HIGH_WATERMARK_PCT COMMENT_AUDIO_LOW_WATERMARK_PCT
+
 # ==== TTL: consumer は期限切れテキストを再生せず破棄する ====
 export COMMENT_QUEUE_DIR="$TMP/ttl-q"
 mkdir -p "$COMMENT_QUEUE_DIR" "$TMP/comment-runner/tmp/.say_queue"
