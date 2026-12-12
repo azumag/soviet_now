@@ -3395,8 +3395,20 @@ _comment_guard_japanese_text() {
 
 # ラジオ生成と同じ ai_generate_list() から呼ばれる候補検証。
 # 非空でも、読み上げ本文へ整形した結果が無効なら次のCodexモデルへ進める。
+_comment_semantic_quality_accepts() {
+	local cleaned="$1" prompt_file="${2:-}" helper rc
+	[ "${COMMENT_SEMANTIC_QUALITY_ENABLED:-1}" = "1" ] || return 0
+	[ -n "$prompt_file" ] && [ -f "$prompt_file" ] || return 0
+	helper="${ELOOP_LIB_DIR:-.}/lib/comment_semantic_quality.py"
+	[ -f "$helper" ] || return 0
+	printf '%s' "$cleaned" | python3 "$helper" --prompt-file "$prompt_file" >/dev/null 2>&1
+	rc=$?
+	[ "$rc" -eq 1 ] && return 1
+	return 0
+}
+
 _comment_is_valid_generation_candidate() {
-	local raw="$1" cleaned guarded
+	local raw="$1" prompt_file="${2:-${AI_VALIDATOR_PROMPT_FILE:-}}" cleaned guarded
 	[ -n "$raw" ] || return 1
 	_contains_provider_error_text "$raw" && return 1
 	guarded=$(_comment_guard_japanese_text "$raw")
@@ -3404,7 +3416,8 @@ _comment_is_valid_generation_candidate() {
 	cleaned=$(_clean_comment_talk "$guarded" 1)
 	cleaned=$(printf '%s' "$cleaned" | _sanitize_onair_text)
 	[ -n "$cleaned" ] || return 1
-	_is_valid_comment_talk "$cleaned"
+	_is_valid_comment_talk "$cleaned" || return 1
+	_comment_semantic_quality_accepts "$cleaned" "$prompt_file"
 }
 
 # docich#1182: WebUI 生成中インジケータの詳細表示用 writer。tmp/state/.comment_gen_state
