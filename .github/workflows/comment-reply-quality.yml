@@ -95,6 +95,8 @@ jobs:
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"
         run: python3 -m unittest -v tests.test_weather_audio_consumer
+      - name: Comment audio enqueue lock regressions
+        run: python3 -m unittest -v tests.test_comment_audio_enqueue_lock
       - name: Raid and country-name regression tests
         run: python3 -m unittest tests.test_raid_research tests.test_country_stage_names
       - name: Shell syntax and comment delivery contracts

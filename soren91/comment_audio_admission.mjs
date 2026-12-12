@@ -8,13 +8,17 @@
  * backlog.
  */
 
+import { randomBytes } from 'crypto';
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmdirSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from 'fs';
 import { join } from 'path';
@@ -95,16 +99,158 @@ export function commentAudioCapacityAdmit(queueDir, messageBytes, env = process.
   return true;
 }
 
+const LOCK_OWNER_PREFIX = '.owner.';
+const LOCK_RECOVERY_DIR = '.enqueue.lock.recovering';
+
+function pathIdentity(path) {
+  try {
+    const stat = statSync(path);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function newLockOwnerToken() {
+  return `${LOCK_OWNER_PREFIX}${process.pid}.${process.hrtime.bigint()}.${randomBytes(6).toString('hex')}`;
+}
+
+function recoveryMarkerActive(markerPath) {
+  try {
+    return Date.now() - statSync(markerPath).mtimeMs <= LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function claimLockRecovery(queueDir) {
+  const markerPath = join(queueDir, LOCK_RECOVERY_DIR);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      mkdirSync(markerPath);
+      return markerPath;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return null;
+    }
+    try {
+      if (Date.now() - statSync(markerPath).mtimeMs <= LOCK_STALE_MS) return null;
+      rmdirSync(markerPath);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function ownerTokens(lockPath) {
+  let entries = [];
+  try {
+    entries = readdirSync(lockPath);
+  } catch {
+    return [];
+  }
+  return entries.filter((entry) => {
+    if (!entry.startsWith(LOCK_OWNER_PREFIX)) return false;
+    try {
+      return statSync(join(lockPath, entry)).isFile();
+    } catch {
+      return false;
+    }
+  }).sort();
+}
+
+function recoverStaleCommentAudioLock(queueDir, lockPath) {
+  const markerPath = claimLockRecovery(queueDir);
+  if (!markerPath) return;
+  let detachedToken = null;
+  try {
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs <= LOCK_STALE_MS) return;
+    } catch {
+      return;
+    }
+    const tokens = ownerTokens(lockPath);
+    for (const token of tokens) {
+      try {
+        if (Date.now() - statSync(join(lockPath, token)).mtimeMs <= LOCK_STALE_MS) return;
+      } catch {
+        return;
+      }
+    }
+    if (tokens.length > 0) {
+      detachedToken = join(queueDir, `.enqueue.owner.${process.pid}.${process.hrtime.bigint()}`);
+      try {
+        renameSync(join(lockPath, tokens[0]), detachedToken);
+      } catch {
+        return;
+      }
+    }
+    const quarantine = join(queueDir, `.enqueue.lock.recovered.${process.pid}.${process.hrtime.bigint()}`);
+    try {
+      renameSync(lockPath, quarantine);
+    } catch {
+      return;
+    }
+    rmSync(quarantine, { recursive: true, force: true });
+  } finally {
+    if (detachedToken) {
+      try { unlinkSync(detachedToken); } catch {}
+    }
+    try { rmdirSync(markerPath); } catch {}
+  }
+}
+
+function writeLockOwnerToken(lockPath, token) {
+  try {
+    writeFileSync(join(lockPath, token), `${token}
+`, { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function discardUnvalidatedLock(lockPath, token, identity) {
+  if (pathIdentity(lockPath) !== identity) return;
+  try { unlinkSync(join(lockPath, token)); } catch {}
+  try { rmdirSync(lockPath); } catch {}
+}
+
+function validateNewCommentAudioLock(queueDir, lockPath, token, identity) {
+  if (!identity || pathIdentity(lockPath) !== identity) return false;
+  let entries = [];
+  try {
+    entries = readdirSync(lockPath);
+  } catch {
+    return false;
+  }
+  if (entries.length !== 1 || entries[0] !== token) return false;
+  return !recoveryMarkerActive(join(queueDir, LOCK_RECOVERY_DIR));
+}
+
 export function acquireCommentAudioLock(queueDir, waitMs = LOCK_WAIT_MS) {
   const lockPath = join(queueDir, '.enqueue.lock');
   const deadline = Date.now() + waitMs;
   mkdirSync(queueDir, { recursive: true });
   for (;;) {
+    let created = false;
     try {
       mkdirSync(lockPath);
-      return lockPath;
+      created = true;
     } catch (err) {
       if (err?.code !== 'EEXIST') return null;
+    }
+
+    if (created) {
+      const identity = pathIdentity(lockPath);
+      const token = newLockOwnerToken();
+      if (writeLockOwnerToken(lockPath, token) && validateNewCommentAudioLock(queueDir, lockPath, token, identity)) {
+        return { path: lockPath, token, identity };
+      }
+      discardUnvalidatedLock(lockPath, token, identity);
+      if (Date.now() >= deadline) return null;
+      sleepSync(LOCK_RETRY_MS);
+      continue;
     }
 
     let stale = false;
@@ -115,7 +261,7 @@ export function acquireCommentAudioLock(queueDir, waitMs = LOCK_WAIT_MS) {
       continue;
     }
     if (stale) {
-      try { rmdirSync(lockPath); } catch {}
+      recoverStaleCommentAudioLock(queueDir, lockPath);
       continue;
     }
     if (Date.now() >= deadline) return null;
@@ -123,8 +269,13 @@ export function acquireCommentAudioLock(queueDir, waitMs = LOCK_WAIT_MS) {
   }
 }
 
-export function releaseCommentAudioLock(lockPath) {
-  if (!lockPath) return;
+export function releaseCommentAudioLock(lockHandle) {
+  if (!lockHandle) return;
+  const { path: lockPath, token, identity } = lockHandle;
+  if (!lockPath || !token || !identity) return;
+  if (pathIdentity(lockPath) !== identity) return;
+  if (!existsSync(join(lockPath, token))) return;
+  try { unlinkSync(join(lockPath, token)); } catch { return; }
   try { rmdirSync(lockPath); } catch {}
 }
 

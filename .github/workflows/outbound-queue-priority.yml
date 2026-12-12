@@ -5,14 +5,20 @@ on:
     paths:
       - 'lib/outbound_queue.sh'
       - 'lib/outbound_queue_order.py'
+      - 'lib/outbound_queue_state.py'
       - 'tests/test_outbound_queue_priority.py'
+      - 'tests/test_outbound_queue_protocol.py'
+      - 'tests/test_outbound_enqueue_lock_race.py'
       - '.github/workflows/outbound-queue-priority.yml'
   push:
     branches: [main]
     paths:
       - 'lib/outbound_queue.sh'
       - 'lib/outbound_queue_order.py'
+      - 'lib/outbound_queue_state.py'
       - 'tests/test_outbound_queue_priority.py'
+      - 'tests/test_outbound_queue_protocol.py'
+      - 'tests/test_outbound_enqueue_lock_race.py'
       - '.github/workflows/outbound-queue-priority.yml'
 
 permissions:
@@ -26,6 +32,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Run priority ordering regression tests
-        run: python3 -m unittest tests.test_outbound_queue_priority
+        run: python3 -m unittest tests.test_outbound_queue_priority tests.test_outbound_queue_protocol
+      - name: Run enqueue lock race regression tests
+        run: python3 -m unittest -v tests.test_outbound_enqueue_lock_race
       - name: Check shell syntax
         run: bash -n lib/outbound_queue.sh
