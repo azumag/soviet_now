@@ -2302,12 +2302,38 @@ PY
 	fi
 	# --- Outbound chat queue ---
 	local outbound_queue_dir="${OUTBOUND_CHAT_QUEUE_DIR:-tmp/.outbound_chat_queue}"
-	local outbound_pending=0 outbound_processing=0
-	if [[ -d "$outbound_queue_dir/pending" ]]; then
-		outbound_pending=$(find "$outbound_queue_dir/pending" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+	local outbound_pending=0 outbound_processing=0 outbound_sent=0 outbound_failed=0 outbound_unknown=0 outbound_dlq=0 outbound_expired=0
+	local outbound_oldest="-" outbound_pressure="off" outbound_owner="chat_worker"
+	local outbound_summary=""
+	if [[ -f lib/outbound_queue_state.py ]]; then
+		outbound_summary=$(python3 lib/outbound_queue_state.py summary --queue-dir "$outbound_queue_dir" 2>/dev/null || true)
 	fi
-	if [[ -d "$outbound_queue_dir/processing" ]]; then
-		outbound_processing=$(find "$outbound_queue_dir/processing" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+	if [[ -n "$outbound_summary" ]]; then
+		local _oq_kv _oq_key _oq_value
+		for _oq_kv in ${=outbound_summary}; do
+			_oq_key="${_oq_kv%%=*}"
+			_oq_value="${_oq_kv#*=}"
+			case "$_oq_key" in
+			pending)  outbound_pending="$_oq_value" ;;
+			proc)     outbound_processing="$_oq_value" ;;
+			sent)     outbound_sent="$_oq_value" ;;
+			failed)   outbound_failed="$_oq_value" ;;
+			unknown)  outbound_unknown="$_oq_value" ;;
+			dlq)      outbound_dlq="$_oq_value" ;;
+			expired)  outbound_expired="$_oq_value" ;;
+			oldest)   outbound_oldest="$_oq_value" ;;
+			pressure) outbound_pressure="$_oq_value" ;;
+			owner)    outbound_owner="$_oq_value" ;;
+			esac
+		done
+		[[ "$outbound_owner" == "none" ]] && outbound_owner="chat_worker"
+	else
+		if [[ -d "$outbound_queue_dir/pending" ]]; then
+			outbound_pending=$(find "$outbound_queue_dir/pending" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+		fi
+		if [[ -d "$outbound_queue_dir/processing" ]]; then
+			outbound_processing=$(find "$outbound_queue_dir/processing" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+		fi
 	fi
 	local twitch_send_error=""
 	if [[ -f tmp/debug/last_twitch_send_error.txt ]] && _recent_file_active "tmp/debug/last_twitch_send_error.txt" 900; then
@@ -2886,8 +2912,9 @@ PY
 		printf "    ${C_MAGENTA}▸${C_RESET} Pending     ${C_MAGENTA}${twitch_pending} comments${C_RESET}\n"
 	fi
 
-	if (( outbound_pending > 0 || outbound_processing > 0 )); then
-		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}pending=${outbound_pending} proc=${outbound_processing} owner=chat_worker${C_RESET}\n"
+	if (( outbound_pending > 0 || outbound_processing > 0 || outbound_unknown > 0 || outbound_dlq > 0 || outbound_failed > 0 )); then
+		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}owner=${outbound_owner} pending=${outbound_pending} proc=${outbound_processing}${C_RESET}\n"
+		printf "      ${C_DIM}states s=${outbound_sent} f=${outbound_failed} u=${outbound_unknown} d=${outbound_dlq} e=${outbound_expired} old=${outbound_oldest} pr=${outbound_pressure}${C_RESET}\n"
 	fi
 
 	if [[ -n "$twitch_send_error" ]]; then

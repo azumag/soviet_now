@@ -14,6 +14,9 @@ pass() { echo "ok - $1"; ok=$((ok + 1)); }
 not_ok() { echo "not ok - $1"; fail=$((fail + 1)); }
 
 export ELOOP_LIB_DIR="$ROOT"
+# このリポジトリの lib/outbound_queue.sh を固定する。VM では docich canonical への
+# fail-open delegation があるため、テストでは存在しない DOCICH_ROOT を指させる。
+export DOCICH_ROOT="$TMP/no-docich"
 export COMMENT_QUEUE_DIR="$TMP/q"
 export COMMENT_AUDIO_DEDUP_DIR="$TMP/dedup"
 
@@ -77,6 +80,63 @@ radio_after=$(find "$COMMENT_QUEUE_DIR" -name 'comment_announce_*_radio.txt' -ty
 enqueue_audio_file "$TMP/nonexistent.txt" radio && not_ok 'missing file accepted' || pass 'missing file rejected'
 : >"$TMP/empty.txt"
 enqueue_audio_file "$TMP/empty.txt" radio && not_ok 'empty file accepted' || pass 'empty file rejected'
+
+# ==== capacity: count/bytes 上限を超える enqueue は deferred ====
+export COMMENT_QUEUE_DIR="$TMP/capacity-count-q"
+export COMMENT_AUDIO_MAX_COUNT=1 COMMENT_AUDIO_HIGH_WATERMARK_PCT=100 COMMENT_AUDIO_LOW_WATERMARK_PCT=0
+unset COMMENT_AUDIO_MAX_BYTES
+enqueue_audio_text "容量音声一" weather "" "" "capcount1"
+[ "$COMMENT_AUDIO_ENQUEUE_RESULT" = "accepted" ] && pass 'audio first item within count capacity accepted' || not_ok "audio first result=$COMMENT_AUDIO_ENQUEUE_RESULT"
+enqueue_audio_text "容量音声二" weather "" "" "capcount2"
+[ "$COMMENT_AUDIO_ENQUEUE_RESULT" = "deferred" ] && pass 'audio count overflow deferred' || not_ok "audio count overflow result=$COMMENT_AUDIO_ENQUEUE_RESULT"
+[ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'audio count overflow item not queued' || not_ok 'audio count overflow item queued'
+
+export COMMENT_QUEUE_DIR="$TMP/capacity-bytes-q"
+unset COMMENT_AUDIO_MAX_COUNT
+export COMMENT_AUDIO_MAX_BYTES=5 COMMENT_AUDIO_HIGH_WATERMARK_PCT=100 COMMENT_AUDIO_LOW_WATERMARK_PCT=0
+enqueue_audio_text "1234" weather "" "" "capbytes1"
+[ "$COMMENT_AUDIO_ENQUEUE_RESULT" = "accepted" ] && pass 'audio first item within bytes capacity accepted' || not_ok "audio bytes first result=$COMMENT_AUDIO_ENQUEUE_RESULT"
+enqueue_audio_text "1" weather "" "" "capbytes2"
+[ "$COMMENT_AUDIO_ENQUEUE_RESULT" = "deferred" ] && pass 'audio bytes overflow deferred' || not_ok "audio bytes overflow result=$COMMENT_AUDIO_ENQUEUE_RESULT"
+[ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'audio bytes overflow item not queued' || not_ok 'audio bytes overflow item queued'
+unset COMMENT_AUDIO_MAX_BYTES COMMENT_AUDIO_HIGH_WATERMARK_PCT COMMENT_AUDIO_LOW_WATERMARK_PCT
+
+# ==== capacity race: 並列 producer でも count 上限を超えない ====
+export COMMENT_QUEUE_DIR="$TMP/capacity-race-q"
+export COMMENT_AUDIO_MAX_COUNT=1 COMMENT_AUDIO_HIGH_WATERMARK_PCT=100 COMMENT_AUDIO_LOW_WATERMARK_PCT=0
+for n in 1 2 3 4 5 6; do
+	(enqueue_audio_text "競合音声$n" weather "" "" "caprace$n") &
+done
+wait
+[ "$(find "$COMMENT_QUEUE_DIR" -name 'comment_*.txt' -type f | wc -l | tr -d ' ')" = "1" ] && pass 'parallel audio producers do not exceed count capacity' || not_ok 'parallel audio producers exceeded count capacity'
+unset COMMENT_AUDIO_MAX_COUNT COMMENT_AUDIO_HIGH_WATERMARK_PCT COMMENT_AUDIO_LOW_WATERMARK_PCT
+
+# ==== TTL: consumer は期限切れテキストを再生せず破棄する ====
+export COMMENT_QUEUE_DIR="$TMP/ttl-q"
+mkdir -p "$COMMENT_QUEUE_DIR" "$TMP/comment-runner/tmp/.say_queue"
+printf '期限切れ音声\n' >"$COMMENT_QUEUE_DIR/comment_expired_test.txt"
+touch -d '2 hours ago' "$COMMENT_QUEUE_DIR/comment_expired_test.txt" 2>/dev/null || touch -t 202001010000 "$COMMENT_QUEUE_DIR/comment_expired_test.txt"
+cat >"$TMP/comment-runner/say_enqueue.sh" <<'EOF'
+#!/bin/bash
+echo played >>"$PLAYBACK_LOG"
+exit 0
+EOF
+chmod +x "$TMP/comment-runner/say_enqueue.sh"
+(
+	cd "$TMP/comment-runner"
+	export COMMENT_QUEUE_DIR COMMENT_AUDIO_ITEM_TTL_SEC=60 PLAYBACK_LOG="$TMP/playback.log"
+	source "$ROOT/broadcast/comment_lib.sh"
+	_broadcast_clear_expected_mode() { :; }
+	_comment_clear_generation_meta() { :; }
+	_play_deferred_radio_queue_once() { :; }
+	_cp_my_pid=test
+	_play_comment_queue >/dev/null 2>&1 || true
+)
+[ ! -e "$COMMENT_QUEUE_DIR/comment_expired_test.txt" ] && pass 'expired audio item removed without playback' || not_ok 'expired audio item still queued'
+[ ! -f "$TMP/playback.log" ] && pass 'expired audio item was not played' || not_ok 'expired audio item played'
+grep -q 'TTL失効' "$TMP/comment-runner/tmp/.say_queue/debug.log" 2>/dev/null && pass 'expired audio drop is logged' || not_ok 'expired audio drop not logged'
+unset COMMENT_AUDIO_ITEM_TTL_SEC
+export COMMENT_QUEUE_DIR="$TMP/q"
 
 echo "== $ok passed, $fail failed =="
 [ "$fail" = "0" ]
