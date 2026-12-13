@@ -822,11 +822,19 @@ async function testSpamDetectorUnit() {
 
     // dm-lure: 文頭の勧誘かつ短文。
     // `dicord` は `di$cord` が sanitize された形。
-    for (const text of ['DM me on telegram for more', 'message me via whatsapp', 'hit me on dicord now', 'contact me at insta']) {
+    for (const text of [
+      'DM me on telegram for more',
+      'message me via whatsapp',
+      'hit me on dicord now',
+      'contact me at insta',
+      'Message me on Instagram for details',
+      'DM me on d1s cord',
+    ]) {
       assert.equal(content(text), 'dm-lure', text);
     }
     assert.equal(content(`dm me on telegram ${'x'.repeat(60)}`), null, 'long text is out of scope for dm-lure');
     assert.equal(content('you can dm me on telegram'), null, 'lure must start the message');
+    assert.equal(content('Message me on Insta360 firmware'), null, 'service prefix inside another word is not dm-lure');
 
     // gfx-sales は既定 OFF。
     const gfxAds = ['I design logo and overlay, cheap price, DM me', 'we make emotes, commission open', 'Banner design portfolio here'];
@@ -865,6 +873,10 @@ async function testSpamDetectorUnit() {
       'this mmm followers',
       'These viewbots are cheap tricks',
       'viewbot ban when? what is the price of that',
+      'Please don’t buy viewbots.',
+      'Don’t buy followers; it hurts the channel.',
+      'Never buy cheap followers',
+      'Message me on Insta360 firmware',
     ];
     for (const text of normal) {
       assert.equal(content(text), null, text);
@@ -1107,8 +1119,11 @@ async function testSpamBehaviorIntegration() {
     './kick_chat_daemon.mjs',
     { KICK_SPAM_STATS_WRITE_SEC: '0' },
     async ({ work, socket }) => {
+      // `$` を含む運用フレーズが sanitize 後の受信本文と一致することを確認。
+      fs.writeFileSync(path.join(work.chatDir, 'spam_phrases.txt'), 'win $100 now\n');
       const chat = (id, slug, content, extraSender) =>
         socket.send(pusherChat(id, slug, slug, content, undefined, extraSender));
+      chat('op1', 'promo_bot', 'win $100 now');
       for (let i = 1; i <= 6; i += 1) chat(`f${i}`, `flood${i}`, flood);
       for (let i = 1; i <= 4; i += 1) chat(`r${i}`, 'repeater', 'again and again');
       for (let i = 1; i <= 5; i += 1) chat('same-id', 'redelivered', 'sent once');
@@ -1124,6 +1139,7 @@ async function testSpamBehaviorIntegration() {
       const lines = rawLines(work.rawLog);
       const count = (slug) => lines.filter((line) => line.includes(`\tlogin=${slug}\t`)).length;
       assert.equal(lines.filter((line) => line.endsWith(`: ${flood}`)).length, 4, 'the fifth account on is dropped');
+      assert.equal(count('promo_bot'), 0, 'operator phrase with $ matches sanitized message');
       assert.equal(count('repeater'), 3, 'the fourth repeat is dropped');
       assert.equal(count('redelivered'), 1, 'redelivery is deduped before the repeat counter');
       assert.equal(count('helper'), 5, 'moderators are exempt');
@@ -1141,10 +1157,11 @@ async function testSpamBehaviorIntegration() {
       assert.equal(daemonLog.includes('free viewers'), false, 'dropped text is never logged');
 
       const { spam } = readState(work.chatDir);
+      assert.equal(spam.dropped_by_reason['operator-phrase'], 1);
       assert.equal(spam.dropped_by_reason['cross-account-flood'], 2);
       assert.equal(spam.dropped_by_reason['author-repeat'], 1);
       assert.equal(spam.dropped_by_reason['author-burst'], 2);
-      assert.equal(spam.dropped_total, 5);
+      assert.equal(spam.dropped_total, 6);
     },
   );
 

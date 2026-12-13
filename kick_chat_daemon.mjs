@@ -344,9 +344,14 @@ const VIEWBOT_SALES_RE =
   /\b(?:buy|cheap|discount|promo|smm)\b.{0,24}\b(?:view|viewer|follow(?:er)?)\s*bots?\b|\b(?:view|viewer|follow(?:er)?)\s*bots?\b.{0,24}\b(?:save\s*\d+\s*%|(?:pricing|smm\s*panel|promo\s*code|discount|for\s*sale)\b)/;
 const AUDIENCE_SALES_RE =
   /\b(?:buy|cheap)\s+(?:kick\s+)?(?:real\s+|active\s+|live\s+|cheap\s+)?(?:viewers|followers)\b|\b(?:viewers|followers)\b.{0,12}\b(?:save\s*\d+\s*%|smm\s*panel\b)|\bsmm\s*panel\b.{0,24}\b(?:viewers|followers)\b/;
+// 購入を止める注意喚起 ("Please don't buy viewbots" など) は販売判定から除く。
+const NEGATED_SALES_RE =
+  /\b(?:don\s*t|do\s+not|never|not\s+to|stop|avoid)\s+(?:buy|buying)\s+(?:(?:kick|real|active|live|cheap|fake|any)\s+)*(?:(?:view|viewer|follow(?:er)?)\s*bots?|viewers|followers)\b/g;
+// dm-lure も foldWords() に対して単語境界付きで照合する (`Insta360` などの前方一致誤爆を防ぐ)。
+// `d\s*i\s*s?\s*c\s*o\s*r\s*d`: sanitizeMessage が `$` を落とすので `di$cord` は `dicord` で届く。
+const DM_LURE_RE =
+  /^(?:add|ad\s+d|dm|message|contact|hit)\s+me\s+(?:on|at|via)\s+(?:d\s*i\s*s?\s*c\s*o\s*r\s*d|telegram|t\s*g|insta(?:gram)?|whatsapp|snap(?:chat)?)\b/;
 // 以下は foldConfusables() の圧縮形 (空白なし) に当てる。
-// `dis?cord`: sanitizeMessage が `$` を落とすので `di$cord` は `dicord` で届く。
-const DM_LURE_RE = /^(add|dm|message|contact|hit)me(on|at|via)(dis?cord|telegram|tg|insta(gram)?|whatsapp|snap(chat)?)/;
 const GFX_ITEM_RE = /(logo|overlay|emote|banner|panel|gfx)/;
 const GFX_WORK_RE = /(design|make|create)/;
 const GFX_OFFER_RE = /(cheap|price|pricing|dmme|order|commission|portfolio)/;
@@ -406,15 +411,20 @@ function matchesKnownAdTemplate(message) {
 }
 
 function matchContentRule(message, gfxRuleEnabled) {
-  const compact = foldConfusables(normalizeForSpam(message));
   const short = message.length <= 200;
+  let words = null;
   if (short) {
-    const words = foldWords(message);
-    if (VIEWBOT_SALES_RE.test(words) || AUDIENCE_SALES_RE.test(words)) return 'viewbot-sales';
+    words = foldWords(message);
+    const wordsForSales = words.replace(NEGATED_SALES_RE, ' ');
+    if (VIEWBOT_SALES_RE.test(wordsForSales) || AUDIENCE_SALES_RE.test(wordsForSales)) return 'viewbot-sales';
   }
-  if (message.length <= 60 && DM_LURE_RE.test(compact)) return 'dm-lure';
-  if (gfxRuleEnabled && short && GFX_ITEM_RE.test(compact) && GFX_WORK_RE.test(compact) && GFX_OFFER_RE.test(compact)) {
-    return 'gfx-sales';
+  if (message.length <= 60) {
+    words ??= foldWords(message);
+    if (DM_LURE_RE.test(words)) return 'dm-lure';
+  }
+  if (gfxRuleEnabled && short) {
+    const compact = foldConfusables(normalizeForSpam(message));
+    if (GFX_ITEM_RE.test(compact) && GFX_WORK_RE.test(compact) && GFX_OFFER_RE.test(compact)) return 'gfx-sales';
   }
   return null;
 }
@@ -534,7 +544,7 @@ function createSpamDetector(
       if (!line || line.startsWith('#')) continue;
       if (count >= PHRASES_MAX_LINES) break;
       count += 1;
-      const phrase = foldConfusables(normalizeForSpam(line.slice(0, PHRASE_MAX_CHARS)));
+      const phrase = foldConfusables(normalizeForSpam(sanitizeMessage(line.slice(0, PHRASE_MAX_CHARS))));
       if (phrase.length < PHRASE_MIN_CHARS) tooShort += 1;
       else phrases.push(phrase);
     }
