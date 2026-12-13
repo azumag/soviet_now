@@ -29,6 +29,21 @@ function disc(im, x, y, r, rgb = [200, 50, 50]) {
     }
   }
 }
+function ellipse(im, cx, cy, rx, ry, rgb) {
+  for (let y = cy - ry; y <= cy + ry; y++) {
+    for (let x = cx - rx; x <= cx + rx; x++) {
+      if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1) continue;
+      const color = typeof rgb === 'function' ? rgb(x, y) : rgb;
+      const i = (y * im.w + x) * 4;
+      im.data[i] = color[0]; im.data[i + 1] = color[1]; im.data[i + 2] = color[2];
+    }
+  }
+}
+function lightMulticolourSilhouette(im) {
+  ellipse(im, 610, 550, 45, 35, [216, 216, 216]);
+  disc(im, 600, 545, 7, [220, 40, 40]);
+  disc(im, 622, 558, 6, [40, 90, 220]);
+}
 const approx = (a, b, tolerance = 1e-9) => assert.ok(Math.abs(a - b) <= tolerance, `${a} != ${b}`);
 
 test('canonical radii agree with image recognition for all 15 types', () => assert.deepEqual(TYPE_RADII, IMAGE_RADII));
@@ -278,6 +293,34 @@ test('image: a dark silhouette with colour fragments remains one untyped obstacl
   assert.equal(ps[0].typeConfidence, 0);
   assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
   assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
+});
+test('image: a non-dark multicolour silhouette with interior fragments remains an untyped obstacle', () => {
+  const im = image(), c = cal();
+  lightMulticolourSilhouette(im);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].type, 0, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'untyped-silhouette');
+  assert.equal(ps[0].typeConfidence, 0);
+  assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
+});
+test('image: bounding-box contact without pixel overlap does not discard an ambiguous silhouette', () => {
+  const im = image(), c = cal();
+  lightMulticolourSilhouette(im);
+  disc(im, 664, 520, 10, [220, 160, 30]);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 2, JSON.stringify(ps));
+  const obstacle = ps.find(p => p.typeEvidence === 'untyped-silhouette');
+  assert.ok(obstacle, JSON.stringify(ps));
+  assert.equal(obstacle.type, 0, JSON.stringify(ps));
+  assert.equal(obstacle.typeConfidence, 0);
+  assert.ok(obstacle.confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(obstacle.measuredRadius > 0.5, JSON.stringify(ps));
+  const typed = ps.filter(p => p.typeEvidence !== 'untyped-silhouette');
+  assert.equal(typed.length, 1, JSON.stringify(ps));
+  assert.equal(typed[0].type, 1, JSON.stringify(ps));
+  assert.ok(Math.hypot(typed[0].x - 0.77, typed[0].y - -2.68) < 0.08, JSON.stringify(ps));
 });
 test('image: contacting ambiguous silhouettes remain untyped obstacles', async () => {
   const frame = readFileSync(new URL('./fixtures/soren91-sprites/game_0044_turn_2.jpg', import.meta.url));
