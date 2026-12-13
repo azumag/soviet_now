@@ -139,7 +139,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: azumag/docich
-          ref: f4c39ec609f8e4eeadde08af0aab9c6bf8e84a89
+          ref: 28f620593cf1f71e50143251e2522e900ed23f2a
           path: _test_docich
           persist-credentials: false
       - run: |
