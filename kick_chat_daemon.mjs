@@ -9,12 +9,18 @@
 //
 // 使い方: node kick_chat_daemon.mjs <slug>
 // 環境変数: KICK_CHATROOM_ID / KICK_CHAT_DIR / KICK_IGNORE_AUTHORS ほか
+// スパム検知は KICK_SPAM_* (SPAM_CONFIG を参照)。値の変更には再起動が要るが、
+// 運用フレーズのファイル (KICK_SPAM_PHRASES_FILE) は稼働中に読み直す。
 
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+// テストが直接 import して検証する。import しただけでは接続も signal 登録もしない。
+export { createSpamDetector, createSpamLogGate, normalizeForSpam, foldConfusables, spamKey, parseBadges, isExemptAuthor };
 
 const SLUG = (process.argv[2] || process.env.KICK_CHANNEL || 'dociai').trim();
 const CHAT_DIR = process.env.KICK_CHAT_DIR || 'tmp/.kick_chat';
@@ -49,7 +55,62 @@ const IGNORE_AUTHORS = (process.env.KICK_IGNORE_AUTHORS ?? '')
   .split(/\s+/)
   .filter(Boolean)
   .map((s) => s.toLowerCase());
-const SPAM_FILTER_ENABLED = (process.env.KICK_SPAM_FILTER_ENABLED ?? '1') === '1';
+const SPAM_DEFAULTS = {
+  enabled: true,
+  contentEnabled: true,
+  gfxRuleEnabled: false,
+  repeatEnabled: true,
+  repeatWindowSec: 60,
+  repeatMax: 3,
+  burstEnabled: true,
+  burstWindowSec: 10,
+  burstMax: 8,
+  floodEnabled: true,
+  floodWindowSec: 30,
+  floodMinAuthors: 5,
+  floodMinDistinctChars: 8,
+  floodMinLen: 12,
+  phrasesFile: '',
+  phrasesReloadSec: 10,
+  maxAuthors: 5000,
+  maxKeys: 5000,
+};
+const SPAM_FILTER_ENABLED = envFlag('KICK_SPAM_FILTER_ENABLED', SPAM_DEFAULTS.enabled);
+// FILTER_ENABLED は全層のマスタースイッチ。CONTENT_ENABLED は層1の新ルールと層5だけを
+// 止める (既存の known-ad-template はマスターにだけ従う)。
+const SPAM_CONFIG = {
+  enabled: SPAM_FILTER_ENABLED,
+  contentEnabled: envFlag('KICK_SPAM_CONTENT_ENABLED', SPAM_DEFAULTS.contentEnabled),
+  gfxRuleEnabled: envFlag('KICK_SPAM_GFX_RULE_ENABLED', SPAM_DEFAULTS.gfxRuleEnabled),
+  repeatEnabled: envFlag('KICK_SPAM_REPEAT_ENABLED', SPAM_DEFAULTS.repeatEnabled),
+  repeatWindowSec: floatEnv('KICK_SPAM_REPEAT_WINDOW_SEC', SPAM_DEFAULTS.repeatWindowSec),
+  repeatMax: intEnv('KICK_SPAM_REPEAT_MAX', SPAM_DEFAULTS.repeatMax),
+  burstEnabled: envFlag('KICK_SPAM_BURST_ENABLED', SPAM_DEFAULTS.burstEnabled),
+  burstWindowSec: floatEnv('KICK_SPAM_BURST_WINDOW_SEC', SPAM_DEFAULTS.burstWindowSec),
+  burstMax: intEnv('KICK_SPAM_BURST_MAX', SPAM_DEFAULTS.burstMax),
+  floodEnabled: envFlag('KICK_SPAM_FLOOD_ENABLED', SPAM_DEFAULTS.floodEnabled),
+  floodWindowSec: floatEnv('KICK_SPAM_FLOOD_WINDOW_SEC', SPAM_DEFAULTS.floodWindowSec),
+  floodMinAuthors: intEnv('KICK_SPAM_FLOOD_MIN_AUTHORS', SPAM_DEFAULTS.floodMinAuthors),
+  floodMinDistinctChars: intEnv('KICK_SPAM_FLOOD_MIN_DISTINCT_CHARS', SPAM_DEFAULTS.floodMinDistinctChars),
+  floodMinLen: intEnv('KICK_SPAM_FLOOD_MIN_LEN', SPAM_DEFAULTS.floodMinLen),
+  phrasesFile: process.env.KICK_SPAM_PHRASES_FILE || path.join(CHAT_DIR, 'spam_phrases.txt'),
+  phrasesReloadSec: floatEnv('KICK_SPAM_PHRASES_RELOAD_SEC', SPAM_DEFAULTS.phrasesReloadSec),
+  maxAuthors: intEnv('KICK_SPAM_STATE_MAX_AUTHORS', SPAM_DEFAULTS.maxAuthors),
+  maxKeys: intEnv('KICK_SPAM_STATE_MAX_KEYS', SPAM_DEFAULTS.maxKeys),
+};
+const SPAM_EXEMPTIONS = {
+  slug: SLUG,
+  exemptAuthors: (process.env.KICK_SPAM_EXEMPT_AUTHORS ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((s) => s.toLowerCase()),
+  // vip / subscriber などは既定で免除しない (買われた・乗っ取られたアカウントがありうる)。
+  exemptBadges: (process.env.KICK_SPAM_EXEMPT_BADGES ?? 'broadcaster moderator')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((s) => s.toLowerCase()),
+};
+const SPAM_STATS_WRITE_SEC = floatEnv('KICK_SPAM_STATS_WRITE_SEC', 5);
 const RECONNECT_INITIAL_SEC = floatEnv('KICK_RECONNECT_INITIAL_SEC', 2);
 const RECONNECT_MAX_SEC = floatEnv('KICK_RECONNECT_MAX_SEC', 60);
 const CENTRIFUGO_REFRESH_MARGIN_SEC = intEnv('KICK_CENTRIFUGO_REFRESH_MARGIN_SEC', 120);
@@ -75,6 +136,11 @@ function floatEnv(name, fallback) {
   const raw = process.env[name];
   if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return fallback;
   return Number(raw);
+}
+
+function envFlag(name, fallback) {
+  const raw = process.env[name];
+  return raw === undefined ? fallback : raw === '1';
 }
 
 function nowIso() {
@@ -237,10 +303,387 @@ function isIgnoredAuthor(username, slug) {
   return candidates.some((c) => IGNORE_AUTHORS.includes(c));
 }
 
-function isSpam(message) {
-  if (!SPAM_FILTER_ENABLED) return false;
+// --- スパム検知 ---------------------------------------------------------------
+// 層1: 広告テンプレ / 層2: 同一投稿者の連投 / 層3: 複数アカウントの同文 /
+// 層5: 運用で足すフレーズ。文字の繰り返し (草・w・8) は配信の普通の反応なので
+// 構造だけでは落とさない (層4は作らない)。単語1つや語の単純な OR でも落とさない。
+const SPAM_REASON_LAYERS = {
+  'known-ad-template': 1,
+  'viewbot-sales': 1,
+  'dm-lure': 1,
+  'gfx-sales': 1,
+  'author-repeat': 2,
+  'author-burst': 2,
+  'cross-account-flood': 3,
+  'operator-phrase': 5,
+};
+
+// 誤設定 (0 など) で全コメントが落ちないようにする下限。
+const SPAM_MINIMUMS = {
+  repeatMax: 1,
+  burstMax: 1,
+  floodMinAuthors: 2,
+  floodMinDistinctChars: 1,
+  floodMinLen: 1,
+  maxAuthors: 1,
+  maxKeys: 1,
+};
+
+const SPAM_KEYS_PER_AUTHOR = 16;
+const SPAM_PRUNE_INTERVAL_MS = 30000;
+const PHRASES_MAX_BYTES = 256 * 1024;
+const PHRASES_MAX_LINES = 200;
+const PHRASE_MAX_CHARS = 200;
+const PHRASE_MIN_CHARS = 5;
+
+// viewbot-sales は foldWords() の形 (単語の区切りを残す) に当て、商取引語が bot 名や
+// viewers/followers の近くにあるときだけ数える。`%` の後ろには単語境界が無いので
+// save N% の枝だけ末尾の \b を付けない。
+// `chat` や `free`/`best`/`instant`/`panel` は AI 配信の通常会話を誤検知するため含めない。
+const VIEWBOT_SALES_RE =
+  /\b(?:buy|cheap|discount|promo|smm)\b.{0,24}\b(?:view|viewer|follow(?:er)?)\s*bots?\b|\b(?:view|viewer|follow(?:er)?)\s*bots?\b.{0,24}\b(?:save\s*\d+\s*%|(?:pricing|smm\s*panel|promo\s*code|discount|for\s*sale)\b)/;
+const AUDIENCE_SALES_RE =
+  /\b(?:buy|cheap)\s+(?:kick\s+)?(?:real\s+|active\s+|live\s+|cheap\s+)?(?:viewers|followers)\b|\b(?:viewers|followers)\b.{0,12}\b(?:save\s*\d+\s*%|smm\s*panel\b)|\bsmm\s*panel\b.{0,24}\b(?:viewers|followers)\b/;
+// 以下は foldConfusables() の圧縮形 (空白なし) に当てる。
+// `dis?cord`: sanitizeMessage が `$` を落とすので `di$cord` は `dicord` で届く。
+const DM_LURE_RE = /^(add|dm|message|contact|hit)me(on|at|via)(dis?cord|telegram|tg|insta(gram)?|whatsapp|snap(chat)?)/;
+const GFX_ITEM_RE = /(logo|overlay|emote|banner|panel|gfx)/;
+const GFX_WORK_RE = /(design|make|create)/;
+const GFX_OFFER_RE = /(cheap|price|pricing|dmme|order|commission|portfolio)/;
+
+const CONFUSABLES = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's', '!': 'i', '|': 'l' };
+
+function normalizeForSpam(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\p{M}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function foldConfusables(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[013457@$!|]/g, (c) => CONFUSABLES[c])
+    .replace(/[\s._-]+/g, '');
+}
+
+// foldConfusables() と違い、区切りを空白1つにして単語を残す。
+// `%` の直前の数字は 9 に寄せる (畳み込みで `50%` が `so%` になるのを防ぐ)。
+// 語末の `!` `|` は区切り扱いにする (`Buy viewers!` が `viewersi` になると単語境界から漏れる)。
+function foldWords(text) {
+  return normalizeForSpam(text)
+    .replace(/\d+(?=\s*%)/g, '9')
+    .toLowerCase()
+    .replace(/(?<![!|])[!|]+(?![a-z0-9!|])/g, ' ')
+    .replace(/[013457@$!|]/g, (c) => CONFUSABLES[c])
+    .replace(/[^\p{L}\p{N}%]+/gu, ' ')
+    .trim();
+}
+
+// 連投・フラッド判定用の文面。sanitize 前の本文を使い、エモートは名前に展開せず消す
+// (展開するとエモートの連呼が同文フラッドに見える)。
+function spamText(content) {
+  const text = String(content ?? '')
+    .replace(/\[emote:\d+:[^\]]*\]/g, '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+  return Array.from(text).slice(0, 200).join('');
+}
+
+// メモリとログには本文ではなくこのハッシュだけを残す。エモート・記号だけなら ''。
+function spamKey(content) {
+  const text = spamText(content);
+  return text ? crypto.createHash('sha1').update(text).digest('hex').slice(0, 16) : '';
+}
+
+// 既存の2種は入力形 (この正規化) も含めて変えない。
+function matchesKnownAdTemplate(message) {
   const normalized = String(message ?? '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   return SPAM_PATTERNS.some((re) => re.test(normalized));
+}
+
+function matchContentRule(message, gfxRuleEnabled) {
+  const compact = foldConfusables(normalizeForSpam(message));
+  const short = message.length <= 200;
+  if (short) {
+    const words = foldWords(message);
+    if (VIEWBOT_SALES_RE.test(words) || AUDIENCE_SALES_RE.test(words)) return 'viewbot-sales';
+  }
+  if (message.length <= 60 && DM_LURE_RE.test(compact)) return 'dm-lure';
+  if (gfxRuleEnabled && short && GFX_ITEM_RE.test(compact) && GFX_WORK_RE.test(compact) && GFX_OFFER_RE.test(compact)) {
+    return 'gfx-sales';
+  }
+  return null;
+}
+
+// badges の実構造は未確認なので、文字列配列とオブジェクト配列の両方を受ける。
+// 読めなければ空集合 (= 免除しない)。
+function parseBadges(badges) {
+  const out = new Set();
+  if (!Array.isArray(badges)) return out;
+  for (const badge of badges) {
+    const name = typeof badge === 'string' ? badge : (badge?.type ?? badge?.name ?? badge?.text);
+    if (typeof name === 'string' && name) out.add(name.toLowerCase());
+  }
+  return out;
+}
+
+function isExemptAuthor(payload, username, senderSlug, { slug = '', exemptAuthors = [], exemptBadges = [] } = {}) {
+  const names = [username, senderSlug].filter(Boolean).map((s) => String(s).toLowerCase());
+  const owner = String(slug).toLowerCase();
+  if (owner && names.includes(owner)) return true;
+  if (names.some((name) => exemptAuthors.includes(name))) return true;
+  const badges = parseBadges(payload?.sender?.identity?.badges);
+  return exemptBadges.some((badge) => badges.has(badge));
+}
+
+function capMap(map, max) {
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+
+// 触った要素を末尾へ移して、上限超過時に古いものから捨てる。
+function touchEntry(map, key, create, max) {
+  const value = map.get(key) ?? create();
+  map.delete(key);
+  map.set(key, value);
+  capMap(map, max);
+  return value;
+}
+
+function pushWindow(times, t, windowMs, maxLength) {
+  const kept = (times || []).filter((ts) => t - ts <= windowMs);
+  kept.push(t);
+  return kept.slice(-maxLength);
+}
+
+function createSpamDetector(
+  config = {},
+  {
+    // now は窓・掃除・再読込の間隔を測る単調時計、wallNow は時刻の表示だけに使う。
+    now = () => performance.now(),
+    wallNow = () => Date.now(),
+    readFile = fs.readFileSync,
+    statFile = fs.statSync,
+    log: logFn = () => {},
+  } = {},
+) {
+  const cfg = { ...SPAM_DEFAULTS, ...config };
+  for (const [name, min] of Object.entries(SPAM_MINIMUMS)) {
+    const value = Number(cfg[name]);
+    cfg[name] = Number.isFinite(value) ? Math.max(min, value) : SPAM_DEFAULTS[name];
+  }
+  const authors = new Map();
+  const floods = new Map();
+  const droppedByReason = Object.fromEntries(Object.keys(SPAM_REASON_LAYERS).map((reason) => [reason, 0]));
+  let droppedTotal = 0;
+  let lastDroppedAt = null;
+  let lastDroppedReason = null;
+  const since = new Date(wallNow()).toISOString();
+  let lastPruneMs = now();
+  let phrases = [];
+  let phrasesSignature = null;
+  let phrasesCheckedMs = null;
+
+  function drop(reason) {
+    droppedTotal += 1;
+    droppedByReason[reason] += 1;
+    lastDroppedAt = new Date(wallNow()).toISOString();
+    lastDroppedReason = reason;
+    return { reason, layer: SPAM_REASON_LAYERS[reason] };
+  }
+
+  // ファイルが無い・読めないときは空リスト。正規表現は受け付けず部分一致だけ。
+  function reloadPhrases() {
+    if (!cfg.phrasesFile) return;
+    const t = now();
+    if (phrasesCheckedMs !== null && t - phrasesCheckedMs < cfg.phrasesReloadSec * 1000) return;
+    phrasesCheckedMs = t;
+    let stat = null;
+    try {
+      stat = statFile(cfg.phrasesFile);
+    } catch {
+      /* missing */
+    }
+    const signature = stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : 'missing';
+    if (signature === phrasesSignature) return;
+    const hadPhrases = phrases.length > 0;
+    phrasesSignature = signature;
+    phrases = [];
+    if (!stat) {
+      if (hadPhrases) logFn('spam phrases reloaded (n=0)');
+      return;
+    }
+    if (stat.size > PHRASES_MAX_BYTES || stat.isFile?.() === false) {
+      logFn(`spam phrases ignored: too large or not a regular file (size=${stat.size})`);
+      return;
+    }
+    let text;
+    try {
+      text = String(readFile(cfg.phrasesFile, 'utf8'));
+    } catch (err) {
+      logFn(`spam phrases unreadable (${err?.code || 'error'})`);
+      return;
+    }
+    let count = 0;
+    let tooShort = 0;
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (count >= PHRASES_MAX_LINES) break;
+      count += 1;
+      const phrase = foldConfusables(normalizeForSpam(line.slice(0, PHRASE_MAX_CHARS)));
+      if (phrase.length < PHRASE_MIN_CHARS) tooShort += 1;
+      else phrases.push(phrase);
+    }
+    logFn(`spam phrases reloaded (n=${phrases.length}${tooShort ? `, ignored_short=${tooShort}` : ''})`);
+  }
+
+  // 無状態の判定 (層1・層5)。message は sanitize 後の本文。
+  function classifyContent({ message }) {
+    if (!cfg.enabled) return null;
+    if (matchesKnownAdTemplate(message)) return drop('known-ad-template');
+    if (!cfg.contentEnabled) return null;
+    const rule = matchContentRule(message, cfg.gfxRuleEnabled);
+    if (rule) return drop(rule);
+    reloadPhrases();
+    if (phrases.length) {
+      const compact = foldConfusables(normalizeForSpam(message));
+      if (phrases.some((phrase) => compact.includes(phrase))) return drop('operator-phrase');
+    }
+    return null;
+  }
+
+  function prune(t) {
+    if (t - lastPruneMs < SPAM_PRUNE_INTERVAL_MS) return;
+    lastPruneMs = t;
+    const cutoff = t - Math.max(cfg.repeatWindowSec, cfg.burstWindowSec, cfg.floodWindowSec) * 1000;
+    for (const map of [authors, floods]) {
+      for (const [key, entry] of map) {
+        if (entry.last < cutoff) map.delete(key);
+      }
+    }
+  }
+
+  // 状態を持つ判定 (層2・層3)。落とすメッセージも記録し、続く間は落とし続ける。
+  // content は sanitize 前の本文。
+  function classifyBehavior({ authorKey, content }) {
+    if (!cfg.enabled) return null;
+    const t = now();
+    prune(t);
+    const text = spamText(content);
+    const textKey = spamKey(content);
+    let reason = null;
+
+    if (cfg.repeatEnabled || cfg.burstEnabled) {
+      const author = touchEntry(authors, authorKey, () => ({ ts: [], keys: new Map(), last: t }), cfg.maxAuthors);
+      author.last = t;
+      if (cfg.repeatEnabled && textKey) {
+        const next = pushWindow(author.keys.get(textKey), t, cfg.repeatWindowSec * 1000, cfg.repeatMax + 1);
+        author.keys.delete(textKey);
+        author.keys.set(textKey, next);
+        capMap(author.keys, SPAM_KEYS_PER_AUTHOR);
+        if (next.length > cfg.repeatMax) reason = 'author-repeat';
+      }
+      // burst は文面を問わないので、エモートや記号だけの投稿も数える。
+      if (cfg.burstEnabled) {
+        author.ts = pushWindow(author.ts, t, cfg.burstWindowSec * 1000, cfg.burstMax + 1);
+        if (author.ts.length > cfg.burstMax) reason ??= 'author-burst';
+      }
+    }
+
+    // 短い相槌や同じ文字の連打は、文字の種類数と長さで層3の対象から外す。
+    if (cfg.floodEnabled && textKey) {
+      const chars = Array.from(text);
+      if (chars.length >= cfg.floodMinLen && new Set(chars).size >= cfg.floodMinDistinctChars) {
+        const flood = touchEntry(floods, textKey, () => ({ authors: new Map(), last: t }), cfg.maxKeys);
+        flood.last = t;
+        for (const [key, lastTs] of flood.authors) {
+          if (t - lastTs > cfg.floodWindowSec * 1000) flood.authors.delete(key);
+        }
+        flood.authors.delete(authorKey);
+        flood.authors.set(authorKey, t);
+        capMap(flood.authors, cfg.floodMinAuthors * 4);
+        if (flood.authors.size >= cfg.floodMinAuthors) reason ??= 'cross-account-flood';
+      }
+    }
+
+    return reason ? drop(reason) : null;
+  }
+
+  return {
+    classifyContent,
+    classifyBehavior,
+    stats: () => ({
+      enabled: cfg.enabled,
+      dropped_total: droppedTotal,
+      dropped_by_reason: { ...droppedByReason },
+      last_dropped_at: lastDroppedAt,
+      last_dropped_reason: lastDroppedReason,
+      since,
+      tracked_authors: authors.size,
+      tracked_keys: floods.size,
+      phrases_loaded: phrases.length,
+    }),
+    size: () => ({ authors: authors.size, floods: floods.size }),
+  };
+}
+
+// 同じ reason+hash のログは intervalMs に1行まで。check() は出力してよいときに
+// それまで抑えた件数を、抑えるときに null を返す。
+function createSpamLogGate({ now = () => performance.now(), intervalMs = 60000, ttlMs = 600000, maxEntries = 1000 } = {}) {
+  const entries = new Map();
+  let lastPruneMs = now();
+  return {
+    check(key) {
+      const t = now();
+      if (t - lastPruneMs >= intervalMs) {
+        lastPruneMs = t;
+        for (const [name, entry] of entries) {
+          if (t - entry.loggedAt >= ttlMs) entries.delete(name);
+        }
+      }
+      const entry = entries.get(key);
+      if (entry && t - entry.loggedAt < intervalMs) {
+        entry.suppressed += 1;
+        return null;
+      }
+      entries.delete(key);
+      entries.set(key, { loggedAt: t, suppressed: 0 });
+      capMap(entries, maxEntries);
+      return entry?.suppressed ?? 0;
+    },
+    size: () => entries.size,
+  };
+}
+
+const spamDetector = createSpamDetector(SPAM_CONFIG, { log });
+const spamLogGate = createSpamLogGate();
+let lastSpamStatsWriteMs = -Infinity;
+
+function writeStateWithSpam(patch = {}) {
+  lastSpamStatsWriteMs = performance.now();
+  writeState({ ...patch, spam: spamDetector.stats() });
+}
+
+// 本文はログに出さない (ハッシュのみ)。raw.log にも overlay にも流さない。
+function dropSpam(verdict, { msgId, author, authorKey, content }) {
+  markRecentId(msgId);
+  const hash = spamKey(content).slice(0, 8) || '-';
+  // 投稿者単位の理由は、別の投稿者どうしでログを抑え合わないようキーに含める。
+  const gateKey = verdict.reason.startsWith('author-')
+    ? `${verdict.reason}:${authorKey}:${hash}`
+    : `${verdict.reason}:${hash}`;
+  const suppressed = spamLogGate.check(gateKey);
+  if (suppressed !== null) {
+    log(
+      `spam dropped (author=${sanitizeMetadataToken(author, 80)}, reason=${verdict.reason}) layer=${verdict.layer} h=${hash}${suppressed ? ` suppressed=${suppressed}` : ''}`,
+    );
+  }
+  // フラッド中の同期書き込みを間引く。
+  if (performance.now() - lastSpamStatsWriteMs >= SPAM_STATS_WRITE_SEC * 1000) writeStateWithSpam();
 }
 
 function trimRawLog() {
@@ -294,15 +737,27 @@ function handleKickEvent(eventName, rawData) {
   const message = sanitizeMessage(payload?.content);
   if (!message || !username) return;
   if (isIgnoredAuthor(payload?.sender?.username, senderSlug)) return;
-  // Spam patterns are written for the sanitized form (sanitizeMessage strips
-  // `$` and metacharacters), so evaluate the sanitized message here.
-  if (isSpam(message)) {
-    log(`spam dropped (author=${sanitizeMetadataToken(senderSlug || username, 80)}, reason=known-ad-template)`);
-    return;
-  }
-
+  // 再配信を連投と数えないよう、スパム判定より先に msg-id で重複を除く。
   compactRecentIds();
   if (msgId && recentIdSeen(msgId)) return;
+
+  if (SPAM_CONFIG.enabled && !isExemptAuthor(payload, username, senderSlug, SPAM_EXEMPTIONS)) {
+    const authorKey =
+      stableUserId !== ''
+        ? `uid:${stableUserId}`
+        : senderSlug
+          ? `slug:${senderSlug.toLowerCase()}`
+          : `name:${username.toLowerCase()}`;
+    // Spam patterns are written for the sanitized form (sanitizeMessage strips
+    // `$` and metacharacters); the repeat/flood keys use the raw content.
+    const verdict =
+      spamDetector.classifyContent({ message }) ??
+      spamDetector.classifyBehavior({ authorKey, content: payload?.content });
+    if (verdict) {
+      dropSpam(verdict, { msgId, author: senderSlug || username, authorKey, content: payload?.content });
+      return;
+    }
+  }
 
   const line = `${username}: ${message}`;
   try {
@@ -312,7 +767,7 @@ function handleKickEvent(eventName, rawData) {
     return;
   }
   if (msgId) markRecentId(msgId);
-  writeState({ last_message_at: nowIso() });
+  writeStateWithSpam({ last_message_at: nowIso() });
   notifyOverlay(line);
 }
 
@@ -1037,13 +1492,6 @@ async function runConnectionRound(channelInfo) {
 }
 
 let stopping = false;
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(sig, () => {
-    stopping = true;
-    log(`${sig} 受信 → 終了`);
-    process.exit(0);
-  });
-}
 
 function backoffMs(backoffSec) {
   const jitterSec = backoffSec * Math.random() * 0.25;
@@ -1064,7 +1512,7 @@ async function main() {
   let channelInfo = null;
   let backoffSec = RECONNECT_INITIAL_SEC;
   log(`起動 (slug=${SLUG}, pid=${process.pid}, chat_dir=${CHAT_DIR})`);
-  writeState({ state: 'starting' });
+  writeStateWithSpam({ state: 'starting' });
 
   while (!stopping) {
     if (channelInfo === null) {
@@ -1133,7 +1581,26 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  log(`fatal: ${err?.stack || err}`);
-  process.exit(1);
-});
+// import.meta.url は realpath 済みなので argv[1] 側も揃える (相対パスや symlink 経由の
+// 起動でも一致させる)。ここを誤ると daemon は何も出さずに終了する。
+function isDirectRun() {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1] || '')).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => {
+      stopping = true;
+      log(`${sig} 受信 → 終了`);
+      process.exit(0);
+    });
+  }
+  main().catch((err) => {
+    log(`fatal: ${err?.stack || err}`);
+    process.exit(1);
+  });
+}
