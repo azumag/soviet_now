@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const DAEMON = path.join(REPO_ROOT, 'kick_chat_daemon.mjs');
@@ -199,8 +200,8 @@ function makeWorkDir(label) {
   return { dir, chatDir, rawLog: path.join(chatDir, 'raw.log') };
 }
 
-function startDaemon(chatDir, extraEnv = {}) {
-  const child = spawn('node', [DAEMON, 'testslug'], {
+function startDaemon(chatDir, extraEnv = {}, script = DAEMON) {
+  const child = spawn('node', [script, 'testslug'], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -244,11 +245,11 @@ function readState(chatDir) {
   return JSON.parse(fs.readFileSync(path.join(chatDir, 'daemon_state.json'), 'utf8'));
 }
 
-function pusherChat(id, username, slug, content, channel = 'chatrooms.999.v2') {
+function pusherChat(id, username, slug, content, channel = 'chatrooms.999.v2', extraSender = {}) {
   return {
     event: 'App\\Events\\ChatMessageEvent',
     channel,
-    data: JSON.stringify({ id, content, sender: { id: `uid-${slug}`, username, slug } }),
+    data: JSON.stringify({ id, content, sender: { id: `uid-${slug}`, username, slug, ...extraSender } }),
   };
 }
 
@@ -761,6 +762,435 @@ function testDegradedMonitoring() {
   }
 }
 
+// 時計を注入した detector を作り、sanitize 後の本文と生本文に同じ文を渡して判定する
+// (daemon と同じく層1・層5のあとに層2・層3)。
+function makeDetector(api, cfg = {}, deps = {}) {
+  const clock = { ms: 1_000_000 };
+  const detector = api.createSpamDetector(cfg, { now: () => clock.ms, ...deps });
+  const send = (uid, text) =>
+    detector.classifyContent({ message: text })?.reason ??
+    detector.classifyBehavior({ authorKey: `uid:${uid}`, content: text })?.reason ??
+    null;
+  return { detector, clock, send };
+}
+
+async function testSpamDetectorUnit() {
+  const work = makeWorkDir('spam_unit');
+  const previousChatDir = process.env.KICK_CHAT_DIR;
+  try {
+    // import は接続も signal 登録もしないこと。
+    process.env.KICK_CHAT_DIR = work.chatDir;
+    const sigterm = process.listenerCount('SIGTERM');
+    const api = await import(pathToFileURL(DAEMON).href);
+    assert.equal(process.listenerCount('SIGTERM'), sigterm, 'import must not install signal handlers');
+    await sleep(100);
+    assert.equal(fs.existsSync(path.join(work.chatDir, 'daemon.log')), false, 'import must not start the daemon');
+    assert.equal(fs.existsSync(work.rawLog), false, 'import must not create raw.log');
+
+    const content = (text, cfg) => makeDetector(api, cfg).detector.classifyContent({ message: text })?.reason ?? null;
+
+    // 層1: 既存2種。難読化は sanitize 後の形で届く。content スイッチでは止まらない。
+    for (const text of [
+      'Kick viewbot, follower bot chat bot and more. Save 99% vs typical panels!',
+      'Kick viewbot, follower bot chat bot and more. Fair pricing, instant!',
+      'Ad d me on d1s cord',
+      'Ad d me on dic0rd',
+    ]) {
+      assert.equal(content(text), 'known-ad-template', text);
+      assert.equal(content(text, { contentEnabled: false }), 'known-ad-template', text);
+    }
+
+    // viewbot-sales: bot 名の近くの商取引語、または viewers/followers の販売文句。
+    for (const text of [
+      'Best viewbot, cheap pricing, instant delivery',
+      'cheap follow bot here',
+      'promo v1ewbot today',
+      'viewbot, save 99% today',
+      'Buy viewers!',
+      'cheap viewbot!!',
+      'buy v!ewbots',
+      'Buy viewers at example dot com',
+      'Cheap v1ewers and followers',
+      'followers, SMM panel',
+      'real viewers save 50% today',
+      'ＢＵＹ　ｆｏｌｌｏｗｅｒｓ',
+    ]) {
+      assert.equal(content(text), 'viewbot-sales', text);
+      assert.equal(content(text, { contentEnabled: false }), null, text);
+    }
+    assert.equal(content(`buy viewers ${'x'.repeat(200)}`), null, 'long text is out of scope for viewbot-sales');
+
+    // dm-lure: 文頭の勧誘かつ短文。
+    // `dicord` は `di$cord` が sanitize された形。
+    for (const text of [
+      'DM me on telegram for more',
+      'message me via whatsapp',
+      'hit me on dicord now',
+      'contact me at insta',
+      'Message me on Instagram for details',
+      'DM me on d1s cord',
+      'DM me on t e l e g r a m now',
+      'message me via whats app',
+    ]) {
+      assert.equal(content(text), 'dm-lure', text);
+    }
+    assert.equal(content(`dm me on telegram ${'x'.repeat(60)}`), null, 'long text is out of scope for dm-lure');
+    assert.equal(content('you can dm me on telegram'), null, 'lure must start the message');
+    assert.equal(content('Message me on Insta360 firmware'), null, 'service prefix inside another word is not dm-lure');
+    assert.equal(content('"DM me on telegram" is spam'), null, 'quoted spam report is not dm-lure');
+    assert.equal(content('「DM me on telegram」ってスパム来た'), null, 'Japanese quoted spam report is not dm-lure');
+
+    // gfx-sales は既定 OFF。
+    const gfxAds = ['I design logo and overlay, cheap price, DM me', 'we make emotes, commission open', 'Banner design portfolio here'];
+    for (const text of gfxAds) {
+      assert.equal(content(text), null, `gfx rule is off by default: ${text}`);
+      assert.equal(content(text, { gfxRuleEnabled: true }), 'gfx-sales', text);
+    }
+
+    // 陰性 (#428 の回帰防止)。gfx を ON にしても落ちないこと。
+    const normal = [
+      'hello KEKW world',
+      'broadcaster comment',
+      'backtick (x) rm spaced',
+      'nice stream, check https://example.com/video',
+      'Does this stream have a Discord server?',
+      'Discordでゲームの攻略を話しています',
+      'These viewbot ads are annoying, please block them.',
+      'the chatbot replies instantly',
+      'is this chatbot free?',
+      'this chatbot is the best',
+      'will the viewbot be stopped?',
+      'the followers panel is broken',
+      'can you add a panel for top followers?',
+      'I hope your viewers grow!',
+      "Let's grow our followers",
+      'the overlay looks great',
+      'I love the emote design',
+      'how did you make that banner?',
+      // 商取引語と viewers/followers/viewbot が離れているだけの通常会話・苦情。
+      'hi viewers! is this game cheap on steam?',
+      'I will buy this game, viewers should too',
+      'followers here, the price of eggs is crazy',
+      'thanks followers, there is a discount on steam today',
+      'Buy the DLC viewers, it is on discount',
+      'please promote this to your followers',
+      'this mmm followers',
+      'These viewbots are cheap tricks',
+      'viewbot ban when? what is the price of that',
+      'Please don’t buy viewbots.',
+      'Don’t buy followers; it hurts the channel.',
+      'Never buy cheap followers',
+      'That game is cheap! Please don’t buy viewbots. Viewbots ruin chat.',
+      'Message me on Insta360 firmware',
+      '"DM me on telegram" is spam',
+    ];
+    for (const text of normal) {
+      assert.equal(content(text), null, text);
+      assert.equal(content(text, { gfxRuleEnabled: true }), null, text);
+    }
+
+    // author-repeat: 同じ文は3回まで。窓が切れれば戻る。
+    {
+      const { send, clock } = makeDetector(api);
+      assert.deepEqual([1, 2, 3, 4].map(() => send('a', 'すごい')), [null, null, null, 'author-repeat']);
+      clock.ms += 61_000;
+      assert.equal(send('a', 'すごい'), null);
+      const other = makeDetector(api);
+      assert.deepEqual([1, 2, 3].map(() => other.send('b', 'nice')), [null, null, null]);
+      other.clock.ms += 61_000;
+      assert.equal(other.send('b', 'nice'), null);
+    }
+
+    // author-burst: 10秒に8件まで。エモートだけ・記号だけの投稿も数える。
+    for (const make of [(i) => `message number ${i}`, () => '[emote:1:KEKW] [emote:1:KEKW]', () => '!!!']) {
+      const { send, clock } = makeDetector(api);
+      const results = Array.from({ length: 9 }, (_, i) => send('a', make(i)));
+      assert.deepEqual(results, [...Array(8).fill(null), 'author-burst'], make(0));
+      clock.ms += 11_000;
+      assert.equal(send('a', make(9)), null);
+    }
+
+    // 窓は既定の単調時計で測る。壁時計が飛んで戻っても、1分に1件の投稿は連投にならない。
+    {
+      const base = Date.parse('2026-01-01T00:00:00Z');
+      let monotonicMs = 1_000;
+      let wallMs = base;
+      // 後始末の delete が本来の now に戻せる前提。
+      assert.equal(Object.hasOwn(performance, 'now'), false);
+      performance.now = () => monotonicMs;
+      try {
+        const detector = api.createSpamDetector({}, { wallNow: () => wallMs });
+        for (let i = 1; i <= 20; i += 1) {
+          monotonicMs += 60_000;
+          wallMs = base + i * 60_000 + (i % 2 ? 3_600_000 : 0);
+          assert.equal(detector.classifyBehavior({ authorKey: 'uid:a', content: `message number ${i}` }), null, `post ${i}`);
+        }
+        // 表示する時刻は壁時計。
+        assert.equal(detector.stats().since, new Date(base).toISOString());
+        wallMs = base + 7_200_000;
+        detector.classifyContent({ message: 'buy viewers' });
+        assert.equal(detector.stats().last_dropped_at, new Date(wallMs).toISOString());
+      } finally {
+        delete performance.now;
+      }
+    }
+
+    // 誤設定の下限: 0 や 1 を渡しても1件目は落とさない。
+    {
+      const text = 'follow me for free viewers now';
+      const repeat = makeDetector(api, { repeatMax: 0, maxAuthors: 0, burstEnabled: false });
+      assert.deepEqual([1, 2].map(() => repeat.send('a', text)), [null, 'author-repeat']);
+      assert.equal(repeat.detector.size().authors, 1);
+      const burst = makeDetector(api, { burstMax: 0, repeatEnabled: false });
+      assert.deepEqual([1, 2].map(() => burst.send('a', text)), [null, 'author-burst']);
+      const flood = makeDetector(api, { floodMinAuthors: 1, floodMinDistinctChars: 0, floodMinLen: 0, maxKeys: 0 });
+      assert.deepEqual(['a', 'b'].map((uid) => flood.send(uid, text)), [null, 'cross-account-flood']);
+    }
+
+    // cross-account-flood: 5人目以降。同じ投稿者は1人と数える。
+    {
+      const flood = 'follow me for free viewers now';
+      const { send, clock } = makeDetector(api);
+      assert.deepEqual(
+        [1, 2, 3, 4, 5, 6].map((i) => send(i, flood)),
+        [null, null, null, null, 'cross-account-flood', 'cross-account-flood'],
+      );
+      clock.ms += 31_000;
+      assert.equal(send(7, flood), null, 'flood window expires');
+
+      const solo = makeDetector(api);
+      assert.deepEqual(
+        [1, 2, 3, 4, 5].map(() => solo.send('a', flood)),
+        [null, null, null, 'author-repeat', 'author-repeat'],
+      );
+      assert.equal(solo.send('b', flood), null, 'one author counts once');
+    }
+
+    // 相槌・祝福は何人が打っても層3の対象外。
+    {
+      const { send } = makeDetector(api);
+      const chants = [
+        '草',
+        'ww',
+        'wwwwwwwwwwww',
+        '8888888888',
+        'GG',
+        'こんにちは',
+        'ナイス',
+        'KEKW KEKW',
+        '[emote:1:KEKW] [emote:1:KEKW]',
+        'おめでとうございます！',
+      ];
+      chants.forEach((text, n) => {
+        for (let i = 0; i < 20; i += 1) assert.equal(send(`${n}-${i}`, text), null, text);
+      });
+      for (let i = 0; i < 4; i += 1) assert.equal(send(`long-${i}`, '今日の配信めっちゃ面白かったです'), null);
+    }
+
+    // 層5: 運用フレーズ。短い行は無視し、正規表現は文字どおりに扱う。
+    {
+      const phrasesFile = path.join(work.chatDir, 'spam_phrases.txt');
+      fs.writeFileSync(phrasesFile, '# comment\nfree viewers\nad\nfoo.*bar\n');
+      const logs = [];
+      const { detector, clock } = makeDetector(api, { phrasesFile }, { log: (msg) => logs.push(msg) });
+      const check = (text) => detector.classifyContent({ message: text })?.reason ?? null;
+      assert.equal(check('FrEe   v1ewers!!'), 'operator-phrase');
+      assert.equal(check('ad'), null);
+      assert.equal(check('foo and bar'), null, 'regex syntax is literal');
+      assert.equal(detector.stats().phrases_loaded, 2);
+      assert.deepEqual(logs, ['spam phrases reloaded (n=2, ignored_short=1)']);
+      fs.writeFileSync(phrasesFile, 'gorilla giveaway\n');
+      fs.utimesSync(phrasesFile, new Date(), new Date(Date.now() + 60_000));
+      assert.equal(check('gorilla giveaway'), null, 'reload is throttled');
+      clock.ms += 11_000;
+      assert.equal(check('g0rilla giveaway'), 'operator-phrase');
+      assert.equal(check('free viewers'), null, 'old phrase is gone');
+      fs.rmSync(phrasesFile);
+      clock.ms += 11_000;
+      assert.equal(check('gorilla giveaway'), null, 'missing file means no phrases');
+    }
+
+    // 免除。
+    {
+      const exempt = (badges, username = 'viewer', slug = 'viewer') =>
+        api.isExemptAuthor({ sender: { identity: { badges } } }, username, slug, {
+          slug: 'TestSlug',
+          exemptAuthors: ['helper1'],
+          exemptBadges: ['broadcaster', 'moderator'],
+        });
+      assert.equal(exempt(undefined, 'TESTSLUG', 'testslug'), true);
+      assert.equal(exempt(undefined, 'Helper1', 'x'), true);
+      assert.equal(exempt([{ type: 'moderator' }]), true);
+      assert.equal(exempt(['Broadcaster']), true);
+      for (const badges of [[{ type: 'subscriber' }], ['vip'], 'moderator', null, undefined, [{}], [null, 1]]) {
+        assert.equal(exempt(badges), false, JSON.stringify(badges));
+      }
+      assert.deepEqual([...api.parseBadges([{ name: 'OG' }, { text: 'vip' }])], ['og', 'vip']);
+    }
+
+    // 無効化。
+    {
+      const off = makeDetector(api, { enabled: false });
+      for (let i = 0; i < 12; i += 1) assert.equal(off.send('a', 'Ad d me on d1s cord'), null);
+      const noRepeat = makeDetector(api, { repeatEnabled: false });
+      for (let i = 0; i < 8; i += 1) assert.equal(noRepeat.send('a', 'same'), null);
+      assert.equal(noRepeat.send('a', 'same'), 'author-burst');
+      const noBurst = makeDetector(api, { burstEnabled: false });
+      for (let i = 0; i < 20; i += 1) assert.equal(noBurst.send('a', `text ${i}`), null);
+      const noFlood = makeDetector(api, { floodEnabled: false });
+      for (let i = 0; i < 10; i += 1) assert.equal(noFlood.send(i, 'follow me for free viewers now'), null);
+    }
+
+    // メモリ上限と掃除。
+    {
+      const { detector, send, clock } = makeDetector(api, { maxAuthors: 100, maxKeys: 100 });
+      for (let i = 0; i < 10_000; i += 1) send(i, `a distinct enough sentence ${i}`);
+      assert.deepEqual(detector.size(), { authors: 100, floods: 100 });
+      clock.ms += 91_000;
+      send('last', 'ok');
+      assert.ok(detector.size().authors <= 1 && detector.size().floods <= 1, 'expired entries are pruned');
+    }
+
+    // 統計。
+    {
+      const { detector, send } = makeDetector(api);
+      send('a', 'Ad d me on d1s cord');
+      send('b', 'buy viewers');
+      for (let i = 0; i < 4; i += 1) send('c', 'same');
+      const stats = detector.stats();
+      assert.equal(stats.dropped_by_reason['known-ad-template'], 1);
+      assert.equal(stats.dropped_by_reason['viewbot-sales'], 1);
+      assert.equal(stats.dropped_by_reason['author-repeat'], 1);
+      assert.equal(stats.dropped_total, Object.values(stats.dropped_by_reason).reduce((a, b) => a + b, 0));
+      assert.equal(stats.last_dropped_reason, 'author-repeat');
+    }
+
+    // ログ抑制は60秒に1行、件数と TTL に上限がある。
+    {
+      let ms = 0;
+      const gate = api.createSpamLogGate({ now: () => ms, maxEntries: 3 });
+      assert.equal(gate.check('a'), 0);
+      assert.equal(gate.check('a'), null);
+      assert.equal(gate.check('a'), null);
+      ms += 60_000;
+      assert.equal(gate.check('a'), 2);
+      for (const key of ['b', 'c', 'd', 'e']) gate.check(key);
+      assert.equal(gate.size(), 3);
+      ms += 600_000;
+      gate.check('f');
+      assert.equal(gate.size(), 1);
+    }
+    console.log('  ok - spam detector unit rules, exemptions, limits');
+  } finally {
+    if (previousChatDir === undefined) delete process.env.KICK_CHAT_DIR;
+    else process.env.KICK_CHAT_DIR = previousChatDir;
+    fs.rmSync(work.dir, { recursive: true, force: true });
+  }
+}
+
+// 起動パスの判定 (相対パス・symlink) と、handleKickEvent 経由の挙動を確認する。
+async function withPusherDaemon(label, script, extraEnv, run) {
+  const work = makeWorkDir(label);
+  let mock;
+  let child;
+  try {
+    let subscribed = false;
+    mock = createRealtimeMock({
+      onWebSocket(ws) {
+        ws.send({ event: 'pusher:connection_established', data: JSON.stringify({ socket_id: '2.2', activity_timeout: 120 }) });
+      },
+      onWebSocketMessage(_ws, text) {
+        if (text.includes('pusher:subscribe')) subscribed = true;
+      },
+    });
+    const port = await mock.listen();
+    child = startDaemon(
+      work.chatDir,
+      { KICK_CHATROOM_ID: '999', KICK_PUSHER_URL_OVERRIDE: `ws://127.0.0.1:${port}/`, ...extraEnv },
+      typeof script === 'function' ? script(work) : script,
+    );
+    assert.ok(await waitFor(() => subscribed), `daemon should connect and subscribe; stderr=${child.stderrText}`);
+    await run({ work, socket: mock.websockets[0] });
+  } finally {
+    await stopDaemon(child);
+    await mock?.close();
+    fs.rmSync(work.dir, { recursive: true, force: true });
+  }
+}
+
+async function testSpamBehaviorIntegration() {
+  const flood = 'follow me for free viewers now';
+  await withPusherDaemon(
+    'spam_behavior',
+    './kick_chat_daemon.mjs',
+    { KICK_SPAM_STATS_WRITE_SEC: '0' },
+    async ({ work, socket }) => {
+      // `$` を含む運用フレーズが sanitize 後の受信本文と一致することを確認。
+      fs.writeFileSync(path.join(work.chatDir, 'spam_phrases.txt'), 'win $100 now\n');
+      const chat = (id, slug, content, extraSender) =>
+        socket.send(pusherChat(id, slug, slug, content, undefined, extraSender));
+      chat('op1', 'promo_bot', 'win $100 now');
+      chat('op2', 'promo_bot2', 'win ＄100 now');
+      for (let i = 1; i <= 6; i += 1) chat(`f${i}`, `flood${i}`, flood);
+      for (let i = 1; i <= 4; i += 1) chat(`r${i}`, 'repeater', 'again and again');
+      for (let i = 1; i <= 5; i += 1) chat('same-id', 'redelivered', 'sent once');
+      const moderator = { identity: { badges: [{ type: 'moderator' }] } };
+      for (let i = 1; i <= 5; i += 1) chat(`mod${i}`, 'helper', 'please follow the rules', moderator);
+      for (let i = 1; i <= 5; i += 1) chat(`own${i}`, 'testslug', 'Ad d me on d1s cord');
+      for (const slug of ['emoter1', 'emoter2']) {
+        for (let i = 1; i <= 9; i += 1) chat(`${slug}-${i}`, slug, '[emote:1:KEKW]');
+      }
+      chat('done', 'sentinel', 'done');
+
+      assert.ok(await waitFor(() => rawLines(work.rawLog).some((line) => line.startsWith('id=done\t'))));
+      const lines = rawLines(work.rawLog);
+      const count = (slug) => lines.filter((line) => line.includes(`\tlogin=${slug}\t`)).length;
+      assert.equal(lines.filter((line) => line.endsWith(`: ${flood}`)).length, 4, 'the fifth account on is dropped');
+      assert.equal(count('promo_bot'), 0, 'operator phrase with $ matches sanitized message');
+      assert.equal(count('promo_bot2'), 0, 'operator phrase with $ matches fullwidth ＄ message');
+      assert.equal(count('repeater'), 3, 'the fourth repeat is dropped');
+      assert.equal(count('redelivered'), 1, 'redelivery is deduped before the repeat counter');
+      assert.equal(count('helper'), 5, 'moderators are exempt');
+      assert.equal(count('testslug'), 5, 'the broadcaster is exempt');
+
+      const daemonLog = fs.readFileSync(path.join(work.chatDir, 'daemon.log'), 'utf8');
+      assert.ok(/spam dropped \(author=flood5, reason=cross-account-flood\) layer=3 h=[0-9a-f]{8}/.test(daemonLog), daemonLog);
+      assert.equal(daemonLog.match(/reason=cross-account-flood\)/g)?.length, 1, 'same reason+hash is logged once a minute');
+      assert.ok(/spam dropped \(author=repeater, reason=author-repeat\) layer=2/.test(daemonLog));
+      assert.equal(daemonLog.match(/reason=author-repeat\)/g)?.length, 1);
+      // 同じ h=- のエモート連投でも、投稿者が違えばそれぞれ1行残る。
+      for (const slug of ['emoter1', 'emoter2']) {
+        assert.ok(daemonLog.includes(`spam dropped (author=${slug}, reason=author-burst) layer=2 h=-`), daemonLog);
+      }
+      assert.equal(daemonLog.includes('free viewers'), false, 'dropped text is never logged');
+
+      const { spam } = readState(work.chatDir);
+      assert.equal(spam.dropped_by_reason['operator-phrase'], 2);
+      assert.equal(spam.dropped_by_reason['cross-account-flood'], 2);
+      assert.equal(spam.dropped_by_reason['author-repeat'], 1);
+      assert.equal(spam.dropped_by_reason['author-burst'], 2);
+      assert.equal(spam.dropped_total, 7);
+    },
+  );
+
+  // symlink 経由の起動でも動くこと。マスタースイッチ OFF では何も落とさない。
+  await withPusherDaemon(
+    'spam_disabled',
+    (work) => {
+      const link = path.join(work.dir, 'repo');
+      fs.symlinkSync(REPO_ROOT, link);
+      return path.join(link, 'kick_chat_daemon.mjs');
+    },
+    { KICK_SPAM_FILTER_ENABLED: '0' },
+    async ({ work, socket }) => {
+      socket.send(pusherChat('a1', 'spam1', 'spam1', 'Ad d me on d1s cord'));
+      for (let i = 1; i <= 5; i += 1) socket.send(pusherChat(`r${i}`, 'repeater', 'repeater', 'again and again'));
+      assert.ok(await waitFor(() => rawLines(work.rawLog).length >= 6), JSON.stringify(rawLines(work.rawLog)));
+    },
+  );
+  console.log('  ok - spam behavior integration (relative/symlinked launch, dedup, exemptions)');
+}
+
 async function main() {
   await testPusherOverrideCompatibility();
   await testCentrifugoEndToEnd();
@@ -768,7 +1198,9 @@ async function main() {
   await testCentrifugoFailureFallsBackToDynamicPusher('subscribe');
   await testPusherAuthErrorClassification();
   testDegradedMonitoring();
-  console.log('kick_chat_daemon: all checks passed (6 scenarios)');
+  await testSpamDetectorUnit();
+  await testSpamBehaviorIntegration();
+  console.log('kick_chat_daemon: all checks passed (8 scenarios)');
 }
 
 main().catch((err) => {
