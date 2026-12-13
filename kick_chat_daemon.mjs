@@ -350,7 +350,8 @@ const NEGATED_SALES_RE =
 // dm-lure も foldWords() に対して単語境界付きで照合する (`Insta360` などの前方一致誤爆を防ぐ)。
 // `d\s*i\s*s?\s*c\s*o\s*r\s*d`: sanitizeMessage が `$` を落とすので `di$cord` は `dicord` で届く。
 const DM_LURE_RE =
-  /^(?:add|ad\s+d|dm|message|contact|hit)\s+me\s+(?:on|at|via)\s+(?:d\s*i\s*s?\s*c\s*o\s*r\s*d|telegram|t\s*g|insta(?:gram)?|whatsapp|snap(?:chat)?)\b/;
+  /^(?:add|ad\s+d|dm|message|contact|hit)\s+me\s+(?:on|at|via)\s+(?:d\s*i\s*s?\s*c\s*o\s*r\s*d|t\s*e\s*l\s*e\s*g\s*r\s*a\s*m|t\s*g|insta(?:gram)?|w\s*h\s*a\s*t\s*s\s*a\s*p\s*p|snap(?:chat)?)\b/;
+const QUOTE_PREFIX_RE = /^[「『"'“‘>]/;
 // 以下は foldConfusables() の圧縮形 (空白なし) に当てる。
 const GFX_ITEM_RE = /(logo|overlay|emote|banner|panel|gfx)/;
 const GFX_WORK_RE = /(design|make|create)/;
@@ -410,15 +411,23 @@ function matchesKnownAdTemplate(message) {
   return SPAM_PATTERNS.some((re) => re.test(normalized));
 }
 
+// 層5の運用フレーズ比較用。sanitizeMessage + NFKC 後の `$` (全角 `＄` 由来を含む) を
+// フレーズ側・受信側とも同じように除いてから畳み込む。
+function foldPhrase(text) {
+  return foldConfusables(normalizeForSpam(sanitizeMessage(text)).replace(/\$/g, ''));
+}
+
 function matchContentRule(message, gfxRuleEnabled) {
   const short = message.length <= 200;
   let words = null;
   if (short) {
     words = foldWords(message);
-    const wordsForSales = words.replace(NEGATED_SALES_RE, ' ');
+    // 否定句を空白1つに縮めると前後の語が 24 文字以内に近づいて誤爆するため、
+    // 元の長さ (最低25文字) の空白で置き換えて距離を保つ。
+    const wordsForSales = words.replace(NEGATED_SALES_RE, (m) => ' '.repeat(Math.max(m.length, 25)));
     if (VIEWBOT_SALES_RE.test(wordsForSales) || AUDIENCE_SALES_RE.test(wordsForSales)) return 'viewbot-sales';
   }
-  if (message.length <= 60) {
+  if (message.length <= 60 && !QUOTE_PREFIX_RE.test(normalizeForSpam(message))) {
     words ??= foldWords(message);
     if (DM_LURE_RE.test(words)) return 'dm-lure';
   }
@@ -544,7 +553,7 @@ function createSpamDetector(
       if (!line || line.startsWith('#')) continue;
       if (count >= PHRASES_MAX_LINES) break;
       count += 1;
-      const phrase = foldConfusables(normalizeForSpam(sanitizeMessage(line.slice(0, PHRASE_MAX_CHARS))));
+      const phrase = foldPhrase(line.slice(0, PHRASE_MAX_CHARS));
       if (phrase.length < PHRASE_MIN_CHARS) tooShort += 1;
       else phrases.push(phrase);
     }
@@ -560,7 +569,7 @@ function createSpamDetector(
     if (rule) return drop(rule);
     reloadPhrases();
     if (phrases.length) {
-      const compact = foldConfusables(normalizeForSpam(message));
+      const compact = foldPhrase(message);
       if (phrases.some((phrase) => compact.includes(phrase))) return drop('operator-phrase');
     }
     return null;

@@ -829,12 +829,16 @@ async function testSpamDetectorUnit() {
       'contact me at insta',
       'Message me on Instagram for details',
       'DM me on d1s cord',
+      'DM me on t e l e g r a m now',
+      'message me via whats app',
     ]) {
       assert.equal(content(text), 'dm-lure', text);
     }
     assert.equal(content(`dm me on telegram ${'x'.repeat(60)}`), null, 'long text is out of scope for dm-lure');
     assert.equal(content('you can dm me on telegram'), null, 'lure must start the message');
     assert.equal(content('Message me on Insta360 firmware'), null, 'service prefix inside another word is not dm-lure');
+    assert.equal(content('"DM me on telegram" is spam'), null, 'quoted spam report is not dm-lure');
+    assert.equal(content('「DM me on telegram」ってスパム来た'), null, 'Japanese quoted spam report is not dm-lure');
 
     // gfx-sales は既定 OFF。
     const gfxAds = ['I design logo and overlay, cheap price, DM me', 'we make emotes, commission open', 'Banner design portfolio here'];
@@ -876,7 +880,9 @@ async function testSpamDetectorUnit() {
       'Please don’t buy viewbots.',
       'Don’t buy followers; it hurts the channel.',
       'Never buy cheap followers',
+      'That game is cheap! Please don’t buy viewbots. Viewbots ruin chat.',
       'Message me on Insta360 firmware',
+      '"DM me on telegram" is spam',
     ];
     for (const text of normal) {
       assert.equal(content(text), null, text);
@@ -1124,6 +1130,7 @@ async function testSpamBehaviorIntegration() {
       const chat = (id, slug, content, extraSender) =>
         socket.send(pusherChat(id, slug, slug, content, undefined, extraSender));
       chat('op1', 'promo_bot', 'win $100 now');
+      chat('op2', 'promo_bot2', 'win ＄100 now');
       for (let i = 1; i <= 6; i += 1) chat(`f${i}`, `flood${i}`, flood);
       for (let i = 1; i <= 4; i += 1) chat(`r${i}`, 'repeater', 'again and again');
       for (let i = 1; i <= 5; i += 1) chat('same-id', 'redelivered', 'sent once');
@@ -1140,6 +1147,7 @@ async function testSpamBehaviorIntegration() {
       const count = (slug) => lines.filter((line) => line.includes(`\tlogin=${slug}\t`)).length;
       assert.equal(lines.filter((line) => line.endsWith(`: ${flood}`)).length, 4, 'the fifth account on is dropped');
       assert.equal(count('promo_bot'), 0, 'operator phrase with $ matches sanitized message');
+      assert.equal(count('promo_bot2'), 0, 'operator phrase with $ matches fullwidth ＄ message');
       assert.equal(count('repeater'), 3, 'the fourth repeat is dropped');
       assert.equal(count('redelivered'), 1, 'redelivery is deduped before the repeat counter');
       assert.equal(count('helper'), 5, 'moderators are exempt');
@@ -1157,11 +1165,11 @@ async function testSpamBehaviorIntegration() {
       assert.equal(daemonLog.includes('free viewers'), false, 'dropped text is never logged');
 
       const { spam } = readState(work.chatDir);
-      assert.equal(spam.dropped_by_reason['operator-phrase'], 1);
+      assert.equal(spam.dropped_by_reason['operator-phrase'], 2);
       assert.equal(spam.dropped_by_reason['cross-account-flood'], 2);
       assert.equal(spam.dropped_by_reason['author-repeat'], 1);
       assert.equal(spam.dropped_by_reason['author-burst'], 2);
-      assert.equal(spam.dropped_total, 6);
+      assert.equal(spam.dropped_total, 7);
     },
   );
 
