@@ -19,6 +19,7 @@ on:
       - 'lib/news_priority.py'
       - 'lib/radio_mixed_language.py'
       - 'lib/radio_parser.py'
+      - 'lib/jiji_breaking_archive.py'
       - 'prompts/radio_news.md'
       - 'prompts/radio_jiji.md'
       - 'prompts/radio_jiji_research.md'
@@ -35,6 +36,8 @@ on:
       - 'tests/test_radio_parser.py'
       - 'tests/test_docich_radio_native_consumer.sh'
       - 'tests/test_news_reconstruction_policy.sh'
+      - 'tests/test_jiji_breaking_archive.py'
+      - 'tests/test_jiji_breaking_archive.sh'
       - 'tests/test_news_source_key_meta.sh'
       - '.github/workflows/news-reconstruction.yml'
   push:
@@ -57,6 +60,7 @@ on:
       - 'lib/news_priority.py'
       - 'lib/radio_mixed_language.py'
       - 'lib/radio_parser.py'
+      - 'lib/jiji_breaking_archive.py'
       - 'prompts/radio_news.md'
       - 'prompts/radio_jiji.md'
       - 'prompts/radio_jiji_research.md'
@@ -73,6 +77,8 @@ on:
       - 'tests/test_radio_parser.py'
       - 'tests/test_docich_radio_native_consumer.sh'
       - 'tests/test_news_reconstruction_policy.sh'
+      - 'tests/test_jiji_breaking_archive.py'
+      - 'tests/test_jiji_breaking_archive.sh'
       - 'tests/test_news_source_key_meta.sh'
       - '.github/workflows/news-reconstruction.yml'
 permissions:
@@ -84,14 +90,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: bash -n broadcast/radio_corners.sh broadcast/radio_engine.sh broadcast/radio_news.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_state.sh core/config.sh core/phyrogenetic.sh tests/test_news_lane_event_dedup.sh tests/test_news_political_priority.sh tests/test_radio_mixed_language_repair.sh tests/test_docich_radio_native_consumer.sh tests/test_news_source_key_meta.sh
-      - run: python3 -m unittest -v tests.test_news_tragedy_policy tests.test_news_topic_filter tests.test_jiji_headline_selection tests.test_news_body_reconstruction tests.test_news_event_dedup tests.test_news_freshness tests.test_news_political_priority tests.test_news_shared_history
+      - run: bash -n broadcast/radio_corners.sh broadcast/radio_engine.sh broadcast/radio_news.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_state.sh core/config.sh core/phyrogenetic.sh tests/test_news_lane_event_dedup.sh tests/test_news_political_priority.sh tests/test_radio_mixed_language_repair.sh tests/test_docich_radio_native_consumer.sh tests/test_news_source_key_meta.sh tests/test_jiji_breaking_archive.sh
+      - run: python3 -m unittest -v tests.test_news_tragedy_policy tests.test_news_topic_filter tests.test_jiji_headline_selection tests.test_news_body_reconstruction tests.test_news_event_dedup tests.test_news_freshness tests.test_news_political_priority tests.test_news_shared_history tests.test_jiji_breaking_archive
       - run: python3 -m unittest -v tests.test_radio_mixed_language
       - run: python3 -m unittest -v tests.test_radio_parser
       - run: bash tests/test_news_lane_event_dedup.sh
       - run: bash tests/test_news_political_priority.sh
       - run: bash tests/test_news_attribution_policy.sh
       - run: bash tests/test_news_reconstruction_policy.sh
+      - run: bash tests/test_jiji_breaking_archive.sh
       - run: bash tests/test_news_source_key_meta.sh
       - run: bash tests/test_radio_mixed_language_repair.sh
       - run: bash tests/test_docich_radio_native_consumer.sh

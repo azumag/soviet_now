@@ -30,15 +30,15 @@ class PredictionWorkerGateTests(unittest.TestCase):
         cls.source = WORKER.read_text(encoding="utf-8")
         cls.functions = "\n\n".join(
             _extract_function(cls.source, name)
-            for name in ("_prediction_notice_mode", "_prediction_corner_busy",
-                         "_prediction_ab_test_running",
+            for name in ("_prediction_notice_mode", "_prediction_notice_blocked",
+                         "_prediction_corner_busy", "_prediction_ab_test_running",
                          "_prediction_cycle_start_allowed")
         )
         cls.prediction_source = PREDICTION_SCRIPT.read_text(encoding="utf-8")
         cls.create_context_function = "\n\n".join(
             _extract_function(cls.prediction_source, name)
-            for name in ("_prediction_notice_mode", "_prediction_corner_busy",
-                         "_prediction_create_context_allowed")
+            for name in ("_prediction_notice_mode", "_prediction_notice_blocked",
+                         "_prediction_corner_busy", "_prediction_create_context_allowed")
         )
 
     def run_gate(
@@ -48,6 +48,7 @@ class PredictionWorkerGateTests(unittest.TestCase):
         threshold="48",
         ab_state=False,
         ab_toggle="",
+        ab_candidate=False,
         improve_status="idle",
         improve_lock=False,
         hot_streak=False,
@@ -78,6 +79,11 @@ class PredictionWorkerGateTests(unittest.TestCase):
                 )
             if ab_state:
                 (state_dir / "ab_state.json").write_text("{}", encoding="utf-8")
+            if ab_candidate:
+                candidate_dir = state_dir / "ab_candidate"
+                candidate_dir.mkdir()
+                (candidate_dir / "meta.json").write_text("{}", encoding="utf-8")
+                (candidate_dir / "strategy.py").write_text("def decide(): pass\n", encoding="utf-8")
             if improve_lock:
                 (state_dir / "improve.lock").touch()
             if hot_streak:
@@ -118,6 +124,7 @@ fi
         max_games="48",
         ab_state=False,
         ab_toggle="",
+        ab_candidate=False,
         improve_status="idle",
         improve_lock=False,
         hot_streak=False,
@@ -152,6 +159,11 @@ fi
                 )
             if ab_state:
                 (state_dir / "ab_state.json").write_text("{}", encoding="utf-8")
+            if ab_candidate:
+                candidate_dir = state_dir / "ab_candidate"
+                candidate_dir.mkdir()
+                (candidate_dir / "meta.json").write_text("{}", encoding="utf-8")
+                (candidate_dir / "strategy.py").write_text("def decide(): pass\n", encoding="utf-8")
             if improve_status:
                 (state_dir / "improve_state.json").write_text(
                     json.dumps({"status": improve_status}), encoding="utf-8"
@@ -282,16 +294,20 @@ fi
         payload.update(extra)
         return payload
 
-    def test_clock_notice_blocks_a_new_prediction(self):
-        self.assertEqual(self.run_gate(notice=self.notice(None)), "blocked")
+    def test_far_clock_notice_allows_a_clean_prediction_cycle(self):
+        self.assertEqual(self.run_gate(notice=self.notice(None)), "allowed")
 
-    def test_pending_notice_allows_a_prediction_even_mid_batch(self):
+    def test_imminent_clock_notice_blocks_a_new_prediction(self):
+        imminent = self.notice(None, due_at=int(time.time()) + 60)
+        self.assertEqual(self.run_gate(notice=imminent), "blocked")
+        self.assertEqual(self.run_create_context(count=0, notice=imminent), "blocked")
+
+    def test_pending_notice_no_longer_bypasses_batch_or_improvement(self):
         pending = self.notice("prediction-pending")
-        self.assertEqual(
-            self.run_gate(games=10, improve_status="running", improve_lock=True,
-                          notice=pending),
-            "allowed",
-        )
+        self.assertEqual(self.run_gate(notice=pending), "allowed")
+        self.assertEqual(self.run_gate(games=10, notice=pending), "blocked")
+        self.assertEqual(self.run_gate(improve_status="running", notice=pending), "blocked")
+        self.assertEqual(self.run_gate(improve_lock=True, notice=pending), "blocked")
 
     def test_pending_never_bypasses_ab_or_hot_streak(self):
         pending = self.notice("prediction-pending")
@@ -389,13 +405,14 @@ fi
     def test_creation_is_blocked_while_ab_test_is_present(self):
         self.assertEqual(self.run_gate(ab_state=True), "blocked")
         self.assertEqual(self.run_gate(ab_toggle="tmp/state/ab_alt_strategy.py"), "blocked")
+        self.assertEqual(self.run_gate(ab_candidate=True), "blocked")
 
     def test_existing_improvement_guards_remain_in_force(self):
         self.assertEqual(self.run_gate(improve_status="running"), "blocked")
         self.assertEqual(self.run_gate(improve_lock=True), "blocked")
         self.assertEqual(self.run_gate(hot_streak=True), "blocked")
 
-    def test_create_context_honours_the_clock_notice(self):
+    def test_create_context_allows_a_far_clock_notice_for_a_clean_cycle(self):
         now = int(time.time())
         notice = {
             "schema": 1, "corner": "ninvaders", "label": "スペースインベーダー",
@@ -403,7 +420,7 @@ fi
             "hold": None, "remaining_games": None,
             "decided_at": now, "updated_at": now,
         }
-        self.assertEqual(self.run_create_context(count=0, notice=notice), "blocked")
+        self.assertEqual(self.run_create_context(count=0, notice=notice), "allowed")
 
     def test_create_context_blocks_while_a_corner_is_on_air(self):
         self.assertEqual(
@@ -434,7 +451,7 @@ fi
             "allowed",
         )
 
-    def test_create_context_pending_bypasses_acc_and_improvement_only(self):
+    def test_create_context_pending_never_bypasses_acc_or_improvement(self):
         now = int(time.time())
         notice = {
             "schema": 1, "corner": "ninvaders", "label": "スペースインベーダー",
@@ -442,12 +459,14 @@ fi
             "hold": "prediction-pending", "remaining_games": None,
             "decided_at": now, "updated_at": now,
         }
-        self.assertEqual(
-            self.run_create_context(count=10, improve_status="running",
-                                    improve_lock=True, notice=notice),
-            "allowed",
-        )
+        self.assertEqual(self.run_create_context(count=0, notice=notice), "allowed")
+        self.assertEqual(self.run_create_context(count=10, notice=notice), "blocked")
+        self.assertEqual(self.run_create_context(count=0, improve_status="running",
+                                                 notice=notice), "blocked")
+        self.assertEqual(self.run_create_context(count=0, improve_lock=True,
+                                                 notice=notice), "blocked")
         self.assertEqual(self.run_create_context(ab_state=True, notice=notice), "blocked")
+        self.assertEqual(self.run_create_context(ab_candidate=True, notice=notice), "blocked")
         self.assertEqual(self.run_create_context(hot_streak=True, notice=notice), "blocked")
 
     def test_wrapper_repeats_the_start_context_guard(self):
@@ -456,6 +475,7 @@ fi
         self.assertEqual(self.run_create_context(threshold="12"), "blocked")
         self.assertEqual(self.run_create_context(max_games="12"), "blocked")
         self.assertEqual(self.run_create_context(ab_state=True), "blocked")
+        self.assertEqual(self.run_create_context(ab_candidate=True), "blocked")
         self.assertEqual(
             self.run_create_context(ab_toggle="tmp/state/ab_alt_strategy.py"),
             "blocked",

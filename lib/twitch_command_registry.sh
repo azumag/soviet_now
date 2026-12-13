@@ -137,8 +137,6 @@ twitch_cmd_mark_rate_limit() {
 twitch_cmd_registry_init() {
     twitch_cmd_register "clip" "viewer" "true" "30" "false" \
         "cooldown-file:CLIP_COOLDOWN_FILE" "true"
-    twitch_cmd_register "stream_start" "operator" "true" "60" "false" \
-        "cooldown-file:STREAM_START_COOLDOWN_FILE + obs_control.sh側no-op" "true"
     twitch_cmd_register "audio_repair" "operator" "true" "3600" "false" \
         "cooldown-file:WAVE_LINK_REPAIR_COOLDOWN_FILE" "true"
     twitch_cmd_register "pitch" "moderator" "true" "0" "false" \

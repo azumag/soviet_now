@@ -117,6 +117,8 @@ TMP_STATE_DIR="tmp/state"
 TMP_MARKERS_DIR="tmp/markers"
 TMP_HISTORY_DIR="tmp/history"
 TMP_DEBUG_DIR="tmp/debug"
+KICK_CHAT_DIR_PATH="${KICK_CHAT_DIR:-tmp/.kick_chat}"
+KICK_CHAT_DEGRADED_AFTER_SEC="${KICK_CHAT_DEGRADED_AFTER_SEC:-180}"
 LATEST_DROP_LOG="${SHOW_STATUS_LATEST_DROP_LOG:-game_history/latest.jsonl}"
 CURRENT_STRATEGY_RUN_FILE="$TMP_STATE_DIR/current_strategy_run.json"
 ACTIVE_BRANCH_FILE="$TMP_STATE_DIR/active_branch.json"
@@ -251,62 +253,6 @@ _ai_backoff_status_lines() {
 	# Keep status rendering read-only; expiry cleanup remains the dispatcher's job.
 	AI_BACKOFF_DIR="${AI_BACKOFF_DIR:-$TMP_STATE_DIR/ai_backoff}" \
 		python3 lib/ai_backoff_status.py --lines 2>/dev/null || true
-}
-
-_obs_status_line() {
-	python3 - <<'PY' 2>/dev/null || printf 'unknown|status unavailable'
-import os
-import socket
-from pathlib import Path
-
-env = {}
-try:
-    for line in Path(".env").read_text(encoding="utf-8").splitlines():
-        if "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        v = v.strip().strip('"').strip("'")
-        env.setdefault(k.strip(), v)
-except Exception:
-    pass
-
-port_raw = os.environ.get("OBS_WEBSOCKET_PORT") or env.get("OBS_WEBSOCKET_PORT") or "4455"
-try:
-    port = int(float(port_raw))
-except Exception:
-    port = 4455
-host = os.environ.get("OBS_WEBSOCKET_HOST") or env.get("OBS_WEBSOCKET_HOST") or "127.0.0.1"
-
-try:
-    with socket.create_connection((host, port), timeout=0.25):
-        print(f"ok|ws {host}:{port}")
-        raise SystemExit(0)
-except Exception:
-    pass
-
-obs_dir = Path.home() / "Library" / "Application Support" / "obs-studio"
-safe_file = obs_dir / "safe_mode"
-latest = None
-try:
-    logs = sorted((obs_dir / "logs").glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
-    latest = logs[0] if logs else None
-except Exception:
-    latest = None
-
-safe_prompt = False
-if latest:
-    try:
-        text = latest.read_text(encoding="utf-8", errors="replace")[:8192]
-        safe_prompt = "[Safe Mode] Unclean shutdown detected!" in text
-    except Exception:
-        safe_prompt = False
-
-if safe_file.exists() or safe_prompt:
-    detail = "SafeMode prompt" if safe_prompt else "safe_mode flag"
-    print(f"safe|{detail}")
-else:
-    print(f"down|ws {host}:{port} closed")
-PY
 }
 
 _direct_stream_status_line() {
@@ -2355,9 +2301,39 @@ PY
 		improve_daemon_pid=$(_activity_label "tmp/state/improve_daemon.pid" "heartbeat")
 	fi
 	# --- Outbound chat queue ---
-	local outbound_pending=0
-	if [[ -d tmp/.outbound_chat_queue/pending ]]; then
-		outbound_pending=$(find tmp/.outbound_chat_queue/pending -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+	local outbound_queue_dir="${OUTBOUND_CHAT_QUEUE_DIR:-tmp/.outbound_chat_queue}"
+	local outbound_pending=0 outbound_processing=0 outbound_sent=0 outbound_failed=0 outbound_unknown=0 outbound_dlq=0 outbound_expired=0
+	local outbound_oldest="-" outbound_pressure="off" outbound_owner="chat_worker"
+	local outbound_summary=""
+	if [[ -f lib/outbound_queue_state.py ]]; then
+		outbound_summary=$(python3 lib/outbound_queue_state.py summary --queue-dir "$outbound_queue_dir" 2>/dev/null || true)
+	fi
+	if [[ -n "$outbound_summary" ]]; then
+		local _oq_kv _oq_key _oq_value
+		for _oq_kv in ${=outbound_summary}; do
+			_oq_key="${_oq_kv%%=*}"
+			_oq_value="${_oq_kv#*=}"
+			case "$_oq_key" in
+			pending)  outbound_pending="$_oq_value" ;;
+			proc)     outbound_processing="$_oq_value" ;;
+			sent)     outbound_sent="$_oq_value" ;;
+			failed)   outbound_failed="$_oq_value" ;;
+			unknown)  outbound_unknown="$_oq_value" ;;
+			dlq)      outbound_dlq="$_oq_value" ;;
+			expired)  outbound_expired="$_oq_value" ;;
+			oldest)   outbound_oldest="$_oq_value" ;;
+			pressure) outbound_pressure="$_oq_value" ;;
+			owner)    outbound_owner="$_oq_value" ;;
+			esac
+		done
+		[[ "$outbound_owner" == "none" ]] && outbound_owner="chat_worker"
+	else
+		if [[ -d "$outbound_queue_dir/pending" ]]; then
+			outbound_pending=$(find "$outbound_queue_dir/pending" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+		fi
+		if [[ -d "$outbound_queue_dir/processing" ]]; then
+			outbound_processing=$(find "$outbound_queue_dir/processing" -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
+		fi
 	fi
 	local twitch_send_error=""
 	if [[ -f tmp/debug/last_twitch_send_error.txt ]] && _recent_file_active "tmp/debug/last_twitch_send_error.txt" 900; then
@@ -2442,6 +2418,38 @@ PY
 		youtube_latest=$(tail -1 tmp/youtube_comments.txt)
 		local max_yt=$(( W - 18 ))
 		(( ${#youtube_latest} > max_yt )) && youtube_latest="${youtube_latest[1,$((max_yt-3))]}..."
+	fi
+
+	# --- Kick chat daemon 状態 (プロセス生存 + daemon_state.json) ---
+	local kick_pending=0
+	if [[ -f "$KICK_CHAT_DIR_PATH/pending.log" ]] && [[ -s "$KICK_CHAT_DIR_PATH/pending.log" ]]; then
+		kick_pending=$(wc -l < "$KICK_CHAT_DIR_PATH/pending.log" | tr -d ' ')
+	fi
+	local kick_state="missing" kick_state_age=0 kick_provider="" kick_last_error_code="" kick_health="UNKNOWN"
+	local kick_last_connected_at="" kick_last_subscribed_at="" kick_last_message_at="" kick_connect_failures=0 kick_state_pid=""
+	local kick_state_info=""
+	kick_state_info=$(python3 lib/kick_daemon_state.py \
+		--file "$KICK_CHAT_DIR_PATH/daemon_state.json" \
+		--degraded-after "$KICK_CHAT_DEGRADED_AFTER_SEC" 2>/dev/null || true)
+	if [[ -n "$kick_state_info" ]]; then
+		IFS='|' read -r kick_state kick_state_age kick_provider kick_last_error_code kick_health \
+			kick_last_connected_at kick_last_subscribed_at kick_last_message_at kick_connect_failures kick_state_pid <<<"$kick_state_info"
+	fi
+	local kick_daemon_running=false kick_daemon_pid=""
+	if [[ -f "$KICK_CHAT_DIR_PATH/daemon.pid" ]]; then
+		_read_first_line "$KICK_CHAT_DIR_PATH/daemon.pid"; kick_daemon_pid="$REPLY"
+	fi
+	if [[ -z "$kick_daemon_pid" && -n "$kick_state_pid" ]]; then
+		kick_daemon_pid="$kick_state_pid"
+	fi
+	if [[ -n "$kick_daemon_pid" ]] && _pid_exists "$kick_daemon_pid"; then
+		kick_daemon_running=true
+	fi
+	local kick_latest=""
+	if [[ -f tmp/kick_comments.txt ]] && [[ -s tmp/kick_comments.txt ]]; then
+		kick_latest=$(tail -1 tmp/kick_comments.txt)
+		local max_kick=$(( W - 18 ))
+		(( ${#kick_latest} > max_kick )) && kick_latest="${kick_latest[1,$((max_kick-3))]}..."
 	fi
 
 	# 最新ドロップ
@@ -2654,26 +2662,6 @@ PY
 		failed) printf "    ${C_RED}!${C_RESET} AVSync      ${C_RED}FAILED${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$av_detail" ;;
 		not_started) printf "    ${C_DIM}○${C_RESET} AVSync      ${C_DIM}NOT TESTED${C_RESET}\n" ;;
 		*) printf "    ${C_YELLOW}!${C_RESET} AVSync      ${C_YELLOW}%s${C_RESET}  ${C_DIM}%s${C_RESET}\n" "${av_status:u}" "$av_detail" ;;
-		esac
-		;;
-	obs)
-		printf "    ${C_GREEN}▸${C_RESET} Backend     ${C_GREEN}OBS${C_RESET}\n"
-		stream_status_line="$(_obs_status_line)"
-		stream_status="${stream_status_line%%|*}"
-		stream_detail="${stream_status_line#*|}"
-		case "$stream_status" in
-		ok)
-			printf "    ${C_GREEN}●${C_RESET} OBSWS       ${C_GREEN}OK${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		safe)
-			printf "    ${C_YELLOW}!${C_RESET} OBSWS       ${C_YELLOW}SAFE MODE${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		down)
-			printf "    ${C_RED}!${C_RESET} OBSWS       ${C_RED}DOWN${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$stream_detail"
-			;;
-		*)
-			printf "    ${C_YELLOW}!${C_RESET} OBSWS       ${C_YELLOW}UNKNOWN${C_RESET}  ${C_DIM}%s${C_RESET}\n" "${stream_detail:-status unavailable}"
-			;;
 		esac
 		;;
 	*)
@@ -2924,8 +2912,9 @@ PY
 		printf "    ${C_MAGENTA}▸${C_RESET} Pending     ${C_MAGENTA}${twitch_pending} comments${C_RESET}\n"
 	fi
 
-	if (( outbound_pending > 0 )); then
-		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}${outbound_pending} messages${C_RESET}\n"
+	if (( outbound_pending > 0 || outbound_processing > 0 || outbound_unknown > 0 || outbound_dlq > 0 || outbound_failed > 0 )); then
+		printf "    ${C_CYAN}▸${C_RESET} OutboundQ   ${C_CYAN}owner=${outbound_owner} pending=${outbound_pending} proc=${outbound_processing}${C_RESET}\n"
+		printf "      ${C_DIM}states s=${outbound_sent} f=${outbound_failed} u=${outbound_unknown} d=${outbound_dlq} e=${outbound_expired} old=${outbound_oldest} pr=${outbound_pressure}${C_RESET}\n"
 	fi
 
 	if [[ -n "$twitch_send_error" ]]; then
@@ -2967,6 +2956,39 @@ PY
 
 	if [[ -n "$youtube_latest" ]]; then
 		printf "    ${C_DIM}▸ Latest     ${youtube_latest}${C_RESET}\n"
+	fi
+
+	echo ""
+
+	# === セクション: Kick ===
+	printf "  ${C_BOLD}KICK${C_RESET}\n"
+
+	if $kick_worker_enabled; then
+		if $kick_daemon_running; then
+			if [[ "$kick_health" == "DEGRADED" ]]; then
+				local kick_degraded_detail="state=${kick_state} err=${kick_last_error_code:-none} ${kick_state_age}s provider=${kick_provider:-unknown}"
+				(( ${#kick_degraded_detail} > 48 )) && kick_degraded_detail="${kick_degraded_detail:0:45}..."
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}DEGRADED${C_RESET}  ${C_DIM}%s${C_RESET}\n" "$kick_degraded_detail"
+			elif [[ "$kick_health" == "CONNECTED" ]]; then
+				printf "    ${C_GREEN}●${C_RESET} Chat        ${C_GREEN}CONNECTED${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} provider=${kick_provider:-unknown}${C_RESET}\n"
+			elif [[ "$kick_state" == "reconnecting" ]]; then
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}RECONNECTING${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} ${kick_state_age}s${C_RESET}\n"
+			else
+				printf "    ${C_YELLOW}●${C_RESET} Chat        ${C_YELLOW}STARTING${C_RESET}  ${C_DIM}PID=${kick_daemon_pid} state=${kick_state}${C_RESET}\n"
+			fi
+		else
+			printf "    ${C_RED}○${C_RESET} Chat        ${C_DIM}DISCONNECTED${C_RESET}\n"
+		fi
+	else
+		printf "    ${C_DIM}○${C_RESET} Chat        ${C_DIM}DISABLED${C_RESET}\n"
+	fi
+
+	if (( kick_pending > 0 )); then
+		printf "    ${C_MAGENTA}▸${C_RESET} Pending     ${C_MAGENTA}${kick_pending} comments${C_RESET}\n"
+	fi
+
+	if [[ -n "$kick_latest" ]]; then
+		printf "    ${C_DIM}▸ Latest     ${kick_latest}${C_RESET}\n"
 	fi
 
 	echo ""

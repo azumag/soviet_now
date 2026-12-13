@@ -82,16 +82,18 @@ class CornerNoticeStateTest(unittest.TestCase):
         self.assertFalse(cns.prediction_blocked(self.state, now=self.now))
         self.assertFalse(cns.improvement_blocked(self.state, now=self.now))
 
-    def test_far_clock_promise_blocks_prediction_but_not_improvement(self):
-        # The notice is published as soon as the next corner is decided; a
-        # clock hours away must not freeze the 48-game improvement cycle.
+    def test_far_clock_promise_allows_prediction_and_improvement(self):
+        # The notice is published as soon as the next corner is decided. When
+        # the clock is still outside the lead window, a clean 48-game cycle may
+        # start; this avoids the post-improvement deadlock after a corner.
         self.write()
         self.assertEqual(self.mode(), "time")
-        self.assertTrue(cns.prediction_blocked(self.state, now=self.now))
+        self.assertFalse(cns.prediction_blocked(self.state, now=self.now))
         self.assertFalse(cns.improvement_blocked(self.state, now=self.now))
 
     def test_imminent_or_overdue_clock_promise_blocks_improvement(self):
         for due_at in (
+            int(self.now + cns.LEAD_SECONDS),
             int(self.now + cns.LEAD_SECONDS - 1),
             int(self.now - 60),
         ):

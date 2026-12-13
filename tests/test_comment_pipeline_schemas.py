@@ -13,16 +13,40 @@
 - RedactedDiagEvent      : `lib/redacted_diag_ingest.ingest_report` が
                            events_dir に書く安全メタデータ
 
-`.comment_queue` consumer 側の DeliveryReceipt は別 seam で未 pin のため
-follow-up。corpus は匿名化済み (実 username / 実コメントを含まない)。
+さらに実スクリプト駆動の harness で pin するもの:
+- CommentBatch      : twitch_chat.sh fetch が出力する batch + viewer_meta.jsonl
+                      の対応構造 (行順と message_id の一致)
+- DeliveryReceipt   : lib/outbound_queue.sh consume の実測結果から合成する
+                      stage 記録。現行ランタイムに receipt 永続化は無く、
+                      本 schema は pending/processing/sent の実ファイル状態を
+                      event 追跡用に写し取った characterization であり、
+                      正規設計ではない。retry (= 失敗時 pending 復帰) は実測。
+
+harness 実測で pin した現行挙動:
+- legacy plain-text ack の照合は author prefix 込みの行全体に対する NFKC
+  正規化一致のため、別視聴者の同一本文行は cross-drain されない。
+  同一 user の同一本文行は intake の内容重複 dedup で pending に共存しない
+  ため、plain-text ack 経由の loss vector は現行では閉じている。
+- emit-ack-batch の id 付与は位置対応 (batch 行 index == metadata line_index)。
+  生産系では ack batch が全元行を含むため位置は常に一致する。
+- 誤った message_id の ack は1行も drain しない (false-ack 安全性)。
+- outbound queue は送信失敗時に pending 復帰し retry で再送する
+  (at-least-once。exactly-once 保証や DLQ は無く #87/#135 が追跡)。
+
+corpus は匿名化済み (実 username / 実コメントを含まない)。
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "comment_pipeline"
 
@@ -108,6 +132,61 @@ def validate_redacted_diag_event(row: dict) -> list[str]:
     return errors
 
 
+def validate_comment_batch(row: dict) -> list[str]:
+    """fetch 出力 batch と viewer_meta.jsonl の対応構造 (harness 実測レコード)。
+
+    lines と message_ids は同じ長さで順序対応する。message_id は
+    プロバイダ由来のトークン grammar (twitch/youtube いずれも英数と ._:-)。
+    """
+    import re as _re
+
+    errors = []
+    if row.get("schema_version") != 1:
+        errors.append("schema_version: must be 1")
+    if row.get("source") not in SOURCES:
+        errors.append(f"source: must be one of {sorted(SOURCES)}")
+    lines = row.get("lines")
+    ids = row.get("message_ids")
+    if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+        errors.append("lines: list[str] required")
+    if not isinstance(ids, list):
+        errors.append("message_ids: list required")
+    elif isinstance(lines, list) and len(lines) != len(ids):
+        errors.append("lines/message_ids length mismatch")
+    elif any(not isinstance(x, str) or not _re.fullmatch(r"[0-9A-Za-z._:-]+", x) for x in ids):
+        errors.append("message_ids: provider token grammar required")
+    if not isinstance(row.get("batch_file_line_count"), int):
+        errors.append("batch_file_line_count: int required")
+    elif isinstance(lines, list) and row["batch_file_line_count"] != len(lines):
+        errors.append("batch_file_line_count must equal len(lines)")
+    return errors
+
+
+RECEIPT_STATUSES = {"sent", "pending_restored", "dedup_suppressed"}
+
+
+def validate_delivery_receipt(row: dict) -> list[str]:
+    """outbound queue consume の実測から合成する stage 記録。
+
+    現行 runtime は receipt を永続化しない (send 成否は pending/processing/sent
+    のファイル遷移と twitch log のみ)。本 schema はその実測状態の写し取りで、
+    follow-up (#87 二重消費 / #135 lease・DLQ) の正規 receipt 設計とは別物。
+    """
+    errors = []
+    if row.get("schema_version") != 1:
+        errors.append("schema_version: must be 1")
+    if row.get("status") not in RECEIPT_STATUSES:
+        errors.append(f"status: must be one of {sorted(RECEIPT_STATUSES)}")
+    if not isinstance(row.get("message"), str) or not row["message"]:
+        errors.append("message: non-empty str required")
+    if not isinstance(row.get("queue_basename"), str) or not row["queue_basename"].endswith(".msg"):
+        errors.append("queue_basename: *.msg filename required")
+    if not isinstance(row.get("attempt"), int) or row["attempt"] < 1:
+        errors.append("attempt: int >= 1 required")
+    return errors
+
+
+
 class TestCorpus(unittest.TestCase):
     def _load(self, name: str) -> list[dict]:
         rows = []
@@ -167,6 +246,275 @@ class TestCorpus(unittest.TestCase):
             "user": "raw_name",
         }
         self.assertTrue(validate_redacted_diag_event(event))
+
+
+class TestIntakeAckHarness(unittest.TestCase):
+    """実スクリプト (twitch_chat.sh / lib/outbound_queue.sh) を tempdir で駆動し、
+    intake → batch → ack / retry の現行挙動を schema 検証付きで pin する。"""
+
+    def _twitch_env(self, chat_dir: Path, out: Path) -> dict:
+        env = os.environ.copy()
+        env.update(
+            {
+                "TWITCH_CHAT_DIR": str(chat_dir),
+                "TWITCH_CHAT_OUTFILE": str(out),
+                "CHAT_INGEST_OVERLAY_NOTIFY": "0",
+            }
+        )
+        return env
+
+    def _run_twitch(self, argv: list, env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(ROOT / "twitch_chat.sh"), *argv],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def _seed_twitch(self, chat_dir: Path, rows: list) -> Path:
+        chat_dir.mkdir(parents=True, exist_ok=True)
+        (chat_dir / "last_offset").write_text("0\n", encoding="utf-8")
+        (chat_dir / "raw.log").write_text("".join(rows), encoding="utf-8")
+        out = chat_dir.parent / "comments.txt"
+        return out
+
+    def _fetch(self, env: dict, out: Path):
+        result = self._run_twitch(["fetch"], env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = []
+        meta_path = Path(f"{out}.viewer_meta.jsonl")
+        if meta_path.exists():
+            metadata = [json.loads(l) for l in meta_path.read_text(encoding="utf-8").splitlines() if l]
+        lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
+        return lines, metadata
+
+    def test_fetch_deduplicates_duplicate_message_id(self):
+        """kind=duplicate: 同一 message_id の再配信は intake で1件だけ残る。"""
+        with tempfile.TemporaryDirectory() as td:
+            chat_dir = Path(td) / "chat"
+            row = (
+                "id=msg-dup\tuser-id=uid-1\tlogin=alice\tdisplay=Alice\tflags=\tAlice: こんにちは\n"
+            )
+            out = self._seed_twitch(
+                chat_dir,
+                [
+                    row,
+                    row,  # exact redelivery
+                    "id=msg-other\tuser-id=uid-2\tlogin=bob\tdisplay=Bob\tflags=\tBob: 別の本文\n",
+                ],
+            )
+            env = self._twitch_env(chat_dir, out)
+            lines, metadata = self._fetch(env, out)
+            self.assertEqual(len(lines), 2, lines)
+            ids = [m["message_id"] for m in metadata]
+            self.assertEqual(ids.count("msg-dup"), 1)
+            batch_record = {
+                "schema_version": 1,
+                "source": "twitch",
+                "lines": lines,
+                "message_ids": ids,
+                "batch_file_line_count": len(lines),
+            }
+            self.assertEqual(validate_comment_batch(batch_record), [])
+
+    def test_id_based_ack_drains_exactly_the_target_row(self):
+        """kind=normal+bug 混合 batch: id 付き ack は対象行だけ消し他行を残す。
+
+        生産系の ack batch は全元行を含む (位置対応が保たれる) が、ここでは
+        index 0 の行だけを処理するケースで id 照合の選択性を pin する。"""
+        with tempfile.TemporaryDirectory() as td:
+            chat_dir = Path(td) / "chat"
+            out = self._seed_twitch(
+                chat_dir,
+                [
+                    "id=msg-normal\tuser-id=uid-1\tlogin=alice\tdisplay=Alice\tflags=\tAlice: 通常コメント\n",
+                    "id=msg-bug\tuser-id=uid-2\tlogin=bob\tdisplay=Bob\tflags=\tBob: 画面が止まりました\n",
+                ],
+            )
+            env = self._twitch_env(chat_dir, out)
+            lines, metadata = self._fetch(env, out)
+            self.assertEqual(len(lines), 2)
+
+            batch = Path(td) / "batch.txt"
+            batch.write_text(lines[0] + "\n", encoding="utf-8")  # normal 行だけ処理
+            emit = subprocess.run(
+                [
+                    "python3",
+                    str(ROOT / "lib" / "comment_viewer_memory.py"),
+                    "emit-ack-batch",
+                    "--metadata", f"{out}.viewer_meta.jsonl",
+                    "--batch", str(batch),
+                    "--out", str(batch),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(emit.returncode, 0, emit.stderr)
+            self.assertTrue(batch.read_text(encoding="utf-8").startswith("id=msg-normal\t"))
+
+            ack = self._run_twitch(["ack-batch", str(batch)], env)
+            self.assertEqual(ack.returncode, 0, ack.stderr)
+            pending = (chat_dir / "pending.log").read_text(encoding="utf-8")
+            self.assertNotIn("msg-normal", pending)
+            self.assertIn("msg-bug", pending)
+
+    def test_wrong_message_id_ack_drains_nothing(self):
+        """false-ack 安全性: 存在しない message_id の ack は1行も消さない。"""
+        with tempfile.TemporaryDirectory() as td:
+            chat_dir = Path(td) / "chat"
+            out = self._seed_twitch(
+                chat_dir,
+                ["id=msg-real\tuser-id=uid-1\tlogin=alice\tdisplay=Alice\tflags=\tAlice: 本文です\n"],
+            )
+            env = self._twitch_env(chat_dir, out)
+            self._fetch(env, out)
+            batch = Path(td) / "batch.txt"
+            batch.write_text("id=msg-nonexistent\tAlice: 本文です\n", encoding="utf-8")
+            ack = self._run_twitch(["ack-batch", str(batch)], env)
+            self.assertEqual(ack.returncode, 0, ack.stderr)
+            pending = (chat_dir / "pending.log").read_text(encoding="utf-8")
+            self.assertIn("msg-real", pending)
+
+    def test_legacy_plain_ack_does_not_cross_drain_distinct_users(self):
+        """実測 characterization: legacy plain-text ack の照合は author prefix
+        込みの行全体の NFKC 正規化一致。2人の視聴者が同一本文を書いても、
+        片方の ack で他方の行は drain されない (cross-user false ack なし)。"""
+        with tempfile.TemporaryDirectory() as td:
+            chat_dir = Path(td) / "chat"
+            out = self._seed_twitch(
+                chat_dir,
+                [
+                    "id=msg-u1\tuser-id=uid-1\tlogin=alice\tdisplay=Alice\tflags=\tAlice: 同じ本文\n",
+                    "id=msg-u2\tuser-id=uid-2\tlogin=bob\tdisplay=Bob\tflags=\tBob: 同じ本文\n",
+                ],
+            )
+            env = self._twitch_env(chat_dir, out)
+            lines, _metadata = self._fetch(env, out)
+            self.assertEqual(len(lines), 2)
+            # legacy 形式 (id なし): Alice 行1件分の ack だけを投げる
+            batch = Path(td) / "batch.txt"
+            batch.write_text("Alice: 同じ本文\n", encoding="utf-8")
+            ack = self._run_twitch(["ack-batch", str(batch)], env)
+            self.assertEqual(ack.returncode, 0, ack.stderr)
+            pending = (chat_dir / "pending.log").read_text(encoding="utf-8")
+            self.assertNotIn("msg-u1", pending)
+            # 実測: Bob 行は残る。比較対象の末尾フィールドが "Bob: 同じ本文" で
+            # author prefix まで含むため "Alice: 同じ本文" とは一致しない。
+            self.assertIn("msg-u2", pending)
+
+    def test_outbound_send_failure_restores_pending_then_retry_succeeds(self):
+        """kind=retry/delivery_failure: 送信失敗で pending 復帰し、次回 consume で
+        再送される現行 retry 意味論を実測し、receipt schema で検証する。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            queue = root / "queue"
+            fake_twitch = root / "twitch_chat.sh"
+            state = root / "fail_once"
+            sent_log = root / "sent.log"
+            fake_twitch.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -eu\n"
+                "[ \"${1:-}\" = send ] || exit 2\n"
+                "if [ ! -e \"$FAKE_FAIL_ONCE\" ]; then\n"
+                "    : > \"$FAKE_FAIL_ONCE\"\n"
+                "    echo 'simulated network timeout' >&2\n"
+                "    exit 1\n"
+                "fi\n"
+                "printf '%s\\n' \"${2:-}\" >> \"$FAKE_SENT_LOG\"\n",
+                encoding="utf-8",
+            )
+            fake_twitch.chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "OUTBOUND_CHAT_QUEUE_DIR": str(queue),
+                    "OUTBOUND_CHAT_ENQUEUE_DEDUP_TTL_SEC": "0",
+                    "OUTBOUND_CHAT_YOUTUBE_MIRROR_ENABLED": "0",
+                    "YOUTUBE_CHAT_SEND_ENABLED": "0",
+                    "FAKE_FAIL_ONCE": str(state),
+                    "FAKE_SENT_LOG": str(sent_log),
+                    "TMP_DEBUG_DIR": str(root / "debug"),
+                }
+            )
+            script = f"""
+set -u
+cd {str(root)!r}
+source {str(ROOT / 'lib' / 'outbound_queue.sh')!r}
+enqueue_chat_message '同志テストです' 'comment_worker' 5
+outbound_queue_consume_once
+printf 'first_rc=%s\n' "$?"
+outbound_queue_consume_once
+printf 'second_rc=%s\n' "$?"
+"""
+            result = subprocess.run(
+                ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+            )
+            self.assertIn("first_rc=1", result.stdout, result.stderr + result.stdout)
+            self.assertIn("second_rc=0", result.stdout, result.stderr + result.stdout)
+            # 1回目の失敗で message は lost せず retry で届く (重複なし: exactly once)
+            self.assertEqual(
+                sent_log.read_text(encoding="utf-8").splitlines(), ["同志テストです"]
+            )
+            sent_files = list((queue / "sent").glob("*.msg"))
+            self.assertEqual(len(sent_files), 1)
+            receipts = [
+                {
+                    "schema_version": 1,
+                    "status": "pending_restored",
+                    "message": "同志テストです",
+                    "queue_basename": sent_files[0].name,
+                    "attempt": 1,
+                },
+                {
+                    "schema_version": 1,
+                    "status": "sent",
+                    "message": "同志テストです",
+                    "queue_basename": sent_files[0].name,
+                    "attempt": 2,
+                },
+            ]
+            for receipt in receipts:
+                self.assertEqual(validate_delivery_receipt(receipt), [])
+
+    def test_outbound_enqueue_dedup_suppresses_exact_redelivery(self):
+        """kind=duplicate(outbound): 同一 message+source+priority の連続 enqueue は
+        dedup で suppress され1件しか pending に残らない。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            queue = root / "queue"
+            env = os.environ.copy()
+            env.update(
+                {
+                    "OUTBOUND_CHAT_QUEUE_DIR": str(queue),
+                    "OUTBOUND_CHAT_ENQUEUE_DEDUP_TTL_SEC": "300",
+                    "OUTBOUND_CHAT_YOUTUBE_MIRROR_ENABLED": "0",
+                    "YOUTUBE_CHAT_SEND_ENABLED": "0",
+                }
+            )
+            script = f"""
+set -u
+cd {str(root)!r}
+source {str(ROOT / 'lib' / 'outbound_queue.sh')!r}
+enqueue_chat_message '重複テスト' 'comment_worker' 5
+enqueue_chat_message '重複テスト' 'comment_worker' 5
+ls -1 "$OUTBOUND_CHAT_PENDING_DIR" | wc -l
+"""
+            result = subprocess.run(
+                ["bash", "-c", script], env=env, text=True, capture_output=True, check=False
+            )
+            self.assertEqual(result.stdout.strip(), "1", result.stderr)
+            pending_files = list((queue / "pending").glob("*.msg"))
+            self.assertEqual(len(pending_files), 1)
+            receipt = {
+                "schema_version": 1,
+                "status": "dedup_suppressed",
+                "message": "重複テスト",
+                "queue_basename": pending_files[0].name,
+                "attempt": 1,
+            }
+            self.assertEqual(validate_delivery_receipt(receipt), [])
+
 
 
 if __name__ == "__main__":

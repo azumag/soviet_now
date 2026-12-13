@@ -85,7 +85,7 @@ jobs:
 
   build-helpers:
     # Compile all helpers; synthetic pixel tests never record the screen.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - name: Checkout reviewed PR merge

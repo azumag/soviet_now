@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 source ./eloop_lib.sh
 
-# --- common rails (soren-shared-overlay.service) -----------------------------
+# --- common rails (docich-shared-overlay.service) -----------------------------
 # The independent common overlay is ALWAYS ON (enabled at boot, never toggled
 # from this control surface).  It renders the shared rails and serves the
 # /healthz readiness gate the bridge checks before an irreversible game stop.
@@ -15,7 +15,7 @@ source ./eloop_lib.sh
 # safe: the overlay is a fullscreen window, so starting it while the main game
 # window is already mapped covers the live game.  On 2026-09-15 the scheduled
 # soren91 corner blacked out the broadcast for four minutes that way.
-# start_shared_overlay_service.sh keeps the overlay window below the game
+# docich-shared-overlay.service keeps the overlay window below the game
 # windows, so staying up costs nothing while the main game is displayed.
 #
 # Readiness is still verified rather than assumed: an overlay that is down

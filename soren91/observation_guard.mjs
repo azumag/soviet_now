@@ -3,6 +3,7 @@ import { isUsableCalibration } from './calibration_contract.mjs';
 
 const observations = new WeakMap();
 const pendingDrops = new WeakMap();
+const pendingHolds = new WeakMap();
 
 // Persistent unrecognized frames are the shape the connection-error dialog
 // leaves when the analyzer still reports a low-confidence DROP: the WAITING
@@ -119,6 +120,18 @@ export function postDropWindowMs(env = process.env) {
     : DEFAULT_POSTDROP_WINDOW_MS;
 }
 
+export function postHoldFastPathEnabled(env = process.env) {
+  const explicit = String(env?.SOREN91_POSTHOLD_FAST_PATH || '').trim().toLowerCase();
+  if (['0', 'false', 'no', 'off'].includes(explicit)) return false;
+  if (['1', 'true', 'yes', 'on'].includes(explicit)) return true;
+  return postDropSingleFrameEnabled(env);
+}
+
+export function postHoldWindowMs(env = process.env) {
+  const raw = Number(env?.SOREN91_POSTHOLD_WINDOW_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : postDropWindowMs(env);
+}
+
 // Bounded escape for a persistent recognition hold. Measured 2026-10-15
 // (docich#414): a cursor joined to the deadline's antialias fringe and hidden
 // behind the HUD repeatedly reports unknown-current without any error.
@@ -133,6 +146,8 @@ export function postDropWindowMs(env = process.env) {
 export const DEFAULT_HOLD_ESCAPE_FRAMES = 6;
 export const DEFAULT_HOLD_ESCAPE_INTERVAL_MS = 4_000;
 export const DEFAULT_HOLD_ESCAPE_LIMIT = 3;
+export const DEFAULT_HOLD_ESCAPE_BACKOFF_MS = 15_000;
+export const DEFAULT_BOARD_MOVING_ESCAPE_FRAMES = 6;
 
 export function holdEscapeFrames(env = process.env) {
   const raw = Number(env?.SOREN91_HOLD_ESCAPE_FRAMES);
@@ -149,6 +164,16 @@ export function holdEscapeLimit(env = process.env) {
   return Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : DEFAULT_HOLD_ESCAPE_LIMIT;
 }
 
+export function holdEscapeBackoffMs(env = process.env) {
+  const raw = Number(env?.SOREN91_HOLD_ESCAPE_BACKOFF_MS);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 300_000 ? raw : DEFAULT_HOLD_ESCAPE_BACKOFF_MS;
+}
+
+export function boardMovingEscapeFrames(env = process.env) {
+  const raw = Number(env?.SOREN91_BOARD_MOVING_ESCAPE_FRAMES);
+  return Number.isInteger(raw) && raw >= 0 && raw <= 200 ? raw : DEFAULT_BOARD_MOVING_ESCAPE_FRAMES;
+}
+
 /**
  * Counts consecutive `unknown-current` observations and permits at most
  * `limit` fallback drops per stretch, never closer than `intervalMs`.
@@ -158,6 +183,7 @@ export function createHoldEscapePolicy(env = process.env) {
   const frames = holdEscapeFrames(env);
   const intervalMs = holdEscapeIntervalMs(env);
   const limit = holdEscapeLimit(env);
+  const backoffMs = holdEscapeBackoffMs(env);
   let holds = 0;
   let escapes = 0;
   let lastAt = -Infinity;
@@ -169,7 +195,13 @@ export function createHoldEscapePolicy(env = process.env) {
         return false;
       }
       holds += 1;
-      if (holds < frames || escapes >= limit || now - lastAt < intervalMs) return false;
+      if (holds < frames || now - lastAt < intervalMs) return false;
+      if (escapes >= limit) {
+        if (now - lastAt < backoffMs) return false;
+        holds = 0;
+        lastAt = now;
+        return true;
+      }
       holds = 0;
       escapes += 1;
       lastAt = now;
@@ -191,12 +223,49 @@ export function createHoldEscapePolicy(env = process.env) {
   };
 }
 
+export function createBoardMovingEscapePolicy(env = process.env) {
+  const frames = boardMovingEscapeFrames(env);
+  let moving = 0;
+  return {
+    observe(active) {
+      if (frames <= 0 || !active) {
+        moving = 0;
+        return false;
+      }
+      moving += 1;
+      if (moving < frames) return false;
+      moving = 0;
+      return true;
+    },
+    noteDrop() { moving = 0; },
+    reset() { moving = 0; },
+    snapshot() { return { moving }; },
+  };
+}
+
+/**
+ * Reason fed to `createHoldEscapePolicy().observe()` for one rejected frame.
+ *
+ * Only a healthy frame that does not already show the round-over overlay may
+ * advance the bounded blind-drop stretch. The overlay is measured after the
+ * round ended (the result screen is still pending); a fallback drop there
+ * cannot help and only records a phantom turn (2026-11-27: 5 of 12 escapes
+ * landed on such frames). Any other input resets the stretch.
+ */
+export function holdEscapeObservationReason(reason, { frameHealthy = false, lossOverlay = false } = {}) {
+  return frameHealthy && !lossOverlay ? reason : 'uncalibrated';
+}
+
 export function markDropSent(calibration, now = Date.now()) {
   if (!calibration || typeof calibration !== 'object') return false;
   const previous = observations.get(calibration);
+  // The sent drop consumes the current piece, so its temporal identity must
+  // not be carried into the next piece.
+  if (previous) delete previous.temporalCurrent;
   if (!previous || previous.stableFrames < 2
       || !Number.isFinite(now) || now < previous.at) {
     pendingDrops.delete(calibration);
+    pendingHolds.delete(calibration);
     return false;
   }
   // The placed piece's type is the baseline for the expected change: after a
@@ -204,7 +273,30 @@ export function markDropSent(calibration, now = Date.now()) {
   // against it proves the queue advanced even when the first post-click frame
   // could not identify anything.
   pendingDrops.set(calibration, { at: now, previousAt: previous.at,
-    previousCurrent: previewType(previous.next) });
+    previousCurrent: previewType(previous.next),
+    previousPiecesLength: previous.pieces.length,
+    previousQueue: previous.detectedQueue.map(piece => piece ? { ...piece } : null) });
+  pendingHolds.delete(calibration);
+  return true;
+}
+
+export function markHoldSent(calibration, now = Date.now()) {
+  if (!calibration || typeof calibration !== 'object') return false;
+  const previous = observations.get(calibration);
+  if (!previous || !Number.isFinite(now) || now < previous.at) {
+    pendingHolds.delete(calibration);
+    return false;
+  }
+  const copyKnown = piece => knownPreview(piece) ? { ...piece } : null;
+  pendingHolds.set(calibration, {
+    at: now,
+    previousAt: previous.at,
+    previousHold: copyKnown(previous.hold),
+    previousNext1: copyKnown(previous.detectedQueue?.[1]),
+    previousCurrent: copyKnown(previous.detectedQueue?.[0] || previous.next),
+    holdKnownEmpty: Boolean(previous.holdKnownEmpty)
+      || (!previous.holdEverSeen && (previous.emptyHoldFrames || 0) >= 2),
+  });
   return true;
 }
 
@@ -228,6 +320,18 @@ function copyPreview(piece, source) {
     confidence: Math.max(0.6, Math.min(Number(piece.confidence ?? 0.6), source === 'detected' ? 1 : 0.72)),
     temporalSource: source,
   };
+}
+
+/**
+ * A current piece inferred from a proven queue advance (2026-12-02).
+ *
+ * The confidence stays below a matched silhouette (0.72 fresh, 0.66 carried)
+ * but above the merge-simulation certainty gate (0.6): the identity comes from
+ * the HUD shift, not from the ambiguous flag pixels.
+ */
+function temporalCurrentPreview(piece, carried) {
+  if (!knownPreview(piece)) return null;
+  return { ...piece, confidence: carried ? 0.66 : 0.72, fallback: false, temporalSource: 'shifted' };
 }
 
 function rawQueue(state) {
@@ -335,12 +439,105 @@ function stableBoard(previous, state) {
   return candidates.every((_matches, i) => assign(i, new Uint8Array(assigned.length)));
 }
 
+function postHoldPieceNoise(piece) {
+  return piece?.type === 0 || (Number.isFinite(piece?.confidence) && piece.confidence < 0.6);
+}
+
+function postHoldPieceMatches(previousPieces, currentPieces) {
+  const candidates = previousPieces.map(p => {
+    const matches = [];
+    for (let i = 0; i < currentPieces.length; i++) {
+      const q = currentPieces[i];
+      if (Math.hypot(p.x - q.x, p.y - q.y) <= 0.5
+          && Math.abs((p.r || 0) - (q.r || 0)) < 0.2) matches.push(i);
+    }
+    return matches;
+  });
+  const currentToPrevious = new Array(currentPieces.length).fill(-1);
+  function assign(piece, seen) {
+    for (const candidate of candidates[piece]) {
+      if (seen[candidate]) continue;
+      seen[candidate] = 1;
+      if (currentToPrevious[candidate] === -1 || assign(currentToPrevious[candidate], seen)) {
+        currentToPrevious[candidate] = piece;
+        return true;
+      }
+    }
+    return false;
+  }
+  for (let i = 0; i < previousPieces.length; i++) assign(i, new Uint8Array(currentPieces.length));
+  const matchedPrevious = new Set();
+  const matchedCurrent = new Set();
+  for (let i = 0; i < currentToPrevious.length; i++) {
+    if (currentToPrevious[i] >= 0) {
+      matchedCurrent.add(i);
+      matchedPrevious.add(currentToPrevious[i]);
+    }
+  }
+  return { matched: matchedCurrent.size, matchedPrevious, matchedCurrent };
+}
+
+function postHoldBoardCompatible(previous, state) {
+  const previousColumns = previous.garbage?.columns || [];
+  const columns = state.garbage?.columns || [];
+  if (columns.length !== previousColumns.length) return false;
+  if (Math.abs(previous.pieces.length - state.pieces.length) > 1) return false;
+
+  const { matched, matchedPrevious, matchedCurrent } = postHoldPieceMatches(previous.pieces, state.pieces);
+  const total = Math.max(previous.pieces.length, state.pieces.length);
+  if (total === 0) return true;
+  if (matched * 2 < total) return false;
+  const unmatched = [
+    ...previous.pieces.filter((_piece, i) => !matchedPrevious.has(i)),
+    ...state.pieces.filter((_piece, i) => !matchedCurrent.has(i)),
+  ];
+  return unmatched.length <= 1 && unmatched.every(postHoldPieceNoise);
+}
+
+function spawnRestY(calibration) {
+  const board = calibration?.board;
+  if (!board || ![board.width, board.height, board.top, board.bottom].every(Number.isFinite)) return null;
+  const spawnCenterY = board.top - board.width / 7;
+  return -5 + (board.bottom - spawnCenterY) / board.height * 8.32;
+}
+
+function spawnCurrentAtRest(next, calibration) {
+  const expectedY = spawnRestY(calibration);
+  return expectedY != null && Number.isFinite(next?.y) && Math.abs(next.y - expectedY) <= 0.18;
+}
+
+function postDropQueueTailEvidence(previousQueue, currentQueue) {
+  const p = Array.isArray(previousQueue) ? previousQueue : [];
+  const c = Array.isArray(currentQueue) ? currentQueue : [];
+  const { evidence, conflict } = queueAdvanceEvidence(p, c);
+  if (evidence < 1 || conflict !== 0) return false;
+  const shiftedTail = previewType(p[2]) != null && previewType(c[1]) != null
+    && previewType(p[2]) === previewType(c[1]);
+  let changedTailSlots = 0;
+  for (const index of [1, 2]) {
+    if (previewType(p[index]) != null && previewType(c[index]) != null
+        && previewType(p[index]) !== previewType(c[index])) changedTailSlots += 1;
+  }
+  return shiftedTail || changedTailSlots >= 2;
+}
+
 function stableGarbage(previous, state) {
   const previousColumns = previous.garbage?.columns || [];
   const columns = state.garbage?.columns || [];
-  return columns.length === previousColumns.length && columns.every(c =>
-    previousColumns.some(p => Math.abs(c.left - p.left) < 0.02
-      && Math.abs(c.right - p.right) < 0.02 && Math.abs(c.top - p.top) <= 0.12 + 1e-9));
+  if (columns.length === 0 && previousColumns.length === 0) return true;
+  if (Math.abs(columns.length - previousColumns.length) > 1) return false;
+  const used = new Set();
+  let unmatchedCurrent = 0;
+  for (const c of columns) {
+    const index = previousColumns.findIndex((p, i) => !used.has(i)
+      && Math.abs(c.left - p.left) < 0.02
+      && Math.abs(c.right - p.right) < 0.02
+      && Math.abs(c.top - p.top) <= 0.16 + 1e-9);
+    if (index >= 0) used.add(index);
+    else unmatchedCurrent += 1;
+  }
+  const unmatchedPrevious = previousColumns.length - used.size;
+  return used.size > 0 && unmatchedCurrent + unmatchedPrevious <= 2;
 }
 
 export function gateObservation(state, calibration, now = Date.now()) {
@@ -349,6 +546,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   if (state.state !== 'MOVE') {
     observations.delete(calibration);
     pendingDrops.delete(calibration);
+    pendingHolds.delete(calibration);
     return { ...state, holdKnownEmpty: false,
       perception: { ready: false, reason: state.perception?.reason || 'non-move', stableFrames: 0 } };
   }
@@ -358,10 +556,46 @@ export function gateObservation(state, calibration, now = Date.now()) {
   const detectedQueue = rawQueue(state);
   const transition = classifyQueueTransition(previous?.detectedQueue, detectedQueue);
   const queue = stabilizeQueue(detectedQueue, previous, transition);
+  const pendingHold = pendingHolds.get(calibration);
+  const postHoldAgeMs = pendingHold ? now - pendingHold.at : null;
+  const postHoldWindow = !!pendingHold && Number.isFinite(postHoldAgeMs)
+    && postHoldAgeMs >= 0 && postHoldAgeMs <= postHoldWindowMs();
+  const postHoldBoundary = postHoldWindow && !!previous
+    && pendingHold.previousAt <= previous.at;
+  const postHoldElapsedMs = postHoldBoundary ? postHoldAgeMs : null;
+  if (pendingHold && !postHoldWindow) pendingHolds.delete(calibration);
+  // 2026-12-02: a visible spawn piece whose flag match is ambiguous stalled the
+  // loop into the bounded fallback drop in every escape of the 04:29-04:52 run
+  // (6 of 8 games). The queue advance names that piece: the previous NEXT-left
+  // becomes the current and its type cannot change until the next drop.
+  // Remember the type when the one-step advance is proven by two slot matches
+  // with no conflict, and reuse it only while a component is located but
+  // ambiguous — never while it is missing or clipped (it may still be falling).
+  const inferredCurrent = transition === 'advanced' && knownPreview(previous?.detectedQueue?.[1])
+    ? temporalCurrentPreview(previous.detectedQueue[1], false) : null;
+  // A detected current is authoritative; a HOLD swap changes the current piece
+  // without a drop, so the memory is only carried while the HOLD slot is
+  // unchanged. markDropSent() clears it as well.
+  const holdKey = knownPreview(state.hold) ? state.hold.type : null;
+  const carriedCurrent = previous?.temporalHoldType === holdKey ? previous?.temporalCurrent : null;
+  const postHoldReplacement = postHoldBoundary && state.currentDetection === 'ambiguous-flag'
+    ? (knownPreview(pendingHold.previousHold)
+        ? pendingHold.previousHold
+        : (pendingHold.holdKnownEmpty ? pendingHold.previousNext1 : null))
+    : null;
+  const postHoldCurrent = knownPreview(postHoldReplacement)
+    ? temporalCurrentPreview(postHoldReplacement, false) : null;
+  const temporalCurrent = knownPreview(detectedQueue[0])
+    ? null : (inferredCurrent || postHoldCurrent || carriedCurrent);
+  if (temporalCurrent && !knownPreview(queue[0]) && state.currentDetection === 'ambiguous-flag') {
+    queue[0] = temporalCurrentPreview(temporalCurrent, !inferredCurrent);
+  }
   const next = queue[0] || null;
   const gapMs = previous ? now - previous.at : null;
   const temporalNextUsed = queue.slice(1).some(piece =>
     piece?.temporalSource === 'shifted' || piece?.temporalSource === 'same-turn');
+  const temporalCurrentUsed = Boolean(temporalCurrent) && !knownPreview(detectedQueue[0])
+    && queue[0]?.temporalSource === 'shifted';
 
   const pendingDrop = pendingDrops.get(calibration);
   const postDropAgeMs = pendingDrop ? now - pendingDrop.at : null;
@@ -387,6 +621,8 @@ export function gateObservation(state, calibration, now = Date.now()) {
     geometry,
     at: now,
     stableFrames: 1,
+    temporalCurrent,
+    temporalHoldType: holdKey,
     pieces: state.pieces.map(p => ({ type: p.type, x: p.x, y: p.y, r: p.r,
       measuredRadius: p.measuredRadius, confidence: p.confidence })),
   };
@@ -394,6 +630,8 @@ export function gateObservation(state, calibration, now = Date.now()) {
   let reason = null;
   let slowAdvanceUsed = false;
   let postDropAdvanceUsed = false;
+  let postHoldAdvanceUsed = false;
+  let sameTypeVerticalMotion = false;
   // Geometry failures are classified BEFORE the controllable piece. The order is
   // what makes `unknown-current` a usable precondition for the bounded
   // recognition-hold escape (docich#414): that label now means "the frame's
@@ -408,10 +646,11 @@ export function gateObservation(state, calibration, now = Date.now()) {
   else if (!previous || !(previous.usable || (postDropWindow && previous.frameValid))
       || previous.geometry !== geometry || now < previous.at) reason = 'confirm-frame';
   else {
-    const sameTypeVerticalMotion = previewType(previous.next) === previewType(next)
+    sameTypeVerticalMotion = previewType(previous.next) === previewType(next)
       && Number.isFinite(previous.next?.y) && Number.isFinite(next.y)
       && Math.abs(previous.next.y - next.y) > 0.12;
     const boardStable = stableBoard(previous, state);
+    const garbageStable = stableGarbage(previous, state);
     const currentChanged = previewType(previous.next) != null
       && previewType(next) != null
       && previewType(previous.next) !== previewType(next);
@@ -423,6 +662,15 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && previewType(next) != null
       && pendingDrop.previousCurrent != null
       && previewType(next) !== pendingDrop.previousCurrent;
+    const sameTypePostDropAccepted = !!pendingDrop && postDropBoundary
+      && previewType(next) != null
+      && previewType(next) === pendingDrop.previousCurrent
+      && spawnCurrentAtRest(next, calibration)
+      && (
+        (Number.isInteger(pendingDrop.previousPiecesLength)
+          && state.pieces.length !== pendingDrop.previousPiecesLength)
+        || postDropQueueTailEvidence(pendingDrop.previousQueue, detectedQueue)
+      );
 
     // Do not mistake the expected PRE-drop -> POST-drop board delta for ongoing
     // motion. This is only available after a click was actually sent, only
@@ -434,11 +682,23 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && !sameTypeVerticalMotion
       && !boardStable
       && (
-        ((currentChanged || postDropCurrentChanged) && postDropElapsedMs >= singleFrameAdvanceMs())
+        ((currentChanged || postDropCurrentChanged || sameTypePostDropAccepted)
+          && postDropElapsedMs >= singleFrameAdvanceMs())
         || postDropElapsedMs >= postDropBoardAdvanceMs()
       );
 
-    if (postDropAdvanceUsed) {
+    postHoldAdvanceUsed = postHoldBoundary
+      && postHoldFastPathEnabled()
+      && !sameTypeVerticalMotion
+      && postHoldBoardCompatible(previous, state)
+      && knownPreview(next)
+      && (
+        (knownPreview(pendingHold.previousCurrent)
+          && previewType(next) !== previewType(pendingHold.previousCurrent))
+        || postHoldElapsedMs >= singleFrameAdvanceMs()
+      );
+
+    if (postDropAdvanceUsed || postHoldAdvanceUsed) {
       current.stableFrames = 2;
     } else if (gapMs > maxStaleMs()) {
       reason = 'confirm-frame';
@@ -452,9 +712,9 @@ export function gateObservation(state, calibration, now = Date.now()) {
         && gapMs >= singleFrameAdvanceMs();
       if (slowAdvanceUsed) {
         current.stableFrames = 2;
-      } else if (previewType(previous.next) !== previewType(next)) {
+      } else if (!temporalCurrentUsed && previewType(previous.next) !== previewType(next)) {
         reason = 'preview-changed';
-      } else if (!boardStable || !stableGarbage(previous, state)) {
+      } else if (!boardStable || !garbageStable) {
         reason = 'board-moving';
       } else {
         current.stableFrames = Math.min(3, previous.stableFrames + 1);
@@ -484,10 +744,13 @@ export function gateObservation(state, calibration, now = Date.now()) {
     && state.hold.type === previous.hold.type && previous.hold.confidence >= 0.6
     && !previous.hold.fallback;
   const holdKnownEmpty = !holdEverSeen && emptyHoldFrames >= 2;
+  current.holdKnownEmpty = holdKnownEmpty;
 
   let stableReason = (slowAdvanceUsed || postDropAdvanceUsed) ? 'stable-slow-advance' : 'stable';
+  if (postHoldAdvanceUsed) stableReason = 'stable-posthold';
   if (postDropAdvanceUsed) stableReason += '-postdrop';
   if (temporalNextUsed) stableReason += '-temporal-next';
+  if (temporalCurrentUsed) stableReason += '-temporal-current';
   if (holdKnownEmpty) stableReason += '-hold-empty';
 
   observations.set(calibration, current);
@@ -506,6 +769,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       stableFrames: current.stableFrames,
       queueTransition: transition,
       frameGapMs: gapMs,
+      sameTypeVerticalMotion,
     },
   };
 }

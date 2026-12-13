@@ -91,6 +91,14 @@ _prediction_notice_mode() {
 	esac
 }
 
+_prediction_notice_blocked() {
+	# A far clock is only a future corner promise; an imminent clock, live or
+	# unknown hold blocks creation. Missing/broken projections stay fail-open.
+	local blocked
+	blocked=$(python3 lib/corner_notice_state.py blocked prediction 2>/dev/null) || return 1
+	[ "$blocked" = "1" ]
+}
+
 _prediction_corner_busy() {
 	# A confirmed corner slot (corner_rotation.json pending/manual_pending) or
 	# a running corner view on air (game_switch.json active.game != sorengame;
@@ -111,18 +119,16 @@ _prediction_create_context_allowed() {
 		_log "SKIP: prediction create requires a 48-game prediction window"
 		return 1
 	}
-	# A clock promised by the rotation must not be pushed out by a new
-	# prediction. ``prediction-pending`` is the post-corner window where the
-	# rotation wants the prediction first, so it bypasses only the
-	# accumulator/improvement checks (never A/B or hot streak).
+	# A far clock still leaves room for the next 48-game cycle; only an
+	# imminent clock or live/unknown hold blocks creation here.
+	# ``prediction-pending`` no longer bypasses the accumulator or improvement
+	# checks below (never A/B, candidate, or hot streak either).
 	local _notice_mode
 	_notice_mode=$(_prediction_notice_mode)
-	case "$_notice_mode" in
-	time | prediction | blocked)
+	if _prediction_notice_blocked; then
 		_log "SKIP: prediction create blocked while the next corner is announced (${_notice_mode})"
 		return 1
-		;;
-	esac
+	fi
 	# The notice is withdrawn as soon as a slot is confirmed, so also refuse
 	# while docich reports a pending slot or the corner's view as active.
 	if _prediction_corner_busy; then
@@ -150,13 +156,6 @@ _prediction_create_context_allowed() {
 		_log "SKIP: prediction create blocked while A/B candidate is pending"
 		return 1
 	}
-	if [ "$_notice_mode" = "pending" ]; then
-		# Dedicated v2 rounds count their own 48 games; an existing
-		# improvement batch or a running improvement does not make this
-		# public promise wrong. A/B and hot streak were checked above.
-		_log "prediction create allowed during the post-corner handoff"
-		return 0
-	fi
 	local improve_state_file="${IMPROVE_STATE_FILE:-${TMP_STATE_DIR}/improve_state.json}"
 	local improve_status=""
 	if [ -f "$improve_state_file" ]; then

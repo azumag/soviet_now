@@ -1730,7 +1730,7 @@ start_radio_corner_soviet() {
 	_radio_generate_and_play "$prompt_file" "$game_num" "$score" "soviet"
 }
 
-#=== 時事ニュースコーナー (jiji) ===
+#=== 時事ニュース速報 (jiji) ===
 
 _filter_unread_jiji_blocks() {
 	local jiji_tmp
@@ -1951,29 +1951,52 @@ ${jiji_recent_topics}"
 	output_rules=$(_radio_output_rules 1000 2000)
 	export _rc_time past_topics game_num score headline grounding_context
 	envsubst <"$ELOOP_LIB_DIR/prompts/radio_jiji.md" >"$prompt_file"
-	unset persona_block output_rules _rc_time past_topics grounding_context
+	unset persona_block output_rules _rc_time past_topics
 
 	local jiji_result_dir="" jiji_rc=0
-	if [ "$jiji_self_search" = true ]; then
-		jiji_result_dir=$(mktemp -d /tmp/eloop_jiji_self_XXXXXXXX)
-		export RADIO_GEN_RESULT_DIR="$jiji_result_dir"
-	fi
+	jiji_result_dir=$(mktemp -d /tmp/eloop_jiji_result_XXXXXXXX)
+	export RADIO_GEN_RESULT_DIR="$jiji_result_dir"
 	_radio_generate_and_play "$prompt_file" "$game_num" "$score" "jiji" --selected-news "$headline" || jiji_rc=$?
-	[ -n "$jiji_result_dir" ] && unset RADIO_GEN_RESULT_DIR
+	unset RADIO_GEN_RESULT_DIR
 
-	if [ "$jiji_rc" -eq 0 ] && [ -n "$jiji_result_dir" ]; then
-		local jiji_self_title=""
-		jiji_self_title=$(head -n 1 "$jiji_result_dir/selected_news.txt" 2>/dev/null | tr -d '\r')
-		if [ -z "$jiji_self_title" ]; then
-			jiji_self_title=$(head -n 1 "$jiji_result_dir/summary.txt" 2>/dev/null | tr -d '\r')
+	local jiji_archive_headline="$headline" jiji_source_mode="headline"
+	if [ "$jiji_self_search" = true ]; then
+		jiji_source_mode="self_search"
+		jiji_archive_headline=$(head -n 1 "$jiji_result_dir/selected_news.txt" 2>/dev/null | tr -d '\r')
+		if [ -z "$jiji_archive_headline" ]; then
+			jiji_archive_headline=$(head -n 1 "$jiji_result_dir/summary.txt" 2>/dev/null | tr -d '\r')
 		fi
-		if [ -n "$jiji_self_title" ] && _append_jiji_read_title "$jiji_self_title"; then
-			log "[JIJI] 自主探索の既読記録: ${jiji_self_title}"
+	fi
+
+	if [ "$jiji_rc" -eq 0 ]; then
+		if [ "$jiji_self_search" = true ]; then
+			if [ -n "$jiji_archive_headline" ] && _append_jiji_read_title "$jiji_archive_headline"; then
+				log "[JIJI] 自主探索の既読記録: ${jiji_archive_headline}"
+			else
+				log "[JIJI] 自主探索の既読記録に失敗（見出し・要約とも取得できず）"
+			fi
+		fi
+		if [ -n "$jiji_archive_headline" ]; then
+			local jiji_archive_file jiji_grounding_file
+			jiji_archive_file="${TMP_HISTORY_DIR:-tmp/history}/jiji_breaking_archive.jsonl"
+			jiji_grounding_file=$(mktemp /tmp/eloop_jiji_grounding_XXXXXXXX)
+			printf '%s' "$grounding_context" >"$jiji_grounding_file"
+			if python3 "$ELOOP_LIB_DIR/lib/jiji_breaking_archive.py" \
+				--archive "$jiji_archive_file" \
+				--headline "$jiji_archive_headline" \
+				--summary-file "$jiji_result_dir/summary.txt" \
+				--grounding-file "$jiji_grounding_file" \
+				--source-mode "$jiji_source_mode"; then
+				log "[JIJI] 速報アーカイブを記録: ${jiji_archive_headline}"
+			else
+				log "[JIJI] 速報アーカイブの記録に失敗（放送は継続）"
+			fi
+			rm -f "$jiji_grounding_file" 2>/dev/null || true
 		else
-			log "[JIJI] 自主探索の既読記録に失敗（見出し・要約とも取得できず）"
+			log "[JIJI] 速報アーカイブをスキップ（見出しなし）"
 		fi
 	fi
 	[ -n "$jiji_result_dir" ] && rm -rf "$jiji_result_dir" 2>/dev/null
-	unset headline
+	unset headline grounding_context
 	return "$jiji_rc"
 }

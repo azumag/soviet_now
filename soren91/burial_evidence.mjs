@@ -108,7 +108,7 @@ export function countLaneBurials(sim, lanes) {
 // The residual issue pattern (#605's single-piece A/B/A stack): a different-type
 // piece resting directly on top of an exposed piece that has no reachable
 // same-type partner lane at all.
-function countLoneExposedBurials(sim, pieces, lanes) {
+export function countLoneExposedBurials(sim, pieces, lanes) {
   const laneTypes = new Set(lanes.map(l => l.type));
   let buried = 0;
   for (const a of exposedPieces(pieces)) {
@@ -137,7 +137,13 @@ function emptySummary() {
     laneOpportunityTurns: 0,
     recorded: { burialTurns: 0, burialEvents: 0, loneExposedBurialTurns: 0 },
     recordedDiagnostics: { turnsWithFields: 0, burialTurns: 0, avoidedTurns: 0, agreementMismatches: 0 },
-    replay: { attempted: 0, burialTurns: 0, avoidedRecordedBurials: 0, changedX: 0, skipReasons: {} },
+    replay: {
+      attempted: 0, burialTurns: 0, avoidedRecordedBurials: 0, changedX: 0, skipReasons: {},
+      // Lone-exposed burial replay is measured on every replayable move turn,
+      // not only lane-opportunity turns, so it can be compared against
+      // recorded.loneExposedBurialTurns directly.
+      loneExposed: { attempted: 0, burialTurns: 0, avoidedRecordedBurials: 0, changedX: 0, skipReasons: {} },
+    },
     skipped: { parse: 0, notMove: 0, noDecision: 0, badPieces: 0, unusableDropPiece: 0 },
     examples: [],
   };
@@ -191,7 +197,8 @@ export function analyzeRecords(records, { replayDecide = decide, maxExamples = 5
       summary.recorded.burialEvents += recordedBurials;
       pushExample({ file: record.file, turn: record.turn, kind: 'recorded-burial', x: decision.x, type: dropped.type, buried: recordedBurials, laneTypes: [...new Set(lanes.map(l => l.type))] });
     }
-    if (countLoneExposedBurials(recordedSim, pieces, lanes) > 0) summary.recorded.loneExposedBurialTurns++;
+    const recordedLoneBurials = countLoneExposedBurials(recordedSim, pieces, lanes);
+    if (recordedLoneBurials > 0) summary.recorded.loneExposedBurialTurns++;
 
     const diag = decision.diagnostics;
     if (diag && Number.isFinite(diag.pairLaneBurials)) {
@@ -204,31 +211,61 @@ export function analyzeRecords(records, { replayDecide = decide, maxExamples = 5
       }
     }
 
+    // Counterfactual replay of the checkout's decide() on this board, computed
+    // once per move turn. Lane metrics keep their historical lane-only gating
+    // and skip accounting; lone-exposed metrics below use every replayable turn.
+    let replayOutcome = null;
+    if (replayDecide) {
+      if (certainty(state.next) < 0.5) {
+        replayOutcome = { skip: 'uncertain-current' };
+      } else {
+        try {
+          const replayed = replayDecide(state);
+          const replayDropped = normalizePiece(decisionDropPiece(state, replayed));
+          replayOutcome = replayDropped
+            ? { decision: replayed, dropped: replayDropped, sim: simulateDrop(pieces, replayDropped, replayed.x, columns) }
+            : { skip: 'unusable-drop-piece' };
+        } catch (error) {
+          replayOutcome = { skip: error?.message === 'Uncertain Soren91 current piece'
+            ? 'uncertain-current' : 'replay-error' };
+        }
+      }
+    }
+
     if (hasLane && replayDecide) {
       if (certainty(state.next) < 0.5) {
         bump(summary.replay.skipReasons, 'uncertain-current');
-        continue;
+      } else {
+        summary.replay.attempted++;
+        if (replayOutcome.skip) {
+          bump(summary.replay.skipReasons, replayOutcome.skip);
+        } else {
+          const replayBurials = countLaneBurials(replayOutcome.sim, lanes);
+          if (replayBurials > 0) {
+            summary.replay.burialTurns++;
+            pushExample({ file: record.file, turn: record.turn, kind: 'replay-burial', x: replayOutcome.decision.x, type: replayOutcome.dropped.type, buried: replayBurials });
+          } else if (recordedBurials > 0) {
+            summary.replay.avoidedRecordedBurials++;
+          }
+          if (Math.abs(replayOutcome.decision.x - decision.x) > 1e-9) summary.replay.changedX++;
+        }
       }
-      summary.replay.attempted++;
-      try {
-        const replayed = replayDecide(state);
-        const replayDropped = normalizePiece(decisionDropPiece(state, replayed));
-        if (!replayDropped) {
-          bump(summary.replay.skipReasons, 'unusable-drop-piece');
-          continue;
+    }
+
+    if (replayDecide) {
+      const lone = summary.replay.loneExposed;
+      if (replayOutcome.skip) {
+        bump(lone.skipReasons, replayOutcome.skip);
+      } else {
+        lone.attempted++;
+        const replayLoneBurials = countLoneExposedBurials(replayOutcome.sim, pieces, lanes);
+        if (replayLoneBurials > 0) {
+          lone.burialTurns++;
+          pushExample({ file: record.file, turn: record.turn, kind: 'replay-lone-exposed-burial', x: replayOutcome.decision.x, type: replayOutcome.dropped.type, buried: replayLoneBurials });
+        } else if (recordedLoneBurials > 0) {
+          lone.avoidedRecordedBurials++;
         }
-        const replaySim = simulateDrop(pieces, replayDropped, replayed.x, columns);
-        const replayBurials = countLaneBurials(replaySim, lanes);
-        if (replayBurials > 0) {
-          summary.replay.burialTurns++;
-          pushExample({ file: record.file, turn: record.turn, kind: 'replay-burial', x: replayed.x, type: replayDropped.type, buried: replayBurials });
-        } else if (recordedBurials > 0) {
-          summary.replay.avoidedRecordedBurials++;
-        }
-        if (Math.abs(replayed.x - decision.x) > 1e-9) summary.replay.changedX++;
-      } catch (error) {
-        bump(summary.replay.skipReasons, error?.message === 'Uncertain Soren91 current piece'
-          ? 'uncertain-current' : 'replay-error');
+        if (Math.abs(replayOutcome.decision.x - decision.x) > 1e-9) lone.changedX++;
       }
     }
   }

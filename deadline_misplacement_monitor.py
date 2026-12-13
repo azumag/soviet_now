@@ -230,7 +230,11 @@ def evaluate_transition(prev: dict[str, Any], curr: dict[str, Any]) -> dict[str,
     merge_improves_top = bool(
         best_merge and _num(best_merge.get("top_y")) + LOWER_EPS < actual_top
     )
-    inappropriate = bool(best_lower or merge_improves_top)
+    # Merge-only improvement is telemetry, not evidence of a safe placement:
+    # the observed merge alternatives can still cross the deadline (docich#6474).
+    # Keep this monitor aligned with the audit gate: only a different-x landing
+    # estimate inside the deadline makes the actual placement inappropriate.
+    inappropriate = bool(best_lower)
     return {
         "kind": "deadline_misplacement_check",
         "status": "inappropriate" if inappropriate else "appropriate",

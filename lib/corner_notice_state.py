@@ -1,11 +1,14 @@
 """Read docich's corner state for Soren's prediction/improvement gates.
 
-The corner rotation publishes ``next_corner.json`` next to its ledger. While a
-clock is promised there, the 48-game prediction must not start: its corner
-boundary would hold the announced corner back and make the clock a lie. After a
-corner the rotation may publish ``hold="prediction-pending"`` so the next
-prediction starts before a new clock is promised, and while the prediction is
-in flight it publishes ``hold="prediction"`` plus the round's remaining games.
+The corner rotation publishes ``next_corner.json`` next to its ledger. A far
+clock does not by itself block a new 48-game prediction: after a corner the
+next improvement cycle may legitimately start while there is still time to
+finish it. Only a clock due within :data:`LEAD_SECONDS`, a confirmed/running
+corner, or a live/unknown prediction hold blocks creation. After a corner the
+rotation may publish ``hold="prediction-pending"`` so the next prediction can
+start once the normal accumulator/improvement gates are clean, and while the
+prediction is in flight it publishes ``hold="prediction"`` plus the round's
+remaining games.
 
 While a corner actually runs, ``game_switch.json`` names its view (for example
 ``paper-view``) and no ``next_corner.json`` is out. A new prediction must wait
@@ -252,15 +255,26 @@ def corner_pending(state_dir=None, *, now=None) -> bool:
 def prediction_blocked(state_dir=None, *, now=None) -> bool:
     """True when a new 48-game prediction must not start.
 
-    ``pending`` is the one held notice state that permits a start: the rotation
-    wants the next prediction to begin before it promises another clock.
-    ``clear`` keeps the existing prediction gates in the worker/script. A
-    running corner (``corner_active``) or a confirmed slot that has not started
-    yet (``corner_pending``) always blocks, including during that notice hold.
+    A far ``mode == "time"`` notice is only a future clock and does not block
+    creation; this lets a post-corner cycle recover after improvement resets
+    the accumulator. The same notice blocks once it is due within
+    :data:`LEAD_SECONDS`. ``prediction-pending`` does not bypass the normal
+    accumulator/improvement checks in the callers, but the hold itself is the
+    post-corner handoff and is not a blocker. ``prediction`` and unknown holds
+    fail closed. A running or confirmed corner always blocks.
     """
     if corner_active(state_dir) or corner_pending(state_dir, now=now):
         return True
-    return mode(state_dir, now=now) not in ("clear", "pending")
+    notice = load(state_dir, now=now)
+    if notice is None:
+        return False
+    hold = notice["hold"]
+    if hold == "prediction-pending":
+        return False
+    if hold is not None:
+        return True
+    now_value = time.time() if now is None else float(now)
+    return float(notice["due_at"]) - now_value <= LEAD_SECONDS
 
 
 def improvement_blocked(state_dir=None, *, now=None) -> bool:

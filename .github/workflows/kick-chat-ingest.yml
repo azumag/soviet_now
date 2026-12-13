@@ -6,6 +6,9 @@ on:
       - '.node-version'
       - 'package*.json'
       - 'kick_chat_daemon.mjs'
+      - 'kick_chat.sh'
+      - 'show_status.sh'
+      - 'lib/kick_daemon_state.py'
       - 'tests/test_kick_chat_daemon.mjs'
       - '.github/workflows/kick-chat-ingest.yml'
   push:
@@ -14,6 +17,9 @@ on:
       - '.node-version'
       - 'package*.json'
       - 'kick_chat_daemon.mjs'
+      - 'kick_chat.sh'
+      - 'show_status.sh'
+      - 'lib/kick_daemon_state.py'
       - 'tests/test_kick_chat_daemon.mjs'
       - '.github/workflows/kick-chat-ingest.yml'
 
@@ -33,5 +39,7 @@ jobs:
           node-version-file: '.node-version'
           cache: 'npm'
           cache-dependency-path: package-lock.json
+      - name: Install zsh for show_status.sh coverage
+        run: sudo apt-get update && sudo apt-get install -y zsh
       - run: node --check kick_chat_daemon.mjs
       - run: node tests/test_kick_chat_daemon.mjs

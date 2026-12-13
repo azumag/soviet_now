@@ -22,8 +22,13 @@ st = json.load(open(p, encoding="utf-8"))
 # setdefault にして、明示的な将来の opt-out / migration を上書きしない。
 st.setdefault("confirmation_required", True)
 st.setdefault("confirmation_version", 1)
+# issue #866: v2 = 厳格 verified_improvement に加えて direction_confirmed
+# (確認標本の方向再現: mean>0 かつ片側 sign-flip p<=0.10) を記録する。
+# 旧 state は version 未記録/1 のまま測定しない (契約を途中変更しない)。
+st.setdefault("confirmation_rule_version", 2)
 st.setdefault("confirmation_phase", "selection")
 st.setdefault("verified_improvement", False)
+st.setdefault("direction_confirmed", False)
 st.setdefault("selection_started_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
 tmp = p + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
@@ -46,6 +51,50 @@ if value == "1":
 else:
     st.pop("confirmation_passed_at", None)
     st.pop("confirmation_reason", None)
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(st, fh, ensure_ascii=False, indent=1)
+os.replace(tmp, p)
+PY
+}
+
+_ab_confirmation_repo_root() {
+	echo "${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+}
+
+# issue #866: confirmation 標本の方向再現を direction_confirmed として記録する。
+# verified_improvement (両標本 ADOPT) の厳格契約とは別フィールド。測定は
+# tools/ab_direction.py に委譲し、失敗時はフィールドを立てずに進む (fail-open
+# でなく未測定のまま — verified 側の判定は変えない)。
+_ab_confirmation_record_direction() {
+	[ -f "$AB_STATE_FILE" ] || return 0
+	local rulev phase
+	rulev=$(_ab_state_get confirmation_rule_version)
+	case "$rulev" in "" | 0 | 1) return 0 ;; esac
+	phase=$(_ab_state_get confirmation_phase)
+	[ "$phase" = "confirmation" ] || return 0
+	local out
+	out=$(python3 "$(_ab_confirmation_repo_root)/tools/ab_direction.py" \
+		--games "$AB_GAMES_FILE" --state "$AB_STATE_FILE" --json 2>/dev/null) || {
+		log "[AB-CONFIRM] direction 測定失敗 → direction_confirmed は未測定のまま"
+		return 0
+	}
+	[ -n "$out" ] || return 0
+	python3 - "$AB_STATE_FILE" "$out" <<'PY' || true
+import json, os, sys, time
+p, raw = sys.argv[1:3]
+st = json.load(open(p, encoding="utf-8"))
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.exit(0)
+st["direction_confirmed"] = bool(d.get("direction_confirmed"))
+st["direction_evaluated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+st["direction_detail"] = {
+    "k": d.get("k"), "mean_diff": d.get("mean_diff"),
+    "p_direction": d.get("p_direction"), "threshold": d.get("threshold"),
+    "primary": d.get("primary"), "rule_version": d.get("rule_version"),
+}
 tmp = p + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(st, fh, ensure_ascii=False, indent=1)
@@ -88,6 +137,7 @@ st.update({
     "selection_games_file": os.path.basename(selection_file),
     "games_recorded": 0,
     "verified_improvement": False,
+    "direction_confirmed": False,
 })
 tmp = p + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
@@ -139,7 +189,17 @@ _ab_finish() {
 		return 1
 	fi
 	local winner="$1" reason="${2:-}" required phase rc
-	if [ "$winner" != "B" ] || [ ! -f "$AB_STATE_FILE" ]; then
+	if [ ! -f "$AB_STATE_FILE" ]; then
+		_ab_finish_without_confirmation "$@"
+		return $?
+	fi
+	# issue #866: confirmation phase の終了 (A/B どちらの勝者でも) で方向再現を
+	# 記録してから既存 finish へ渡す。selection phase の A 終了は対象外。
+	phase=$(_ab_state_get confirmation_phase)
+	if [ "$phase" = "confirmation" ]; then
+		_ab_confirmation_record_direction || true
+	fi
+	if [ "$winner" != "B" ]; then
 		_ab_finish_without_confirmation "$@"
 		return $?
 	fi

@@ -1273,7 +1273,8 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertNotIn("--max-refills", parallel)
         self.assertIn('job_id = f"cand-{index + 1}" if generation <= 0 else f"cand-{index + 1}-r{generation + 1}"', parallel)
         self.assertIn("candidate = run_perturb(args, index, session_dir, generation)", parallel)
-        self.assertIn("with ThreadPoolExecutor(max_workers=args.jobs) as pool", parallel)
+        self.assertIn("with ThreadPoolExecutor(max_workers=args.max_workers) as pool", parallel)
+        self.assertIn('parser.add_argument("--max-workers", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_MAX_WORKERS"), 1))', parallel)
 
     def test_wildcard_parallel_cull_rechecks_after_minimum_games(self):
         """cull-after-games 以降は閾値ぴったりの1回だけでなく各ゲーム後に再判定する。"""
@@ -2024,10 +2025,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('use_system_chrome not in {"0", "1"}', parallel)
         self.assertIn("not explicit_chrome_path", parallel)
         self.assertIn('env["SOREN_CHROME_APP_PATH"] = chrome_app_path', parallel)
-        self.assertIn('os.environ.get("WILDCARD_PARALLEL_OBS_BROWSER_SOURCES", "1")', parallel)
         self.assertIn('[ "${POST_IMPROVE_PARAM_PARALLEL_ENABLED:-0}" = "1" ] || return 0', (REPO_ROOT / "eloop_improve.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_WINDOW_SOURCES="${WILDCARD_PARALLEL_OBS_WINDOW_SOURCES:-0}"', (REPO_ROOT / "eloop_improve.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_BROWSER_SOURCES="${WILDCARD_PARALLEL_OBS_BROWSER_SOURCES:-0}"', (REPO_ROOT / "eloop_improve.sh").read_text())
 
     def test_post_improve_param_parallel_blocks_main_and_respects_small_jobs(self):
         """post-improve 追加試行は改善扱いで本線を止める（条件付き挙動は実装に従う）。"""
@@ -2190,55 +2188,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
             self.assertTrue(newest.exists())
             self.assertTrue(ignored.exists())
 
-    def test_wildcard_parallel_overlay_uses_window_capture_tiles_not_embedded_previews(self):
-        """候補のライブ画面は OBS window-capture タイルで出す。overlay 自身は画面を
-        <img> 埋め込みしない（タイルは上位レイヤーなので埋め込み画像は隠れてしまう）。"""
-        parallel = (REPO_ROOT / "wildcard_parallel.py").read_text()
-        # live候補画面は OBS の window-capture source として strip の下に並べる
-        self.assertIn("def maybe_show_obs_candidate_source", parallel)
-        self.assertIn("obs_window_capture_source.sh", parallel)
-        # overlay HTML は screenshot を <img> 埋め込みしない（タイルに隠れるため）
-        self.assertNotIn('<img class="preview live-preview"', parallel)
-        self.assertNotIn('class="preview live-preview"', parallel)
 
-    def test_wildcard_parallel_cleanup_hides_obs_candidate_sources(self):
-        """OBSクラッシュ後も候補window-capture sourceをcleanupで非表示に戻す。"""
-        import wildcard_parallel
-
-        with tempfile.TemporaryDirectory() as td:
-            status = Path(td) / "status.json"
-            status.write_text(
-                json.dumps(
-                    {
-                        "params": {"jobs": 2},
-                        "candidates": [
-                            {"index": 0, "status": "accepted"},
-                            {"index": 5, "status": "running"},
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            calls = []
-
-            def fake_run(cmd, **kwargs):
-                calls.append((cmd, kwargs))
-                return subprocess.CompletedProcess(cmd, 0)
-
-            with mock.patch.object(wildcard_parallel.subprocess, "run", side_effect=fake_run):
-                with mock.patch.dict(
-                    os.environ,
-                    {
-                        "WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX": "wpCand",
-                        "WILDCARD_PARALLEL_OBS_CLEANUP_TIMEOUT_MS": "1200",
-                    },
-                    clear=False,
-                ):
-                    sources = wildcard_parallel.hide_wildcard_candidate_obs_sources(status, jobs=3, reason="test")
-
-            self.assertEqual([f"wpCand{i}" for i in range(1, 7)], sources)
-            self.assertEqual(["./obs_control.sh", "hide", "soren", *sources], calls[0][0])
-            self.assertEqual("1200", calls[0][1]["env"]["OBS_WEBSOCKET_TIMEOUT_MS"])
 
     def test_candidate_window_title_reaps_blank_tabs_for_obs_capture(self):
         """候補窓が OBS window-capture で映らない("target window not found") 根因は、
@@ -2576,37 +2526,6 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('export WILDCARD_PARALLEL_INFRA_CIRCUIT_MAX_SAME="${WILDCARD_PARALLEL_INFRA_CIRCUIT_MAX_SAME:-3}"', config)
         self.assertIn('"infra_circuit_open"', status)
 
-    def test_obs_control_supports_wildcard_parallel_transform(self):
-        """OBS helper は wildcardParallelOverlay を表示し、候補6面を3列x2行に配置できる。"""
-        eloop = (REPO_ROOT / "eloop_improve.sh").read_text()
-        parallel = (REPO_ROOT / "wildcard_parallel.py").read_text()
-        self.assertIn("wildcard_parallel_obs_show", eloop)
-        self.assertIn("wildcardParallelOverlay", eloop)
-        self.assertIn('WILDCARD_PARALLEL_OVERLAY_TITLE="POST-IMPROVE PARAM TUNING"', eloop)
-        self.assertIn("wildcardParallelCand", eloop)
-        self.assertIn("wildcardParallelCand", parallel)
-        self.assertIn('WILDCARD_PARALLEL_OBS_CANDIDATE_COLS', parallel)
-        self.assertIn("OBS_BOUNDS_SCALE_OUTER", parallel)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_W", eloop)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE", eloop)
-        self.assertIn("export WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE", eloop)
-        self.assertIn('candidate.index % cols', parallel)
-        self.assertIn('candidate.index // cols', parallel)
-        self.assertIn("本線は見えない裏で進ませない", loop := (REPO_ROOT / "soren_loop.sh").read_text())
-        self.assertIn("OBS_WINDOW_AUDIO_SOURCE", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn("OBS_WINDOW_AUDIO_SOURCE_ENABLED=0", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn("OBS_WINDOW_CAPTURE_AUDIO=0", (REPO_ROOT / "soren91_control.sh").read_text())
-        self.assertIn('export WILDCARD_PARALLEL_OBS_WINDOW_SOURCES="${WILDCARD_PARALLEL_OBS_WINDOW_SOURCES:-0}"', eloop)
-        self.assertIn('"./obs_control.sh", "transform", scene, source', parallel)
-        self.assertIn("hide:\"$hide_sources,", eloop)
-        self.assertIn('hide_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"', eloop)
-        self.assertIn('show:"$overlay" hide:"$hide_sources,$cand_sources"', eloop)
-        self.assertNotIn('show:"$overlay","$status_source","$show_status_source"', eloop)
-        self.assertIn("wildcard_parallel_obs_restore", eloop)
-        self.assertIn('hide:"$overlay,$cand_sources"', eloop)
-        self.assertIn('show_sources="$dashboard_source,$status_source,$show_status_source,$improve_source"', eloop)
-        self.assertIn('"${STATUS_OVERLAY_OBS_X:-24}" "${STATUS_OVERLAY_OBS_Y:-300}"', eloop)
-        self.assertIn('"${SHOW_STATUS_OVERLAY_OBS_X:-1448}" "${SHOW_STATUS_OVERLAY_OBS_Y:-300}"', eloop)
 
     def test_chrome_launch_serialized_cross_process(self):
         """全プロセスのChrome-for-Testing起動は単一ファイルロックで直列化される。
@@ -3663,9 +3582,7 @@ class TestDashboardGameoverDisplay(unittest.TestCase):
     def test_gameover_dashboard_show_is_synchronous_and_held_briefly(self):
         eloop = (REPO_ROOT / "eloop.sh").read_text()
         self.assertIn("./generate_dashboard.sh GAMEOVER", eloop)
-        self.assertIn("DASHBOARD_GAMEOVER_HOLD_SEC", eloop)
-        self.assertIn("sleep \"$_dashboard_hold_sec\"", eloop)
-        self.assertNotIn("obs_control.sh show \"${OBS_DASHBOARD_SCENE:-soren}\" \"${OBS_DASHBOARD_SOURCE:-dashboard}\" >/dev/null 2>&1 &", eloop)
+        self.assertNotIn("OBS_DASHBOARD_VISIBILITY_ENABLED", eloop)
 
 
 # --- Comment reply depth -------------------------------------------------------
@@ -8390,9 +8307,7 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn(".toast.chat .body", generator)
         self.assertIn("font-size: 22px", generator)
         self.assertIn("$CODEX_WORK_OVERLAY_STATE_FILE", notify)
-        self.assertIn("./obs_control.sh stack", notify)
         self.assertIn("generate_event_overlay.py", indicator)
-        self.assertIn("./obs_control.sh stack", indicator)
         self.assertIn("eventOverlay", agents)
         self.assertIn("./codex_work_indicator.sh start", agents)
         self.assertIn("./codex_work_indicator.sh stop", agents)
@@ -8401,8 +8316,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn('_w_text="${_w_body:-$_w_title}"', indicator)
         self.assertNotIn('現在、%sの作業を進めています', indicator)
         self.assertNotIn('詳細は「%s」です', indicator)
-        self.assertNotIn("./obs_control.sh show soren systemMsg", agents)
-        self.assertNotIn("./obs_control.sh hide soren systemMsg", agents)
 
     def test_game_result_overlay_title_includes_cycle_progress(self):
         eloop = (REPO_ROOT / "eloop.sh").read_text()
@@ -8437,9 +8350,7 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("improve_overlay.html", config)
         self.assertIn("_improve_overlay_show", improve)
         self.assertIn("_improve_overlay_watch_start", improve)
-        self.assertIn('obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE"', improve)
         self.assertIn("generate_improve_overlay.sh watch", improve)
-        self.assertIn('obs_control.sh show soren "$IMPROVE_OVERLAY_SOURCE"', monitor)
         self.assertIn("generate_improve_overlay.sh once", monitor)
         self.assertIn("meta http-equiv=\"refresh\"", overlay)
         self.assertIn("IMPROVE_AI_LOG_FILE", overlay)
@@ -8499,12 +8410,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("[ -f .env ] && set -a && . ./.env && set +a", overlay)
         self.assertIn("ansi_to_html", overlay)
         self.assertIn("STATUS_OVERLAY_RAW", overlay)
-        self.assertIn("obs_browser_source.sh ensure", overlay)
-        self.assertIn("apply_obs_transform", overlay)
-        self.assertIn("SetSceneItemTransform", overlay)
-        self.assertIn("OBS_BOUNDS_NONE", overlay)
-        self.assertIn("transformed:", overlay)
-        self.assertIn('${STATUS_OVERLAY_OBS_TRANSFORM_ENABLED:-0}" = "force"', overlay)
         self.assertIn("status_overlay_watch.pid", overlay)
         self.assertIn("status_overlay.log", overlay)
         self.assertIn("soren_status_overlay", overlay)
@@ -8513,7 +8418,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("tmux kill-session", overlay)
         self.assertIn("nohup", overlay)
         self.assertIn("start [interval_sec]", overlay)
-        self.assertIn("stop|ensure-obs", overlay)
         self.assertIn("width: {html.escape(width)}px", overlay)
         self.assertIn("height: {html.escape(height)}px", overlay)
         self.assertIn("--html-once", status_g)
@@ -8628,7 +8532,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("SHOW_STATUS_NO_FLICKER=1 ./show_status.sh --once", overlay)
         self.assertIn("SHOW_STATUS_OVERLAY_RAW", overlay)
         self.assertIn("ansi_to_html", overlay)
-        self.assertIn("obs_browser_source.sh ensure", overlay)
         self.assertIn("show_status_overlay_watch.pid", overlay)
         self.assertIn("show_status_overlay.log", overlay)
         self.assertIn("soren_show_status_overlay", overlay)
@@ -8637,7 +8540,6 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn("tmux kill-session", overlay)
         self.assertIn("nohup", overlay)
         self.assertIn("start [interval_sec]", overlay)
-        self.assertIn("stop|ensure-obs", overlay)
         self.assertIn("width: {html.escape(width)}px", overlay)
         self.assertIn("height: {html.escape(height)}px", overlay)
         self.assertIn("--html-once", status)
@@ -8651,28 +8553,6 @@ class TestImproveOverlay(unittest.TestCase):
 # --- soren91 process launch ---------------------------------------------------
 
 class TestSoren91RunnerLaunch(unittest.TestCase):
-    def test_soren91_layout_switch_uses_status_overlays_instead_of_old_console_sources(self):
-        control = (REPO_ROOT / "soren91_control.sh").read_text()
-
-        self.assertIn("${SOREN91_OBS_SOURCE:-}", control)
-        self.assertIn('if [ -n "$SOREN91_OBS_INPUT_NAME" ] && [ "$SOREN91_OBS_INPUT_NAME" != "$game_source" ]; then', control)
-        self.assertIn('SOREN_GAME_OBS_SOURCE', control)
-        self.assertIn('SOREN_OBS_GAME_SOURCE_NAME:-sorengame', control)
-        self.assertIn("obs_window_capture_source.sh", control)
-        self.assertIn("'91人対戦|ソ連ゲーム91'", control)
-        self.assertIn("'Unity WebGL Player \\| soren-game'", control)
-        self.assertIn('china_show_sources="$game_source,$china_show_sources"', control)
-        self.assertIn("${STATUS_OVERLAY_SOURCE:-statsOverlay}", control)
-        self.assertIn("${SHOW_STATUS_OVERLAY_SOURCE:-opsOverlay}", control)
-        self.assertIn("${OBS_DASHBOARD_SOURCE:-dashboard}", control)
-        self.assertIn('meriken_show_sources="$meriken_show_sources,$game_source"', control)
-        self.assertIn('[ "$SOREN91_OBS_INPUT_NAME" != "$game_source" ]', control)
-        self.assertIn('show:"$meriken_show_sources" $s91_show_op hide:"$meriken_hide_sources"', control)
-        self.assertNotIn('meriken_hide_sources="$game_source,$meriken_hide_sources"', control)
-        self.assertIn('show:"$status_source","$show_status_source","$china_show_sources" $s91_hide_op', control)
-        self.assertIn("改善中も stats/ops は監視用に維持", control)
-        self.assertNotIn("hide:console1,console2", control)
-        self.assertNotIn("show:console1,console2", control)
 
     def test_soren91_start_prefers_tmux_tty_runner(self):
         control = (REPO_ROOT / "soren91_control.sh").read_text()
@@ -8839,12 +8719,6 @@ class TestSoren91RunnerLaunch(unittest.TestCase):
         self.assertIn("await waitForCdpHttp(CDP_PORT);", local)
         self.assertIn("launchPersistentContextWithoutFocus(USER_DATA_DIR, launchArgs)", local)
         self.assertIn("args: launchArgs", local)
-        # The OBS game capture must bind ONLY to the "Google Chrome for Testing"
-        # window, never the user's personal "[Google Chrome]" (commit 7fd2ad123
-        # "never bind OBS game capture to personal Chrome"). The old permissive
-        # /\[Google Chrome(?: for Testing)?\]/ matched both and is forbidden.
-        self.assertIn(r"/\[Google Chrome for Testing\]/", local)
-        self.assertNotIn("Google Chrome(?: for Testing)?", local)
         self.assertNotIn(".bringToFront()", local)
         self.assertIn("SOREN_BROWSER_TAB_ACTIVATE:-0", (REPO_ROOT / "monitor_improve_runtime.sh").read_text())
         self.assertIn("skip_no_focus", (REPO_ROOT / "monitor_improve_runtime.sh").read_text())
@@ -10204,8 +10078,8 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         self.assertFalse(event["has_lower_alternative"])
         self.assertIsNone(event["best_merge_alternative"])
 
-    def test_deadline_monitor_still_flags_merge_alternative_at_different_x(self):
-        """別xの併合機会(実topより低い)は引き続き inappropriate にする。"""
+    def test_deadline_monitor_merge_alternative_at_different_x_is_telemetry_only(self):
+        """別xの併合機会(実topより低い)でも、締切内着地代替が無ければ inappropriate にしない。"""
         import deadline_misplacement_monitor as monitor
 
         prev = {
@@ -10240,7 +10114,7 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         event = monitor.evaluate_transition(prev, curr)
 
         self.assertIsNotNone(event)
-        self.assertEqual(event["status"], "inappropriate")
+        self.assertEqual(event["status"], "appropriate")
         self.assertTrue(event["has_merge_alternative"])
         self.assertTrue(event["merge_alternative_improves_top"])
         self.assertFalse(event["has_lower_alternative"])
@@ -13391,7 +13265,7 @@ PY
             runtime.index('rm -rf "$runtime_dir"'),
         )
 
-    def test_wildcard_parallel_obs_restores_after_nonzero_exit(self):
+    def test_wildcard_parallel_display_restores_after_nonzero_exit(self):
         improve = (REPO_ROOT / "eloop_improve.sh").read_text()
 
         self.assertIn("wildcard_parallel_restore_on_exit()", improve)
@@ -15167,6 +15041,403 @@ class TestDeadlineMonitorSnapshots943(unittest.TestCase):
         self.assertEqual(snapshot[1]["rx"], 0.4)
         self.assertEqual(snapshot[1]["ry"], 0.5)
         self.assertEqual(snapshot[1]["angle"], 12.3)
+
+
+class TestWildcardParallelLinuxRuntime(unittest.TestCase):
+    def test_jobs3_max_workers1_runs_simulated_candidates_sequentially_without_obs(self):
+        """--jobs は候補数、--max-workers は同時 Chromium 起動数として分離される。
+        3候補を simulate で完走させても active worker は常に1、既定では OBS helper を
+        一度も起動せず、status JSON は最終状態まで更新される。"""
+        import threading
+        import wildcard_parallel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session_root = root / "sessions"
+            status_file = root / "state" / "wildcard_parallel_status.json"
+            html_file = root / "state" / "wildcard_parallel_overlay.html"
+            result_file = root / "result.json"
+            session_root.mkdir()
+            active = 0
+            max_active = 0
+            completed: list[str] = []
+            active_lock = threading.Lock()
+            subprocess_calls = []
+
+            def fake_run_perturb(args, index, session_dir, generation=0):
+                return wildcard_parallel.CandidateResult(
+                    job_id=f"candidate-{index}-{generation}",
+                    index=index,
+                    workdir=session_dir / f"candidate-{index}",
+                    strategy_path=session_dir / f"candidate-{index}" / "strategy.py",
+                    status="pending",
+                    generation=generation,
+                )
+
+            def fake_evaluate_simulated(candidate, args, session_dir):
+                nonlocal active, max_active
+                with active_lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    time.sleep(0.03)
+                    candidate.status = "accepted"
+                    candidate.scores = [1000 + candidate.index]
+                    candidate.raw_scores = list(candidate.scores)
+                    candidate.eval_scores = list(candidate.scores)
+                    candidate.game_results = [{"score": candidate.scores[0], "final_types": [12]}]
+                    wildcard_parallel.update_candidate_metrics(candidate)
+                    return candidate
+                finally:
+                    with active_lock:
+                        active -= 1
+                        completed.append(candidate.job_id)
+
+            def fake_run(cmd, **kwargs):
+                subprocess_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            argv = [
+                "wildcard_parallel.py",
+                "--jobs", "3",
+                "--max-workers", "1",
+                "--games", "1",
+                "--evaluate-mode", "simulate",
+                "--seed", "123",
+                "--max-runtime-sec", "0",
+                "--session-root", str(session_root),
+                "--status-file", str(status_file),
+                "--html-file", str(html_file),
+                "--result-file", str(result_file),
+            ]
+            patches = [
+                mock.patch.object(wildcard_parallel, "run_perturb", side_effect=fake_run_perturb),
+                mock.patch.object(wildcard_parallel, "evaluate_simulated", side_effect=fake_evaluate_simulated),
+                mock.patch.object(wildcard_parallel, "load_score_baseline", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_server_ports", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_chrome_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_session_dirs", return_value=None),
+                mock.patch.object(wildcard_parallel, "append_failure_summary", return_value=None),
+                mock.patch.object(wildcard_parallel.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.dict(os.environ, {"WILDCARD_PARALLEL_OBS_ENABLED": "0"}, clear=False),
+            ]
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+                rc = wildcard_parallel.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(max_active, 1)
+            self.assertEqual(len(completed), 3)
+            self.assertEqual(len(set(completed)), 3)
+            self.assertEqual(subprocess_calls, [])
+            status = json.loads(status_file.read_text(encoding="utf-8"))
+            self.assertEqual(status.get("phase"), "won")
+            self.assertEqual((status.get("params") or {}).get("jobs"), 3)
+            self.assertEqual((status.get("params") or {}).get("max_workers"), 1)
+            result = json.loads(result_file.read_text(encoding="utf-8"))
+            self.assertTrue(result.get("ok"))
+
+    def test_serialized_real_mode_gives_every_initial_candidate_a_turn_before_refills(self):
+        """max_workers<jobs では先頭slotの再生成が後続候補の初回評価を飢餓させない。"""
+        import wildcard_parallel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session_root = root / "sessions"
+            session_root.mkdir()
+            events: list[tuple[int, int]] = []
+
+            def fake_run_perturb(args, index, session_dir, generation=0):
+                return wildcard_parallel.CandidateResult(
+                    job_id=f"candidate-{index}-{generation}",
+                    index=index,
+                    workdir=session_dir / f"candidate-{index}-{generation}",
+                    strategy_path=session_dir / f"candidate-{index}-{generation}" / "strategy.py",
+                    status="pending",
+                    generation=generation,
+                )
+
+            def fake_evaluate_real(candidate, args, session_dir, progress_callback=None, slot_runtime=None):
+                events.append((candidate.index, candidate.generation))
+                if candidate.generation == 0:
+                    candidate.status = "culled"
+                    candidate.error = "weak first candidate"
+                    return candidate
+                candidate.status = "accepted"
+                candidate.scores = [1200 + candidate.index]
+                candidate.raw_scores = list(candidate.scores)
+                candidate.eval_scores = list(candidate.scores)
+                candidate.game_results = [{"score": candidate.scores[0], "final_types": [12]}]
+                wildcard_parallel.update_candidate_metrics(candidate)
+                return candidate
+
+            argv = [
+                "wildcard_parallel.py",
+                "--jobs", "3",
+                "--max-workers", "1",
+                "--games", "1",
+                "--evaluate-mode", "real",
+                "--seed", "123",
+                "--max-runtime-sec", "0",
+                "--session-root", str(session_root),
+                "--status-file", str(root / "state" / "status.json"),
+                "--html-file", str(root / "state" / "overlay.html"),
+                "--result-file", str(root / "result.json"),
+            ]
+            patches = [
+                mock.patch.object(wildcard_parallel, "run_perturb", side_effect=fake_run_perturb),
+                mock.patch.object(wildcard_parallel, "evaluate_real", side_effect=fake_evaluate_real),
+                mock.patch.object(wildcard_parallel, "load_score_baseline", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_server_ports", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_chrome_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_session_dirs", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_chrome_profile_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "append_failure_summary", return_value=None),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.dict(os.environ, {"WILDCARD_PARALLEL_OBS_ENABLED": "0"}, clear=False),
+            ]
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+                rc = wildcard_parallel.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(events), 6)
+            self.assertEqual({index for index, generation in events[:3]}, {0, 1, 2})
+            self.assertTrue(all(generation == 0 for _, generation in events[:3]))
+            self.assertEqual({index for index, generation in events[3:]}, {0, 1, 2})
+            self.assertTrue(all(generation == 1 for _, generation in events[3:]))
+
+    def test_serialized_relaunch_budget_survives_cull_refill_rounds(self):
+        """起動再試行上限はslot単位で、culled後の外部補充を跨いでもリセットしない。"""
+        import wildcard_parallel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            session_root = root / "sessions"
+            session_root.mkdir()
+            events: list[tuple[int, int]] = []
+
+            def fake_run_perturb(args, index, session_dir, generation=0):
+                return wildcard_parallel.CandidateResult(
+                    job_id=f"candidate-{index}-{generation}",
+                    index=index,
+                    workdir=session_dir / f"candidate-{index}-{generation}",
+                    strategy_path=session_dir / f"candidate-{index}-{generation}" / "strategy.py",
+                    status="pending",
+                    generation=generation,
+                )
+
+            def fake_evaluate_real(candidate, args, session_dir, progress_callback=None, slot_runtime=None):
+                events.append((candidate.index, candidate.generation))
+                if candidate.generation == 1:
+                    candidate.status = "culled"
+                    candidate.error = "weak after relaunch"
+                else:
+                    candidate.status = "failed"
+                    candidate.error = "cdp transient launch failure"
+                return candidate
+
+            argv = [
+                "wildcard_parallel.py", "--jobs", "2", "--max-workers", "1",
+                "--games", "1", "--evaluate-mode", "real", "--seed", "123",
+                "--max-runtime-sec", "0", "--session-root", str(session_root),
+                "--status-file", str(root / "state" / "status.json"),
+                "--html-file", str(root / "state" / "overlay.html"),
+                "--result-file", str(root / "result.json"),
+            ]
+            patches = [
+                mock.patch.object(wildcard_parallel, "run_perturb", side_effect=fake_run_perturb),
+                mock.patch.object(wildcard_parallel, "evaluate_real", side_effect=fake_evaluate_real),
+                mock.patch.object(wildcard_parallel, "load_score_baseline", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_server_ports", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_chrome_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_wildcard_session_dirs", return_value=None),
+                mock.patch.object(wildcard_parallel, "cleanup_chrome_profile_processes", return_value=None),
+                mock.patch.object(wildcard_parallel, "append_failure_summary", return_value=None),
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.dict(os.environ, {
+                    "WILDCARD_PARALLEL_OBS_ENABLED": "0",
+                    "WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES": "1",
+                }, clear=False),
+            ]
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
+                wildcard_parallel.main()
+
+            for index in (0, 1):
+                generations = [generation for event_index, generation in events if event_index == index]
+                self.assertNotIn(3, generations)
+                self.assertLessEqual(len(generations), 3)
+
+
+    def test_bridge_failure_detail_prioritizes_fatal_lines_and_preserves_stderr(self):
+        """末尾切り詰めで落ちる FATAL/CHECK/SIGTRAP 行を優先抽出し、stderr を保全する。"""
+        import wildcard_parallel
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            workdir = root / "wildcard_parallel" / "slot-1"
+            tmp = workdir / "tmp"
+            tmp.mkdir(parents=True)
+            fatal = "[1200:1200:1205/000000.000:FATAL:zygote_host_impl_linux.cc(123)] No usable sandbox"
+            (tmp / "soviet_local.stderr.log").write_text(
+                "boot noise\n" + fatal + "\n" + ("post crash noise\n" * 120) + "SIGTRAP received\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(wildcard_parallel, "REPO_ROOT", repo):
+                detail = wildcard_parallel.bridge_failure_detail(workdir, rc=1)
+                archive_dir = repo / "logs" / "wildcard_bridge_stderr"
+                archives = list(archive_dir.glob("*.log"))
+
+            self.assertIn(fatal, detail)
+            self.assertIn("SIGTRAP received", detail)
+            self.assertIn("stderr_archive:", detail)
+            self.assertEqual(len(archives), 1)
+            self.assertIn(fatal, archives[0].read_text(encoding="utf-8"))
+            self.assertLess(detail.index(fatal), detail.index("stderr_archive:"))
+
+            failures_log = root / "wildcard_failures.jsonl"
+            long_error = "bridge exited rc=1 | stderr: priority: " + fatal + " ; " + ("noise " * 160)
+            with mock.patch.object(wildcard_parallel, "FAILURES_LOG_FILE", failures_log):
+                wildcard_parallel.append_failure_summary(
+                    {
+                        "ok": False,
+                        "reason": "infra_failed",
+                        "candidates": [{"job_id": "candidate", "status": "failed", "error": long_error, "scores": []}],
+                    }
+                )
+            logged = json.loads(failures_log.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertIn(fatal, logged["failures"][0]["error"])
+            self.assertGreater(len(logged["failures"][0]["error"]), 300)
+
+    def test_stop_process_waits_for_bridge_reap_before_next_slot(self):
+        """max_workers=1 の直列性に依存せず、bridge process 自体は回収済みで返る。"""
+        import wildcard_parallel
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            wildcard_parallel.stop_process(proc)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3)
+
+
+
+
+class TestRollbackTerminalAnchorProtection(unittest.TestCase):
+    def test_terminal_anchor_survives_rejected_recompute_until_control_changes(self):
+        """rollback episode の exhausted/rebaseline anchor は同じ control が live の間、
+        rejected 記録や旧rollingだけで別anchorへ置き換わらない。control変更後は再計算できる。"""
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            rs_file = td / "rolling_scores.json"
+            anchor_file = td / "best_strategy_anchor.json"
+            archive_dir = td / "by_hash"
+            archive_dir.mkdir()
+            rejected_file = td / "rejected.txt"
+            beh_file = td / "behavior_signatures.json"
+            tabu_file = td / "tabu.jsonl"
+            last_anchor_change_file = td / "last_anchor_change.md"
+            rs_file.write_text(json.dumps({
+                "control": {"scores": [1000] * 24, "games_total": 24, "_recent_archives": []},
+                "other": {"scores": [1100] * 24, "games_total": 24, "_recent_archives": []},
+            }))
+            for name in ("control", "other"):
+                (archive_dir / f"{name}.py").write_text("# --- BEGIN DEADLINE GUARD (test fixture) ---\n")
+            rejected_file.write_text("control\n")
+            anchor_file.write_text(json.dumps({
+                "hash": "control", "comp": 1000.0, "p50": 1000.0, "p25": 1000.0,
+                "lcb": 1000.0, "n": 24, "rollback_episode_terminal": True,
+            }))
+            env = os.environ.copy()
+            env.update({
+                "DIVERSITY_PREMIUM_ENABLED": "0",
+                "TABU_ENABLED": "0",
+                "OBJECTIVE_ANCHOR_PRIORITY_ENABLED": "0",
+                "BEHAVIOR_SIGNATURES_FILE": str(beh_file),
+                "TABU_SIGNATURES_FILE": str(tabu_file),
+                "LAST_ANCHOR_CHANGE_FILE": str(last_anchor_change_file),
+            })
+            script = f"""
+source core/config.sh 2>/dev/null
+ROLLING_SCORES_FILE='{rs_file}'
+BEST_STRATEGY_ANCHOR_FILE='{anchor_file}'
+STRATEGY_HASH_ARCHIVE_DIR='{archive_dir}'
+REJECTED_HASHES_FILE='{rejected_file}'
+MIN_GAMES_FOR_BEST_ROLLBACK=12
+source strategy/regression.sh 2>/dev/null
+_refresh_best_strategy_anchor "" "control" 2>&1
+"""
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            anchor = json.loads(anchor_file.read_text())
+            self.assertEqual(anchor["hash"], "control")
+            self.assertTrue(anchor["rollback_episode_terminal"])
+
+            script = script.replace('_refresh_best_strategy_anchor "" "control"', '_refresh_best_strategy_anchor "" "different"')
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            anchor = json.loads(anchor_file.read_text())
+            self.assertEqual(anchor["hash"], "other")
+            self.assertNotIn("rollback_episode_terminal", anchor)
+
+
+
+    def test_live_hash_for_terminal_protection_does_not_exclude_soviet_current(self):
+        """terminal保護用の live hash は ranking 除外に使わない。
+        探索ブランチの現行戦略が直近ソ連建国なら anchor 候補として選ばれる。"""
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            rs_file = td / "rolling_scores.json"
+            anchor_file = td / "best_strategy_anchor.json"
+            archive_dir = td / "by_hash"
+            archive_dir.mkdir()
+            rejected_file = td / "rejected.txt"
+            beh_file = td / "behavior_signatures.json"
+            tabu_file = td / "tabu.jsonl"
+            last_anchor_change_file = td / "last_anchor_change.md"
+            rs_file.write_text(json.dumps({
+                "scoreOnly": {"scores": [1200] * 12, "games_total": 12, "_recent_archives": [], "max_types": [13] * 12, "best_max_type": 13},
+                "sovietPath": {"scores": [1120] * 12, "games_total": 12, "_recent_archives": [], "max_types": [16] + [13] * 11, "best_max_type": 16, "russia_count": 1, "soviet_count": 1},
+            }))
+            stable = "# --- BEGIN DEADLINE GUARD (test fixture) ---\n"
+            (archive_dir / "scoreOnly.py").write_text(stable)
+            (archive_dir / "sovietPath.py").write_text(stable)
+            env = os.environ.copy()
+            env.update({
+                "DIVERSITY_PREMIUM_ENABLED": "0", "TABU_ENABLED": "0",
+                "OBJECTIVE_ANCHOR_PRIORITY_ENABLED": "1",
+                "OBJECTIVE_ANCHOR_MIN_COMP_RATIO": "0.90",
+                "OBJECTIVE_ANCHOR_MAX_COMP_GAP": "1500",
+                "BEHAVIOR_SIGNATURES_FILE": str(beh_file),
+                "TABU_SIGNATURES_FILE": str(tabu_file),
+                "LAST_ANCHOR_CHANGE_FILE": str(last_anchor_change_file),
+            })
+            script = f"""
+source core/config.sh 2>/dev/null
+ROLLING_SCORES_FILE='{rs_file}'
+BEST_STRATEGY_ANCHOR_FILE='{anchor_file}'
+STRATEGY_HASH_ARCHIVE_DIR='{archive_dir}'
+REJECTED_HASHES_FILE='{rejected_file}'
+MIN_GAMES_FOR_BEST_ROLLBACK=12
+source strategy/regression.sh 2>/dev/null
+_refresh_best_strategy_anchor "" "sovietPath" 2>&1
+"""
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            anchor = json.loads(anchor_file.read_text())
+            self.assertEqual(anchor["hash"], "sovietPath")
+            self.assertEqual(anchor["soviet_count"], 1)
 
 
 if __name__ == "__main__":

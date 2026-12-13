@@ -76,7 +76,7 @@ for suffix in ${=SUFFIXES}; do
     age=$(( (TODAY_EPOCH - e) / 86400 ))
 
     # 作り直した回を日付だけで消さないよう、更新時刻も見る
-    mtime="$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)"
+    mtime="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)"
     [ -n "$mtime" ] || continue
     mtime_age=$(( ($(date "+%s") - mtime) / 86400 ))
 
@@ -94,7 +94,7 @@ for suffix in ${=SUFFIXES}; do
       continue
     fi
 
-    size="$(stat -f %z "$f" 2>/dev/null || stat -c %s "$f" 2>/dev/null || echo 0)"
+    size="$(stat -c %s "$f" 2>/dev/null || stat -f %z "$f" 2>/dev/null || echo 0)"
     if [ "$DRY_RUN" = "1" ]; then
       say "[dry-run] 削除対象: $base ($state, ${age}日前, $((size / 1024 / 1024))MB)"
     else

@@ -313,6 +313,18 @@ _comment_queue_ordered_files() {
 	cut -f2-
 }
 
+_comment_audio_ttl_expired() {
+	local target="$1" ttl="${COMMENT_AUDIO_ITEM_TTL_SEC:-1800}" now mtime
+	case "$ttl" in ''|*[!0-9]*) ttl=1800 ;; esac
+	[ "$ttl" -gt 0 ] || return 1
+	now=$(date +%s)
+	mtime=$(stat -f %m "$target" 2>/dev/null) \
+		|| mtime=$(stat -c %Y "$target" 2>/dev/null) \
+		|| mtime="$now"
+	case "$mtime" in ''|*[!0-9]*) mtime="$now" ;; esac
+	[ $((now - mtime)) -gt "$ttl" ]
+}
+
 _play_comment_queue() {
 	# debug.log ローテーション (500行超→200行に切り詰め)
 	local dbg="tmp/.say_queue/debug.log"
@@ -322,6 +334,22 @@ _play_comment_queue() {
 	_recover_orphan_comment_playing_files
 	for qf in $(_comment_queue_ordered_files); do
 		if [ -f "$qf" ]; then
+			if _comment_audio_ttl_expired "$qf"; then
+				local _weather_expire_pending=0
+				if _comment_weather_audio_managed "$qf"; then
+					_comment_weather_audio_finish "$qf" failure >/dev/null 2>&1 || _weather_expire_pending=1
+				fi
+				echo "[_play_comment_queue $(date '+%H:%M:%S') PID=$_cp_my_pid] TTL失効で再生せず破棄: $qf" >> tmp/.say_queue/debug.log
+				_broadcast_clear_expected_mode "$qf" 2>/dev/null || true
+				_comment_clear_generation_meta "$qf" 2>/dev/null || true
+				_comment_clear_speaker_sidecars "$qf" 2>/dev/null || true
+				if [ "$_weather_expire_pending" -eq 0 ]; then
+					rm -f "$qf"
+				else
+					mv "$qf" "${qf%.txt}.playing" 2>/dev/null || true
+				fi
+				continue
+			fi
 			if ! _comment_runtime_fence_valid "$qf"; then
 				local _weather_reject_pending=0
 				if _comment_weather_audio_managed "$qf"; then

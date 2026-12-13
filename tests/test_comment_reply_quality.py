@@ -166,11 +166,13 @@ class TestRenderedCommentQuality(PromptHarness):
                 rendered = self.render(cat)
                 for rule in ('【コメント理解・事実性の共通契約】',
                              '質問・訂正・再回答要求', '直前の自分の返答',
-                             '文字数だけ', '検索したふり', '水増し'):
+                             '文字数だけ', '検索したふり', '水増し',
+                             '3〜5文程度（目安120〜220文字）', '単独の相づち'):
                     self.assertIn(rule, rendered)
                 self.assertNotIn('give your best guess', rendered)
                 self.assertNotIn('always works', rendered)
                 self.assertNotIn('確実に動作', rendered)
+                self.assertNotIn('短い質問・訂正・相づちは1-2文で十分ならそこで止めること', rendered)
 
     def test_vocabulary_rule_is_common_to_every_category(self):
         """全カテゴリの返信プロンプトに、丁寧な言い回しの語彙ルールが載ること。

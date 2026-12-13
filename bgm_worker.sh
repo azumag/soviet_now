@@ -35,6 +35,23 @@ case "${SOREN_BGM_REVALIDATE_SECS:-30}" in
 esac
 INPUT_SIG=""
 
+# Ownership gate for the ADR 0006 BGM migration.  The default remains the
+# legacy Soren owner; docich takes over only through an explicit deployment.
+BGM_ENV_FILE="${SOREN_ENV_FILE:-$BGM_SCRIPT_DIR/.env}"
+if [ -f "$BGM_ENV_FILE" ]; then
+	set -a
+	. "$BGM_ENV_FILE"
+	set +a
+fi
+case "${DOCICH_BGM_OWNER:-soren}" in
+soren|soviet) ;;
+docich) exit 75 ;;
+*)
+	echo "invalid DOCICH_BGM_OWNER: ${DOCICH_BGM_OWNER}" >&2
+	exit 2
+	;;
+esac
+
 cli_game_active() {
 	[ -f "$BGM_FILE" ] || { echo audio_missing; return 1; }
 	python3 - "$CANONICAL" "$STATE_DIR" <<'PY'

@@ -7,11 +7,13 @@ on:
       - 'package*.json'
       - '.github/workflows/soren91-comment-contracts.yml'
       - 'soren91/comment.mjs'
+      - 'soren91/comment_audio_admission.mjs'
       - 'soren91/natural_japanese.mjs'
       - 'soren91/prompts/**'
       - 'soren91/text_ai.mjs'
       - 'prompts/speech_vocabulary_rule.md'
       - 'tests/test_soren91_comment_variation.mjs'
+      - 'tests/test_soren91_comment_audio_admission.mjs'
   push:
     branches: [main]
     paths:
@@ -19,11 +21,13 @@ on:
       - 'package*.json'
       - '.github/workflows/soren91-comment-contracts.yml'
       - 'soren91/comment.mjs'
+      - 'soren91/comment_audio_admission.mjs'
       - 'soren91/natural_japanese.mjs'
       - 'soren91/prompts/**'
       - 'soren91/text_ai.mjs'
       - 'prompts/speech_vocabulary_rule.md'
       - 'tests/test_soren91_comment_variation.mjs'
+      - 'tests/test_soren91_comment_audio_admission.mjs'
 
 permissions:
   contents: read
@@ -45,8 +49,11 @@ jobs:
       - name: Syntax check commentary modules
         run: |
           node --check soren91/comment.mjs
+          node --check soren91/comment_audio_admission.mjs
           node --check soren91/text_ai.mjs
       - name: Run commentary variation regression
         run: node --test tests/test_soren91_comment_variation.mjs
+      - name: Run shared audio admission regression
+        run: node --test tests/test_soren91_comment_audio_admission.mjs
       - name: Run natural Japanese normalization regression
         run: node --test tests/test_soren91_natural_japanese.mjs

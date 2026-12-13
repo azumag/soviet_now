@@ -97,6 +97,7 @@ status = {
     "confirmation_phase": st.get("confirmation_phase") or None,
     "confirmation_required": bool(st.get("confirmation_required")),
     "verified_improvement": bool(st.get("verified_improvement")),
+    "direction_confirmed": bool(st.get("direction_confirmed")),
     "retroactive": st.get("retroactive") or None,
     "root_hash": root_hash,
     "root_matches_a": (root_hash == a_hash) if a_hash else None,

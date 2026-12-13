@@ -14,6 +14,7 @@ import { analyzeGameplayScreenshotText, analyzeResultScreen } from './result_scr
 import { generateTextWithFallbacks, stripAnsi, resolveTextAiConfig } from './text_ai.mjs';
 import { normalizeNaturalJapanese } from './natural_japanese.mjs';
 import { COUNTRY_NAMES, normalizeCountryReferences } from './country_names.mjs';
+import { withCommentAudioAdmission } from './comment_audio_admission.mjs';
 
 const PROMPTS_DIR = join(import.meta.dirname || '.', 'prompts');
 
@@ -715,36 +716,49 @@ function callClaudeForComment(promptText) {
  */
 function speakComment(comment, contextLabel = 'soren91:comment') {
   const queueDir = join(PARENT_DIR, 'tmp', '.comment_queue');
+  const ts = Date.now();
+  const spokenComment = compactForSpeech(
+    normalizeNaturalJapanese(normalizeCountryReferences(comment)));
+  const filename = `comment_soren91_${ts}_${contextLabel.replace(/[^a-zA-Z0-9_]/g, '_')}.txt`;
+  const tmpFile = join(queueDir, `.${filename}.tmp`);
+  const metaFile = join(queueDir, filename.replace(/\.txt$/u, '.meta.json'));
+  const metaTmpFile = join(queueDir, `.${filename}.meta.tmp`);
+  const speakerFile = `${join(queueDir, filename)}.speaker`;
+  const speakerTmpFile = join(queueDir, `.${filename}.speaker.tmp`);
+  const destFile = join(queueDir, filename);
+  const voicevoxSpeaker = resolveSoren91VoicevoxSpeaker();
   try {
     mkdirSync(queueDir, { recursive: true });
-    const ts = Date.now();
-    const spokenComment = compactForSpeech(
-      normalizeNaturalJapanese(normalizeCountryReferences(comment)));
-    const filename = `comment_soren91_${ts}_${contextLabel.replace(/[^a-zA-Z0-9_]/g, '_')}.txt`;
-    const tmpFile = join(queueDir, `.${filename}.tmp`);
-    const metaFile = join(queueDir, filename.replace(/\.txt$/u, '.meta.json'));
-    const metaTmpFile = join(queueDir, `.${filename}.meta.tmp`);
-    const speakerFile = `${join(queueDir, filename)}.speaker`;
-    const speakerTmpFile = join(queueDir, `.${filename}.speaker.tmp`);
-    const destFile = join(queueDir, filename);
-    const voicevoxSpeaker = resolveSoren91VoicevoxSpeaker();
-    writeFileSync(tmpFile, spokenComment + '\n');
-    writeFileSync(metaTmpFile, JSON.stringify({
-      generatedAt: new Date().toISOString(),
-      source: 'soren91',
-      mode: 'soren91',
-      contextLabel,
-      speaker: voicevoxSpeaker,
-      chars: spokenComment.length,
-      originalChars: String(comment || '').length,
-      truncated: spokenComment !== String(comment || '').replace(/\s+/gu, ' ').trim(),
-    }, null, 2) + '\n');
-    writeFileSync(speakerTmpFile, voicevoxSpeaker);
-    renameSync(metaTmpFile, metaFile);
-    renameSync(speakerTmpFile, speakerFile);
-    renameSync(tmpFile, destFile);
-    console.log(`[ranking_comment] queued: ${filename}`);
+    const admission = withCommentAudioAdmission(
+      queueDir,
+      Buffer.byteLength(spokenComment + '\n', 'utf8'),
+      () => {
+        writeFileSync(tmpFile, spokenComment + '\n');
+        writeFileSync(metaTmpFile, JSON.stringify({
+          generatedAt: new Date().toISOString(),
+          source: 'soren91',
+          mode: 'soren91',
+          contextLabel,
+          speaker: voicevoxSpeaker,
+          chars: spokenComment.length,
+          originalChars: String(comment || '').length,
+          truncated: spokenComment !== String(comment || '').replace(/\s+/gu, ' ').trim(),
+        }, null, 2) + '\n');
+        writeFileSync(speakerTmpFile, voicevoxSpeaker);
+        renameSync(metaTmpFile, metaFile);
+        renameSync(speakerTmpFile, speakerFile);
+        renameSync(tmpFile, destFile);
+      },
+    );
+    if (admission === 'accepted') {
+      console.log(`[ranking_comment] queued: ${filename}`);
+    } else {
+      console.log(`[ranking_comment] queue admission deferred: ${filename}`);
+    }
   } catch (err) {
+    for (const path of [tmpFile, metaTmpFile, speakerTmpFile, metaFile, speakerFile]) {
+      try { unlinkSync(path); } catch {}
+    }
     console.log(`[ranking_comment] queue error: ${err.message}`);
   }
 }

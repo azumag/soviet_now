@@ -21,8 +21,9 @@ import {
   captureJpegQuality,
 } from './realtime_io.mjs';
 import { LoopMetrics, writeMetricsAtomically } from './loop_metrics.mjs';
-import { createHoldEscapePolicy, createConnectionErrorProbe,
-  markDropSent as markObservationDropSent, unknownFrameLimit,
+import { holdClickBoardX } from './hold_input.mjs';
+import { createBoardMovingEscapePolicy, createHoldEscapePolicy, createConnectionErrorProbe, holdEscapeObservationReason,
+  markDropSent as markObservationDropSent, markHoldSent as markObservationHoldSent, unknownFrameLimit,
   usableCalibration } from './observation_guard.mjs';
 import { rejectedFrameReason, saveRejectedFrame } from './rejected_frame_diagnostics.mjs';
 import { midgameCommentStatus } from './commentary_schedule.mjs';
@@ -1591,6 +1592,8 @@ async function gameLoop(page, calibration, gameNumber) {
   });
   // Bounded escape for a persistent recognition hold (docich#414).
   const holdEscape = createHoldEscapePolicy(process.env);
+  const boardMovingEscape = createBoardMovingEscapePolicy(process.env);
+  let lossOverlaySkipLogged = false;
   // Bounded recovery probe for a connection-error dialog that the analyzer
   // still reads as a low-confidence DROP (see observation_guard).
   const connectionErrorProbe = createConnectionErrorProbe({
@@ -1751,6 +1754,9 @@ async function gameLoop(page, calibration, gameNumber) {
           || gameoverDetectedThisTurn) {
         holdEscape.observe('non-move', Date.now()); // READY/matchmaking breaks a consecutive recognition hold.
         waitingCount++;
+        if (boardState.state === 'WAITING' && waitingCount === 1 && roundStartedAt !== null) {
+          console.log(`[game] In-round WAITING: reason=${boardState.perception?.reason ?? '?'} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'}`);
+        }
   if (awaitingFreshRoundAfterResult) {
           interRoundWaitingSeen = true;
         }
@@ -1995,12 +2001,52 @@ async function gameLoop(page, calibration, gameNumber) {
         const frameHeight = observation?.height;
         const escapeFrameHealthy = Number.isInteger(frameWidth) && Number.isInteger(frameHeight)
           && usableCalibration(calibration, frameWidth, frameHeight);
+        // A round that already shows the loss overlay is finished even though
+        // the result screen has not arrived. It must not count toward the
+        // blind-drop stretch: the click cannot help and would record a
+        // phantom turn. The round-end transition itself is unchanged below.
+        const lossOverlay = boardState.lossOverlay === true;
         // Feed every rejected observation to the policy. Short-circuiting on
         // unknown-current accumulated non-consecutive holds across settling
         // or invalid geometry, contrary to the bounded escape contract.
-        const escapeDue = holdEscape.observe(escapeFrameHealthy ? holdReason : 'uncalibrated', Date.now());
-        if (holdReason === 'unknown-current' && escapeFrameHealthy && escapeDue) {
-          console.log(`[game] Recognition hold escape: reason=${holdReason} -> fallback drop x=${HOLD_ESCAPE_X}`);
+        const escapeDue = holdEscape.observe(holdEscapeObservationReason(holdReason, {
+          frameHealthy: escapeFrameHealthy, lossOverlay,
+        }), Date.now());
+        if (lossOverlay && holdReason === 'unknown-current' && !lossOverlaySkipLogged) {
+          console.log('[game] Round-over overlay detected; holding the fallback drop until the result screen');
+          lossOverlaySkipLogged = true;
+        } else if (!lossOverlay) {
+          lossOverlaySkipLogged = false;
+        }
+        const boardEscapeDue = boardMovingEscape.observe(
+          holdReason === 'board-moving' && escapeFrameHealthy && !lossOverlay && !!boardState.next
+            && boardState.perception?.sameTypeVerticalMotion !== true,
+        );
+        if (boardEscapeDue) {
+          const { decide } = await loadStrategy(`./${currentStrategySnapshot.snapshotPath}`);
+          const escapeDecision = decide({ ...boardState, canHold: false });
+          const escapeX = Number.isFinite(escapeDecision?.x) ? escapeDecision.x : HOLD_ESCAPE_X;
+          console.log(`[game] Board-moving escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> strategy drop x=${escapeX}`);
+          await latency.measure('input', () => executeDrop(page, escapeX, calibration, observation));
+          boardMovingEscape.noteDrop();
+          holdEscape.noteDrop();
+          holdUsedThisTurn = false;
+          lastDropTime = performance.now();
+          latency.dropSent();
+          loopOutcome = 'drop-sent';
+          appendFileSync(historyFile, JSON.stringify({
+            turn,
+            timestamp: new Date().toISOString(),
+            state: boardState,
+            decision: { x: escapeX, reason: `board-moving-escape:${escapeDecision?.reason || 'strategy'}`, hold: false },
+          }) + '\n');
+          turn++;
+          try { writeFileSync('tmp/in_game', String(gameNumber)); } catch {}
+          consecutiveErrors = 0;
+          continue;
+        }
+        if (holdReason === 'unknown-current' && escapeFrameHealthy && !lossOverlay && escapeDue) {
+          console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
           await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation));
           holdUsedThisTurn = false;
           lastDropTime = performance.now();
@@ -2053,7 +2099,7 @@ async function gameLoop(page, calibration, gameNumber) {
 
       // HOLD操作: 右クリックでswap/save → ドロップせず再解析
       if (decision.hold && !holdUsedThisTurn) {
-        await latency.measure('input', () => executeHold(page, calibration, observation));
+        await latency.measure('input', () => executeHold(page, calibration, observation, decision.x));
         holdUsedThisTurn = true;
         latency.holdSent();
         loopOutcome = 'hold-sent';
@@ -2181,15 +2227,19 @@ async function gameLoop(page, calibration, gameNumber) {
  * HOLD操作を実行 (右クリック)
  * 現在のカーソルピースをHOLD領域に保持、既にHOLDがあれば入れ替え
  */
-async function executeHold(page, calibration, frame = null) {
+async function executeHold(page, calibration, frame = null, safeGameX = null) {
   const { board } = calibration;
   const box = await inputCanvasBox(page, calibration, frame);
   const sx = frame ? box.width / frame.width : 1;
   const sy = frame ? box.height / frame.height : 1;
-  // ボード中央で右クリック
-  const clickX = box.x + (board.left + Math.floor(board.width / 2)) * sx;
+  // Prefer the strategy's target column: the centre fallback can put the cursor
+  // directly over a tall stack and make the current piece non-isolated.
+  const { dropXToPixel } = await loadModule('./calibration.mjs');
+  const boardX = holdClickBoardX(safeGameX, calibration, dropXToPixel);
+  const clickX = Math.max(box.x + 4, Math.min(box.x + box.width - 4, box.x + boardX * sx));
   const clickY = box.y + (board.top + Math.floor(board.height * 0.3)) * sy;
   await page.mouse.click(clickX, clickY, { button: 'right' });
+  markObservationHoldSent(calibration);
   await sleep(300);
 }
 

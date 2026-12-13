@@ -275,7 +275,7 @@ ai_generate_list() {
 			return "$AI_QUEUE_GIVEUP_RC"
 		fi
 		AI_DISPATCH_VALIDATOR=""
-		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output"; }; then
+		if [ "$rc" -eq 0 ] && [ -n "$output" ] && { [ -z "$validator" ] || "$validator" "$output" "$prompt_file" "$label"; }; then
 			AI_GENERATE_LAST_AGENT="$agent"
 			AI_GENERATE_LIST_LAST_AGENT="$agent"
 			[ -n "$last_agent_file" ] && printf '%s\n' "$agent" >"$last_agent_file"

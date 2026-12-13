@@ -191,7 +191,6 @@ ensure-obs)
 	render_once >/dev/null
 	visibility="${2:-show}"
 	case "$visibility" in show|hide) ;; *) visibility=show ;; esac
-	./obs_browser_source.sh ensure "${OBS_DASHBOARD_SCENE:-soren}" "${SOREN_OVERLAY_SOURCE:-sorenOverlay}" "$out_file" "$width" "$height" "$visibility"
 	;;
 *)
 	echo "usage: $0 once|watch [interval_sec]|start [interval_sec]|stop|ensure-obs [show|hide]" >&2

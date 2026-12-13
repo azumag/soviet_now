@@ -116,9 +116,9 @@ def _loopback_rtmp(raw: object) -> str:
 
 def load_config(env: Mapping[str, str] | None = None) -> AVSyncConfig:
     source = os.environ if env is None else env
-    backend = str(source.get("SOREN_STREAM_BACKEND", "obs")).strip().lower()
-    if backend not in {"obs", "ffmpeg"}:
-        raise AVSyncError("SOREN_STREAM_BACKEND must be obs or ffmpeg")
+    backend = str(source.get("SOREN_STREAM_BACKEND", "ffmpeg")).strip().lower()
+    if backend != "ffmpeg":
+        raise AVSyncError("SOREN_STREAM_BACKEND must be ffmpeg")
     ffmpeg_bin = str(source.get("SOREN_DIRECT_STREAM_FFMPEG_BIN", "ffmpeg")).strip()
     if not ffmpeg_bin or any(character in ffmpeg_bin for character in "\r\n\x00"):
         raise AVSyncError("SOREN_DIRECT_STREAM_FFMPEG_BIN is invalid")

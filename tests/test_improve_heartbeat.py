@@ -37,3 +37,10 @@ class HeartbeatLifecycle(unittest.TestCase):
                 except ProcessLookupError:
                     pass
                 parent.wait(timeout=3)
+
+    def test_daemon_direct_log_lines_include_date(self):
+        source = (Path(__file__).resolve().parents[1] / 'improve_daemon.sh').read_text()
+        self.assertIn("_improve_daemon_log() {", source)
+        self.assertIn("date '+%Y-%m-%d %H:%M:%S'", source)
+        self.assertNotIn("date '+%H:%M:%S'", source)
+        self.assertGreaterEqual(source.count('_improve_daemon_log '), 9)

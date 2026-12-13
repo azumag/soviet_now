@@ -90,7 +90,7 @@ switch 中・identity 不一致・30秒超過・終了確定時は `fresh` を�
 
 ```sh
 python3 -m unittest tests.test_docich_corner_stats tests.test_status_dashboard_ab tests.test_status_dashboard_founding_rate tests.test_dashboard_data
-node --test tests/test_direct_broadcast_overlay.mjs tests/test_shared_overlay.mjs
+node --test tests/test_direct_broadcast_overlay.mjs
 bash -n generate_status_overlay.sh
 ```
 
@@ -112,14 +112,14 @@ Pythonの読み取り処理は毎回起動されるが、HTML変換関数は既�
 ## 共通配信の実表示経路
 
 共通配信は `generate_soren_overlay.sh` が出力するSTATS HTMLを
-`lib/shared_overlay.mjs` 経由で読み取る。現在のcanonical gameと
+docich 側の `docich-shared-overlay.service` 経由で読み取る。現在のcanonical gameと
 `SOREN/CORNER`見出しが一致する場合だけコーナー統計を通す。
 別ゲーム・不明・複数見出しは従来の待機表示へ戻し、Soren改善状態は隠す。
 PAPERはpaper-view、NetHackはnethackとして照合する。
 
 配信サイドバーのヘッダー除去は、閉じた直前のAI枠をまたがない。
 統計HTMLだけでなく、このshared state APIと配信画面を確認する。
-`shared_overlay.mjs` の変更は常駐Nodeプロセスに残るため、canonical
-配備後に共通表示serviceの対象を確認して反映する必要がある。
+共通表示serviceはdocich側で常駐するため、canonical
+配備後に `docich-shared-overlay.service` の対象を確認して反映する必要がある。
 ゲーム・配信encoder・共通audioを再起動せず、表示serviceの入替方法と
 周囲枠・実コーナー統計の復帰を別途検証する。

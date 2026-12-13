@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { decide, landingAt, simulateDrop, TYPE_RADII } from '../soren91/strategy.mjs';
-import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot } from '../soren91/screenshot_analyzer.mjs';
+import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot, detectGameState } from '../soren91/screenshot_analyzer.mjs';
 import { detectCalibration } from '../soren91/calibration.mjs';
 import { DEFAULT_MAX_STALE_MS, gateObservation, maxStaleMs, usableCalibration } from '../soren91/observation_guard.mjs';
 const sharp = createRequire(new URL('../soren91/package.json', import.meta.url))('sharp');
@@ -29,6 +29,21 @@ function disc(im, x, y, r, rgb = [200, 50, 50]) {
     }
   }
 }
+function ellipse(im, cx, cy, rx, ry, rgb) {
+  for (let y = cy - ry; y <= cy + ry; y++) {
+    for (let x = cx - rx; x <= cx + rx; x++) {
+      if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1) continue;
+      const color = typeof rgb === 'function' ? rgb(x, y) : rgb;
+      const i = (y * im.w + x) * 4;
+      im.data[i] = color[0]; im.data[i + 1] = color[1]; im.data[i + 2] = color[2];
+    }
+  }
+}
+function lightMulticolourSilhouette(im) {
+  ellipse(im, 610, 550, 45, 35, [216, 216, 216]);
+  disc(im, 600, 545, 7, [220, 40, 40]);
+  disc(im, 622, 558, 6, [40, 90, 220]);
+}
 const approx = (a, b, tolerance = 1e-9) => assert.ok(Math.abs(a - b) <= tolerance, `${a} != ${b}`);
 
 test('canonical radii agree with image recognition for all 15 types', () => assert.deepEqual(TYPE_RADII, IMAGE_RADII));
@@ -49,6 +64,15 @@ test('cannot merge with a same type hidden below a different blocker', () => {
 test('unknown or uncertain targets are obstacles, never merge rewards', () => {
   assert.equal(simulateDrop([piece(1, 0, -4.793, { confidence: 0.3 })], piece(1), 0).merges, 0);
   assert.ok(landingAt([{ type: 0, x: 0, y: 1, r: 0.5 }], piece(1), 0) > 1);
+});
+test('radius-only type uncertainty blocks merge prediction but preserves geometry', () => {
+  const uncertain = piece(1, 0, -4.793, { typeEvidence: 'radius-only', typeConfidence: 0.45 });
+  const uncertainDrop = simulateDrop([uncertain], piece(1), 0);
+  assert.equal(uncertainDrop.merges, 0);
+  assert.equal(uncertainDrop.pieces.length, 2);
+  assert.ok(uncertainDrop.landingY > -5, 'the uncertain piece still occupies space');
+  const certainRadiusEstimate = piece(1, 0, -4.793, { typeEvidence: 'radius-only', typeConfidence: 0.9 });
+  assert.equal(simulateDrop([certainRadiusEstimate], piece(1), 0).merges, 1);
 });
 test('terminal type 15 never creates type 16 or disappears', () => {
   const r = simulateDrop([piece(15)], piece(15), 0); assert.equal(r.merges, 0); assert.equal(r.pieces.length, 2);
@@ -123,6 +147,16 @@ test('queue holes do not promote slot 3 into slot 2', () => {
   const a = decide(board(ps, piece(1), { nextPieces: [piece(1), null, piece(5)] }));
   const b = decide(board(ps)); assert.deepEqual(a, b);
 });
+test('low type-confidence NEXT stops lookahead instead of compacting later slots', () => {
+  const queuePiece = (type, extra = {}) => ({ type, r: TYPE_RADII[type], confidence: 0.9, ...extra });
+  const current = queuePiece(5);
+  const uncertainNext = queuePiece(4, { typeEvidence: 'radius-only', typeConfidence: 0.45 });
+  const laterMerge = queuePiece(2);
+  const target = piece(2, -1.499);
+  const input = extra => board([target], current, { nextPieces: [current, extra, laterMerge] });
+
+  assert.deepEqual(decide(input(uncertainNext)), decide(input(null)));
+});
 test('lookahead carries negative values instead of zero-clipping', () => {
   const ps = [-2, 0, 2].map(x => piece(10, x, 1.7));
   const now = decide(board(ps));
@@ -136,6 +170,48 @@ test('HOLD swaps only for a meaningful improvement and respects canHold', () => 
 test('empty HOLD needs explicit evidence, not missing image detection', () => {
   const b = board([piece(5, 1)], piece(1), { hold: null, nextPieces: [piece(1), piece(5)], canHold: true });
   assert.equal(decide(b).hold, false); assert.equal(decide({ ...b, holdKnownEmpty: true }).hold, true);
+});
+test('safe clearance alone does not trigger HOLD for a merely smaller piece', () => {
+  const current = piece(4);
+  const b = board([], current, {
+    hold: piece(2), canHold: true, nextPieces: [current, piece(1)],
+  });
+  const d = decide(b);
+  assert.equal(d.diagnostics.pathRisk, 0, JSON.stringify(d));
+  assert.equal(d.hold, false, JSON.stringify(d));
+});
+test('danger-zone clearance improvement still permits HOLD', () => {
+  const pieces = [
+    [7, 2.4493, -4.441], [8, -1.439, -4.34], [5, -1.9176, -3.3785],
+    [9, 0.3519, -4.254], [2, 1.9758, -3.774], [2, 0.2511, -3.2541],
+    [1, 0.2352, -2.7883], [7, -1.6739, -2.4365], [10, -0.315, -1.8905],
+    [9, 0.7386, -0.697], [8, 1.0584, 0.6722], [9, 1.5631, 1.9845],
+  ].map(([type, x, y]) => piece(type, x, y));
+  const current = piece(9);
+  const b = board(pieces, current, {
+    hold: piece(5), canHold: true, nextPieces: [current, piece(2), piece(3)],
+  });
+  const normal = decide({ ...b, canHold: false });
+  const held = decide(b);
+  assert.equal(normal.diagnostics.pathRisk, 1, JSON.stringify(normal));
+  assert.equal(held.diagnostics.pathRisk, 1, JSON.stringify(held));
+  assert.ok(held.diagnostics.minFutureClearance > normal.diagnostics.minFutureClearance + 0.18,
+    JSON.stringify({ normal: normal.diagnostics, held: held.diagnostics }));
+  assert.equal(held.hold, true, JSON.stringify(held));
+});
+test('swap comparison preserves the reserve value of the already-held piece', () => {
+  const pieces = [
+    [6, 0.4567, -4.53], [6, -1.2956, -4.53],
+    [4, -2.1324, -4.3809], [8, -0.9596, -3.4511],
+  ].map(([type, x, y]) => piece(type, x, y));
+  const current = piece(10);
+  const b = board(pieces, current, {
+    hold: piece(5), canHold: true, nextPieces: [current, piece(3), piece(7)],
+  });
+  // The raw plan improvement is only 14.22, just over the old one-sided +14
+  // hysteresis. Counting the type-5 piece already in HOLD (reserve value 2)
+  // on the no-swap side makes this marginal size/shape trade insufficient.
+  assert.equal(decide(b).hold, false, JSON.stringify(decide(b)));
 });
 test('same-type HOLD is not spent on a tie', () => assert.equal(decide(board([], piece(1), { canHold: true, hold: piece(1) })).hold, false));
 test('reject missing/current fallback instead of blind center click', () => {
@@ -175,6 +251,96 @@ test('image: uncalibrated red hue cannot turn size-3 circle into type 2', () => 
 test('image: two nearby complete circles remain two pieces', () => {
   const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
   assert.equal(detectPieces(im.data, im.w, im.h, c).length, 2);
+});
+test('image: touching radius-only circles keep usable type evidence when their radii fit', () => {
+  const im = image(), c = cal(); disc(im, 610, 550, 10.35); disc(im, 634, 550, 10.35);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 2);
+  assert.ok(ps.every(p => p.confidence > 0.6), JSON.stringify(ps));
+  assert.ok(ps.every(p => p.typeEvidence === 'radius-only' && p.typeConfidence > 0.6), JSON.stringify(ps));
+});
+test('image: an undersized radius-only fragment does not become merge type evidence', () => {
+  const im = image(), c = cal(); disc(im, 625, 550, TYPE_RADII[1] * 50 * 0.6);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'radius-only');
+  assert.ok(ps[0].confidence > 0.6, JSON.stringify(ps));
+  assert.ok(ps[0].typeConfidence < 0.6, JSON.stringify(ps));
+});
+test('image: an isolated radius-only circle keeps size type evidence', () => {
+  const im = image(), c = cal(); disc(im, 625, 550, TYPE_RADII[3] * 50);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1);
+  assert.equal(ps[0].typeEvidence, 'radius-only');
+  assert.ok(ps[0].typeConfidence > 0.6, JSON.stringify(ps));
+});
+
+test('image: a dark silhouette with colour fragments remains one untyped obstacle', () => {
+  const im = image(), c = cal();
+  const cx = 625, cy = 550, rx = 55, ry = 40;
+  for (let y = cy - ry; y <= cy + ry; y++) {
+    for (let x = cx - rx; x <= cx + rx; x++) {
+      if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 > 1) continue;
+      const i = (y * im.w + x) * 4;
+      im.data[i] = im.data[i + 1] = im.data[i + 2] = 0;
+    }
+  }
+  disc(im, cx + 12, cy - 4, 8, [230, 190, 30]);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].type, 0, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'untyped-silhouette');
+  assert.equal(ps[0].typeConfidence, 0);
+  assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
+});
+test('image: a non-dark multicolour silhouette with interior fragments remains an untyped obstacle', () => {
+  const im = image(), c = cal();
+  lightMulticolourSilhouette(im);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 1, JSON.stringify(ps));
+  assert.equal(ps[0].type, 0, JSON.stringify(ps));
+  assert.equal(ps[0].typeEvidence, 'untyped-silhouette');
+  assert.equal(ps[0].typeConfidence, 0);
+  assert.ok(ps[0].confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(ps[0].measuredRadius > 0.5, JSON.stringify(ps));
+});
+test('image: bounding-box contact without pixel overlap does not discard an ambiguous silhouette', () => {
+  const im = image(), c = cal();
+  lightMulticolourSilhouette(im);
+  disc(im, 664, 520, 10, [220, 160, 30]);
+  const ps = detectPieces(im.data, im.w, im.h, c);
+  assert.equal(ps.length, 2, JSON.stringify(ps));
+  const obstacle = ps.find(p => p.typeEvidence === 'untyped-silhouette');
+  assert.ok(obstacle, JSON.stringify(ps));
+  assert.equal(obstacle.type, 0, JSON.stringify(ps));
+  assert.equal(obstacle.typeConfidence, 0);
+  assert.ok(obstacle.confidence <= 0.45, JSON.stringify(ps));
+  assert.ok(obstacle.measuredRadius > 0.5, JSON.stringify(ps));
+  const typed = ps.filter(p => p.typeEvidence !== 'untyped-silhouette');
+  assert.equal(typed.length, 1, JSON.stringify(ps));
+  assert.equal(typed[0].type, 1, JSON.stringify(ps));
+  assert.ok(Math.hypot(typed[0].x - 0.77, typed[0].y - -2.68) < 0.08, JSON.stringify(ps));
+});
+test('image: contacting ambiguous silhouettes remain untyped obstacles', async () => {
+  const frame = readFileSync(new URL('./fixtures/soren91-sprites/game_0044_turn_2.jpg', import.meta.url));
+  const calibration = {
+    coordinateSchema: 2,
+    screen: { width: 1280, height: 720 },
+    board: { left: 442, right: 836, top: 223, bottom: 691, width: 394, height: 468 },
+    arena: { left: 442, right: 836, top: 135, bottom: 691, width: 394, height: 556 },
+    hud: { top: 0, bottom: 135 },
+    confidence: 0.82,
+  };
+  await analyzeScreenshot(frame, calibration);
+  const state = await analyzeScreenshot(frame, calibration);
+  assert.equal(state.pieces.length, 2, JSON.stringify(state.pieces));
+  assert.ok(state.pieces.every(p => p.type === 0
+    && p.typeEvidence === 'untyped-silhouette'
+    && p.typeConfidence === 0
+    && p.confidence <= 0.45), JSON.stringify(state.pieces));
+  assert.ok(state.pieces.some(p => Math.hypot(p.x - -1.96, p.y - -3.66) < 0.08 && p.measuredRadius > 0.9), JSON.stringify(state.pieces));
+  assert.ok(state.pieces.some(p => Math.hypot(p.x - 0.63, p.y - -3.79) < 0.08 && p.measuredRadius > 0.7), JSON.stringify(state.pieces));
 });
 test('image: multicolour flag fragments form one circle', () => {
   const im = image(), c = cal(); disc(im, 625, 550, 19, (_x, y) => y < 550 ? [210, 50, 50] : [50, 100, 210]);
@@ -289,6 +455,37 @@ test('Sharp decode → current/HUD/physical board → guard → real strategy co
   assert.ok(state.pieces.every(p => p.y < 3.32), 'the controllable current is not physical occupancy');
   assert.ok(Number.isFinite(decide(state).x));
 });
+
+test('image: half-filled neutral gray garbage still counts as a MOVE board', () => {
+  const w = 960, h = 540;
+  const make = (fill) => {
+    const data = Buffer.alloc(w * h * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = data[i + 1] = data[i + 2] = 50; data[i + 3] = 255;
+    }
+    for (let y = Math.floor(h * 0.45); y < h; y++) {
+      for (let x = Math.floor(w * 0.36); x < Math.floor(w * 0.64); x++) {
+        const i = (y * w + x) * 4;
+        const [r, g, b] = fill(x, y);
+        data[i] = r; data[i + 1] = g; data[i + 2] = b;
+      }
+    }
+    return data;
+  };
+  const solid = rgb => {
+    const data = Buffer.alloc(w * h * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 255;
+    }
+    return data;
+  };
+  assert.equal(detectGameState(make(() => [150, 150, 150]), w, h, null), 'MOVE');
+  const extreme = make((x, y) => y >= Math.floor(h * 0.18) ? [150, 150, 150] : [50, 50, 50]);
+  assert.equal(detectGameState(extreme, w, h, null), 'MOVE');
+  assert.equal(detectGameState(solid([210, 70, 70]), w, h, null), 'WAITING');
+  assert.equal(detectGameState(solid([210, 150, 20]), w, h, null), 'WAITING');
+});
+
 test('image: dark warm result/ranking panel is WAITING, never a moving board', async () => {
   // 2026-09-20 production: the "RANKING / WAITING FOR THE NEXT GAME" panel is a
   // dark *brown* list. Reading it as the neutral-dark play area produced ~30
@@ -350,6 +547,25 @@ test('preview radii use canonical physics, not scaled UI radii', () => {
   const largeIcon = decide(board([], piece(3, 0, 0, { r: 3.5 })));
   assert.deepEqual(largeIcon, normal);
 });
+
+test('gate: one-column garbage edge noise does not count as board motion', () => {
+  const c = cal();
+  const cols = tops => ({
+    columns: tops.map((top, i) => ({ left: i - 14, right: i - 13, top })),
+  });
+  gateObservation(board([], piece(1), { garbage: cols([-3, -3, -3]) }), c, 1000);
+  const noisy = board([], piece(1), { garbage: cols([-3, -3, -3.14]) });
+  assert.equal(gateObservation(noisy, c, 1400).state, 'MOVE');
+});
+
+test('gate: broad incoming garbage motion still counts as board motion', () => {
+  const c = cal();
+  const cols = top => ({ columns: [0, 1, 2].map(i => ({ left: i - 14, right: i - 13, top })) });
+  gateObservation(board([], piece(1), { garbage: cols(-4) }), c, 1000);
+  const moving = board([], piece(1), { garbage: cols(-2) });
+  assert.equal(gateObservation(moving, c, 1400).state, 'DROP');
+});
+
 test('gate: incoming garbage motion must also settle', () => {
   const c = cal();
   const b = y => board([], piece(1), { garbage: { columns: [{ left: -3, right: -2, top: y }] } });

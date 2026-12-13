@@ -160,7 +160,6 @@ const BGM_VOLUME = (BGM_VOLUME_RAW === 'off' || BGM_VOLUME_RAW === '') ? null : 
 const UNITY_VOLUME_REAPPLY_MS = parseInt(process.env.SOREN_UNITY_VOLUME_REAPPLY_MS || '5000', 10);
 const UNITY_AUDIO_WATCHDOG_MS = parseInt(process.env.SOREN_UNITY_AUDIO_WATCHDOG_MS || '10000', 10);
 const UNITY_AUDIO_RECOVER_COOLDOWN_MS = parseInt(process.env.SOREN_UNITY_AUDIO_RECOVER_COOLDOWN_MS || '30000', 10);
-const OBS_GAME_SOURCE_NAME = process.env.SOREN_OBS_GAME_SOURCE_NAME || 'sorengame';
 const DIRECT_OVERLAY_CONFIG = loadDirectOverlayConfig();
 
 function writeJsonAtomic(filePath, data) {
@@ -976,168 +975,6 @@ async function withBrowserLaunchEnv(userDataDir, fn, executablePathOverride = nu
   }
 }
 
-function sha256Base64(text) {
-  return crypto.createHash('sha256').update(text).digest('base64');
-}
-
-async function connectObs() {
-  const port = process.env.OBS_WEBSOCKET_PORT;
-  const password = process.env.OBS_WEBSOCKET_PASSWORD;
-  if (!port || !password || typeof WebSocket !== 'function') return null;
-
-  const host = process.env.OBS_WEBSOCKET_HOST || '127.0.0.1';
-  const url = `ws://${host}:${Number(port)}`;
-  const ws = new WebSocket(url);
-  let hello = null;
-  let ready = false;
-  let requestSeq = 0;
-  const pending = new Map();
-
-  ws.addEventListener('message', (event) => {
-    const payload = JSON.parse(String(event.data));
-    if (payload.op === 0) {
-      hello = payload.d || {};
-      return;
-    }
-    if (payload.op === 2) {
-      ready = true;
-      return;
-    }
-    if (payload.op === 7) {
-      const data = payload.d || {};
-      const pendingRequest = pending.get(data.requestId);
-      if (!pendingRequest) return;
-      pending.delete(data.requestId);
-      const status = data.requestStatus || {};
-      if (status.result) {
-        pendingRequest.resolve(data.responseData || {});
-      } else {
-        pendingRequest.reject(new Error(`${data.requestType} failed: ${status.comment || status.code || 'unknown'}`));
-      }
-    }
-  });
-
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Timed out connecting to OBS at ${url}`)), 3000);
-    ws.addEventListener('open', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    ws.addEventListener('error', (event) => {
-      clearTimeout(timer);
-      reject(new Error(event?.error?.message || `Failed to connect to OBS at ${url}`));
-    });
-  });
-
-  const helloDeadline = Date.now() + 3000;
-  while (!hello) {
-    if (Date.now() > helloDeadline) throw new Error('Timed out waiting for OBS hello');
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-
-  const identify = { op: 1, d: { rpcVersion: 1, eventSubscriptions: 0 } };
-  const auth = hello.authentication;
-  if (auth && auth.challenge && auth.salt) {
-    const secret = sha256Base64(password + auth.salt);
-    identify.d.authentication = sha256Base64(secret + auth.challenge);
-  }
-  ws.send(JSON.stringify(identify));
-
-  const readyDeadline = Date.now() + 3000;
-  while (!ready) {
-    if (Date.now() > readyDeadline) throw new Error('Timed out waiting for OBS identify');
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
-
-  return {
-    request(requestType, requestData = {}) {
-      const requestId = `soren-${++requestSeq}`;
-      ws.send(JSON.stringify({ op: 6, d: { requestType, requestId, requestData } }));
-      return new Promise((resolve, reject) => pending.set(requestId, { resolve, reject }));
-    },
-    close() {
-      try { ws.close(); } catch {}
-    },
-  };
-}
-
-// Cross-process mutex so the main bridge's SetInputSettings on the mac-capture
-// `sorengame` source never races the game-capture watchdog, soren91, or a
-// param-parallel candidate update — concurrent obs_source_update on mac-capture
-// double-frees and crashes OBS. Dynamic + best-effort: candidate bridges never
-// reach this (their OBS websocket env is stripped, so connectObs() returns null
-// before SetInputSettings), and a missing helper degrades to "no lock".
-let _obsLock = null;
-async function obsLock() {
-  if (_obsLock) return _obsLock;
-  try {
-    _obsLock = await import('./lib/obs_source_lock.mjs');
-  } catch {
-    _obsLock = { acquireObsSourceLock: async () => false, releaseObsSourceLock: async () => {} };
-  }
-  return _obsLock;
-}
-
-async function updateObsGameSource() {
-  const obs = await connectObs();
-  if (!obs) return;
-
-  // The local game ALWAYS runs in "Google Chrome for Testing"
-  // (com.google.chrome.for.testing) with the page title
-  // "Unity WebGL Player | soren-game". Bind ONLY to that window — never to the
-  // user's personal "[Google Chrome]" window (e.g. a New Tab / DuckDuckGo page),
-  // a wildcard-parallel candidate, or the meriken/91 window. Binding the wrong
-  // window freezes the broadcast on unrelated content (the classic "audio plays
-  // but the screen is frozen" symptom). The macOS window title can lag a
-  // freshly-loaded page by a moment, so if the titled game window isn't visible
-  // yet we retry briefly, then leave the last-good binding untouched (the
-  // capture watchdog rebinds once the title appears) rather than guess a window.
-  const SOREN_TITLE = /Unity WebGL Player \| soren-game/;
-  const FOR_TESTING = /\[Google Chrome for Testing\]/;
-  const findTarget = (windows) => windows.find(item =>
-    FOR_TESTING.test(item.itemName || '') && SOREN_TITLE.test(item.itemName || '')
-  ) || null;
-
-  try {
-    let target = null;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const response = await obs.request('GetInputPropertiesListPropertyItems', {
-        inputName: OBS_GAME_SOURCE_NAME,
-        propertyName: 'window',
-      });
-      const windows = Array.isArray(response.propertyItems) ? response.propertyItems : [];
-      target = findTarget(windows);
-      if (target) break;
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-
-    if (!target) {
-      console.warn(`OBS game source: soren-game window not visible yet for ${OBS_GAME_SOURCE_NAME}; leaving existing binding untouched (watchdog will rebind)`);
-      return;
-    }
-
-    const lock = await obsLock();
-    const held = await lock.acquireObsSourceLock();
-    try {
-      await obs.request('SetInputSettings', {
-        inputName: OBS_GAME_SOURCE_NAME,
-        inputSettings: {
-          type: 1,
-          application: 'com.google.chrome.for.testing',
-          window: target.itemValue,
-          show_cursor: false,
-        },
-        overlay: true,
-      });
-    } finally {
-      await lock.releaseObsSourceLock(held);
-    }
-    console.log(`OBS game source ${OBS_GAME_SOURCE_NAME} -> ${target.itemName} (${target.itemValue})`);
-  } finally {
-    obs.close();
-  }
-}
-
 async function applyUnityVolume(page, label, objectName, methodName, volume, attempts = 10) {
   if (volume == null || !Number.isFinite(volume)) return { configured: false, applied: false };
 
@@ -1583,7 +1420,7 @@ async function closeGameOnlyRuntime(runtime = {}) {
   // for X-Frame-Options bypass, installed via installDirectOverlay into this
   // game page only).  Neither serves the common path: the shared overlay owns
   // a SEPARATE proxy instance on the same configured port inside the
-  // shared_overlay.mjs process (:8092 health gate), plus independent common
+  // docich-shared-overlay service (:8092 health gate), plus independent common
   // audio/encoder workers.  Closing these two owned server objects therefore
   // never closes the common overlay/audio/encoder.  Common-proxy/server close
   // scope is unchanged: only the exact objects in `runtime` are closed, never
@@ -2820,7 +2657,6 @@ async function runLocalController() {
   await installUnityVolumeReapply(page);
 
   try {
-    await updateObsGameSource();
   } catch (e) {
     console.warn(`Failed to update OBS game source: ${e.message}`);
   }

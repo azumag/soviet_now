@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -333,6 +334,36 @@ class StreamBackendStatusTests(unittest.TestCase):
         self.assertIn("audio=on max=-12.5dB", result.stdout)
         self.assertIn("AVSync", result.stdout)
         self.assertIn("pairs=6 max=62.0ms drift=20.0ms", result.stdout)
+
+    def test_show_status_reports_outbound_queue_owner_and_processing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            queue = Path(temp_dir) / "outbound"
+            (queue / "pending").mkdir(parents=True)
+            (queue / "processing").mkdir(parents=True)
+            (queue / "pending" / "1_test_5.msg").write_text("pending\n", encoding="utf-8")
+            (queue / "processing" / "2_test_5.msg").write_text("processing\n", encoding="utf-8")
+            env = os.environ.copy()
+            env.update(
+                {
+                    "OUTBOUND_CHAT_QUEUE_DIR": str(queue),
+                    "SHOW_STATUS_NO_FLICKER": "1",
+                }
+            )
+            result = subprocess.run(
+                ["./show_status.sh", "--once"],
+                cwd=REPO_ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+        self.assertIn("OutboundQ", plain)
+        self.assertIn("pending=1", plain)
+        self.assertIn("proc=1", plain)
+        self.assertIn("owner=chat_worker", plain)
 
 
 if __name__ == "__main__":

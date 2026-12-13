@@ -32,6 +32,7 @@ import {
   STALE_PROFILE_DIR_MS,
   startAudioTapWithRetry,
   validateOptions,
+  waitForPageTitle,
   waitForStableCanvasGeometry,
 } from '../tools/soren91_macos_cdp_host.mjs';
 
@@ -818,6 +819,7 @@ function buildSmokeStubs(overrides = {}) {
         url: () => SMOKE_GAME_URL,
         title: async () => {
           if (overrides.pageTitleError) throw overrides.pageTitleError;
+          if (overrides.pageTitles?.length) return overrides.pageTitles.shift();
           return 'smoke game';
         },
         evaluate: async () => ({ iw: 1280, ih: 720 }),
@@ -926,4 +928,44 @@ test('cdp-host main() surfaces runtime-only exceptions instead of passing silent
     /deadline is not defined/,
   );
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('cdp-host main() waits for a title that is not parsed yet when the game URL appears', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-host-smoke-'));
+  const resultPath = path.join(dir, 'result.json');
+  // unityroom puts a blocking <script> ahead of <title> (2026-12-10).
+  const { deps } = buildSmokeStubs({ pageTitles: ['', ''] });
+  const outcome = await withSmokeEnv(smokeEnv(resultPath, { sessionSec: 1, driverWaitSec: 5 }), () =>
+    main(['--execute'], { platform: 'darwin', deps }));
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(JSON.parse(fs.readFileSync(resultPath, 'utf8')).windowTitle, 'smoke game');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('waitForPageTitle retries a navigation-torn read and surfaces any other error', async () => {
+  let reads = 0;
+  const navigating = {
+    title: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('page.title: Execution context was destroyed, most likely because of a navigation');
+      return 'smoke game';
+    },
+  };
+  assert.equal(await waitForPageTitle(navigating, { sleepFn: async () => {} }), 'smoke game');
+  await assert.rejects(
+    () => waitForPageTitle({ title: async () => { throw new Error('Target page, context or browser has been closed'); } }),
+    /has been closed/,
+  );
+});
+
+test('waitForPageTitle stops at its deadline so the caller can fail closed', async () => {
+  let clock = 0;
+  const title = await waitForPageTitle({ title: async () => '' }, {
+    timeoutMs: 1000,
+    pollMs: 250,
+    now: () => clock,
+    sleepFn: async (ms) => { clock += ms; },
+  });
+  assert.equal(title, '');
+  assert.equal(clock, 1000);
 });

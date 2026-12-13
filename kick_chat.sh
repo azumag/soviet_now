@@ -11,7 +11,7 @@
 #   ./kick_chat.sh stop                - デーモン停止
 #   ./kick_chat.sh status              - 動作状況表示
 #
-# 受信は読み取り専用 (Kick web クライアントと同じ公開 Pusher チャンネル)。
+# 受信は読み取り専用 (Kick web realtime negotiation 経由、Centrifugo 優先)。
 # 送信は Kick 側 API の認証が別途必要なため、このスクリプトでは扱わない。
 
 cd "$(dirname "$0")"
@@ -34,6 +34,8 @@ SEEN_LINE_HASH_FILE="$CHAT_DIR/seen_line_hashes.log"
 SEEN_LINE_MAX=4000
 SEEN_LINE_TTL_SEC="${KICK_FETCH_LINE_HASH_TTL_SEC:-900}"
 DAEMON_SCRIPT="./kick_chat_daemon.mjs"
+DAEMON_STATE_FILE="$CHAT_DIR/daemon_state.json"
+KICK_CHAT_DEGRADED_AFTER_SEC="${KICK_CHAT_DEGRADED_AFTER_SEC:-180}"
 TAB=$'\t'
 LOCK_DIR="$CHAT_DIR/.op_lock"
 LOCK_TIMEOUT_SEC=8
@@ -181,6 +183,12 @@ _daemon_pids() {
     ps -Ao pid=,command= 2>/dev/null | awk '
         $0 ~ /[k]ick_chat_daemon\.mjs/ {print $1}
     '
+}
+
+_daemon_state_summary() {
+    python3 lib/kick_daemon_state.py \
+        --file "$DAEMON_STATE_FILE" \
+        --degraded-after "$KICK_CHAT_DEGRADED_AFTER_SEC" 2>/dev/null || true
 }
 
 #--- start ---
@@ -547,13 +555,28 @@ _stop() {
 
 #--- status ---
 _status() {
-    if [ -f "$PID_FILE" ] && _pid_alive "$(cat "$PID_FILE")"; then
+    local state_info state_age provider last_error_code health state state_detail state_pid daemon_pid
+    state_info=$(_daemon_state_summary)
+    IFS='|' read -r state state_age provider last_error_code health _last_connected _last_subscribed _last_message _failures state_pid <<<"$state_info"
+
+    daemon_pid=""
+    [ -f "$PID_FILE" ] && daemon_pid=$(cat "$PID_FILE" 2>/dev/null)
+    if ! _pid_alive "$daemon_pid" && _pid_alive "$state_pid"; then
+        daemon_pid="$state_pid"
+    fi
+
+    if _pid_alive "$daemon_pid"; then
         local lines offset pending
         lines=$(wc -l < "$RAW_LOG" 2>/dev/null | tr -d ' ')
         offset=$(cat "$OFFSET_FILE" 2>/dev/null || echo 0)
         pending=0
         [ -f "$PENDING_LOG" ] && pending=$(wc -l < "$PENDING_LOG" 2>/dev/null | tr -d ' ')
-        echo "running (PID=$(cat "$PID_FILE"), total=${lines:-0}件, unread=$((${lines:-0} - offset))件, pending=${pending:-0}件)"
+
+        state_detail="state=${state:-unknown}, provider=${provider:-unknown}, health=${health:-UNKNOWN}"
+        if [ "$health" = "DEGRADED" ]; then
+            state_detail="${state_detail}, reconnecting_for=${state_age:-0}s, last_error_code=${last_error_code:-none}"
+        fi
+        echo "running (PID=${daemon_pid}, total=${lines:-0}件, unread=$((${lines:-0} - offset))件, pending=${pending:-0}件, ${state_detail})"
     else
         echo "stopped"
     fi

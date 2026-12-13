@@ -568,7 +568,18 @@ import re
 import sys
 import os
 
-lines = sys.stdin.read().splitlines()
+raw_text = sys.stdin.read()
+# LLM出力等に混入するリテラルの \n / \r / \t エスケープ表記を実改行・空白へ戻す。
+# 二重エスケープ（\\n 等）も一段ずつ畳み込む。
+_prev = None
+while _prev != raw_text:
+    _prev = raw_text
+    for _lit, _real in (
+        ("\\\\r\\\\n", "\n"), ("\\\\n", "\n"), ("\\\\r", "\n"), ("\\\\t", " "),
+        ("\\r\\n", "\n"), ("\\n", "\n"), ("\\r", "\n"), ("\\t", " "),
+    ):
+        raw_text = raw_text.replace(_lit, _real)
+lines = raw_text.splitlines()
 preserve_paragraphs = os.environ.get("PRESERVE_COMMENT_PARAGRAPHS") == "1"
 clean = []
 for raw in lines:
@@ -1162,6 +1173,16 @@ import re
 import sys
 
 text = sys.stdin.read()
+# LLM出力等に混入するリテラルの \n / \r / \t エスケープ表記を実改行・空白へ戻す。
+# 二重エスケープ（\\n 等）も一段ずつ畳み込む。
+_prev = None
+while _prev != text:
+    _prev = text
+    for _lit, _real in (
+        ("\\\\r\\\\n", "\n"), ("\\\\n", "\n"), ("\\\\r", "\n"), ("\\\\t", " "),
+        ("\\r\\n", "\n"), ("\\n", "\n"), ("\\r", "\n"), ("\\t", " "),
+    ):
+        text = text.replace(_lit, _real)
 drop_line_patterns = [
     r'^\s*https?://\S*\s*$',
     r'failed to authenticat(?:e|ed)',
@@ -1336,7 +1357,7 @@ _ensure_corner_announce() {
 	dinner) announce="今日の夕飯の献立を考えようコーナーです。" ;;
 	deals) announce="お得情報コーナーです。" ;;
 	survival) announce="明日を生き延びるサバイバル知識コーナーです。" ;;
-	jiji) announce="時事ニュースコーナーです。" ;;
+	jiji) announce="時事ニュース速報です。" ;;
 	rollback) announce="粛清ラジオです。" ;;
 	rakugo) announce="創作落語コーナーです。" ;;
 	finance) announce="金融の仕組みコーナーです。" ;;

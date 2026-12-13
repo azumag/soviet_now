@@ -31,7 +31,7 @@ COMMON_DELIVERY_UNITS = (
     "soren-rtmp-relay",
     "soren-rtmps-bridge",
     "soren-bgm",
-    "soren-shared-overlay",
+    "docich-shared-overlay",
     "xvfb",
 )
 

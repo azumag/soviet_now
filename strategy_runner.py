@@ -795,6 +795,12 @@ def _analyzer_modes_for_record():
             "merge_top_model": int(_merge_top_model_mode()),
             "wall_clamp": int(_wall_clamp_mode()),
         }
+        try:  # edge occlusion envelope (issue #890)。古い analyze_board には無い。
+            from analyze_board import edge_occlusion_mode
+
+            modes["edge_occlusion"] = int(edge_occlusion_mode())
+        except Exception:
+            pass
         try:  # 着地モデル (ANALYZE_BOARD_LANDING_ARC)。古い analyze_board には無い。
             from analyze_board import landing_arc_mode
 
@@ -982,6 +988,24 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_risk_top_y_after_drop": round(float(chosen_result.get("risk_top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_merge_result_crosses_deadline": bool(chosen_result.get("merge_result_crosses_deadline", False)) if chosen_result else False,
         "decision_merge_result_top_y": round(float(chosen_result.get("merge_result_top_y", 0.0) or 0.0), 2) if chosen_result else None,
+        "decision_edge_occlusion": (
+            {
+                "applied": bool(chosen_result.get("edge_occlusion_applied")),
+                "support_hit_id": chosen_result.get("edge_occlusion_support_hit_id"),
+                "hit_id": chosen_result.get("edge_occlusion_hit_id"),
+                "edge_clearance": round(float(chosen_result["edge_occlusion_edge_clearance"]), 3)
+                if chosen_result.get("edge_occlusion_edge_clearance") is not None
+                else None,
+                "landing_y": round(float(chosen_result["edge_occlusion_landing_y"]), 3)
+                if chosen_result.get("edge_occlusion_landing_y") is not None
+                else None,
+                "top_y_after_drop": round(float(chosen_result["edge_occlusion_top_y_after_drop"]), 3)
+                if chosen_result.get("edge_occlusion_top_y_after_drop") is not None
+                else None,
+            }
+            if chosen_result and "edge_occlusion_applied" in chosen_result
+            else None
+        ),
         "deadline_safe_candidate_count": len([r for r in results if not r.get("crosses_deadline", False)]),
         "deadline_clean_candidate_count": deadline_clean_candidate_count,
         "deadline_candidate_count": len(results),
@@ -1046,6 +1070,11 @@ def record_match_end(history_f, turn, game_state, final_state, last_decision=Non
     history_f.flush()
 
 
+# docich#6097: measured error of the landing estimate (turn171: geometry said
+# 3.161, the piece actually landed at 3.653). A candidate whose geometry top
+# sits within this distance of the deadline is treated as already over it.
+GEOMETRY_HEADROOM_Y = 0.10
+
 def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module=None):
     """送信直前の最終安全弁: deadline越えと余白消費を差し替える。"""
     results = analysis.get("results", []) if isinstance(analysis, dict) else []
@@ -1054,42 +1083,15 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
 
     chosen_x = float(decision.get("x", 0.0) or 0.0)
     chosen = min(results, key=lambda r: abs(float(r.get("x", 0.0) or 0.0) - chosen_x))
-    # v747 ENDGAME_MERGE_FIRST: 戦略が DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、かつ理由に
-    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、超過フラグを理由に差し戻さない
-    # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
-    if (
-        strategy_module is not None
-        and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
-        and (
-            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING") and chosen.get("merge_grade", "NO") == "DIRECT")
-            or reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
-        )
-    ):
-        return decision
     deadline_y = float(chosen.get("deadline_y", 3.38) or 3.38)
-    deadline_buffer_y = deadline_y - 0.75
-    deadline = analysis.get("deadline", {}) if isinstance(analysis, dict) else {}
-    current_top_edge_y = float(deadline.get("top_edge_y", -5.0) or -5.0)
-    deadline_crossed = bool(deadline.get("deadline_crossed", False))
-    danger_piece_count = int(deadline.get("danger_piece_count", 0) or 0)
 
-    grade_rank = {"DIRECT": 0, "NEAR": 1, "FAR": 2, "NO": 3}
-
-    def risk_top(r):
+    def _early_risk_top(r):
         return float(
             r.get(
                 "risk_top_y_after_drop",
                 r.get("top_y_after_drop", r.get("landing_y", 999.0)),
             )
             or 999.0
-        )
-
-    def rank_candidate(r):
-        grade = r.get("merge_grade", "NO")
-        return (
-            grade_rank.get(grade, 9),
-            risk_top(r),
-            abs(float(r.get("x", 0.0) or 0.0)),
         )
 
     next_type = 0
@@ -1161,6 +1163,110 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         geometry_top_cache[x_key] = top_y
         return top_y
 
+    def geometry_deadline_legal_no_merge(option):
+        """Return a geometrically legal NO landing even if analysis is conservative."""
+        if not isinstance(option, dict) or option.get("merge_grade", "NO") != "NO":
+            return None
+        option_geom_top = geometry_top_at_x(option.get("x"))
+        if option_geom_top is None or option_geom_top > deadline_y:
+            return None
+        edge_top = _float_or_none(option.get("edge_vertical_top_y"))
+        if option.get("wall_rotation_risk") and edge_top is not None and edge_top >= deadline_y:
+            return None
+        return (option_geom_top, option)
+
+
+    # docich#6097: 「安全な代替が存在するのに死活的併合で超過」を許さない。
+    # 死活的（DESPERATE）宣言は候補が無いときの最終手段であり、deadline 内に
+    # 着地できる別候補があるなら通常の安全弁へ落とす（turn76: x=3.0 top=3.215 が
+    # 存在したのに x=-0.043 top=3.77 を選び deadline を割った）。
+    _safe_alternative_exists = any(
+        isinstance(r, dict)
+        and not r.get("crosses_deadline", False)
+        and not r.get("merge_result_crosses_deadline", False)
+        and _early_risk_top(r) <= deadline_y
+        and abs(float(r.get("x", 0.0) or 0.0) - chosen_x) > 1e-9
+        for r in results
+    )
+    # The analyzer's crossing bit is conservative in both directions.  A
+    # crossing-labelled NO lane can still be a real deadline-legal landing;
+    # count it here so the DESPERATE exemption cannot bypass the later
+    # geometry escape before the safety pass even starts (2026-12-09 turn88).
+    def geometric_safe_alternative_exists():
+        return any(
+            abs(float(r.get("x", 0.0) or 0.0) - chosen_x) > 1e-9
+            and geometry_deadline_legal_no_merge(r) is not None
+            for r in results
+            if isinstance(r, dict)
+        )
+
+    # v747 ENDGAME_MERGE_FIRST: 戦略が DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、かつ理由に
+    # DEADLINE_GUARD_DIRECT_MERGE_CROSSING を付けた DIRECT 併合手は、併合後も deadline を
+    # 超えない場合に限り、落下ピースの超過フラグを理由に差し戻さない
+    # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
+    # docich#6097: merge_result_crosses_deadline=True は「併合が成立しても超過する」
+    # 証拠なので免除しない。死活的併合も、deadline 内に代替候補がある場合は免除しない。
+    if (
+        strategy_module is not None
+        and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
+        and (
+            (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING")
+             and chosen.get("merge_grade", "NO") == "DIRECT"
+             and not chosen.get("merge_result_crosses_deadline", False))
+            # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
+            # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
+            # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
+            or (reason_tag_lib.has_marker(decision, "OPEN_TWIN_MERGE_DESPERATE")
+                and not _safe_alternative_exists
+                and not geometric_safe_alternative_exists())
+        )
+    ):
+        return decision
+    deadline_buffer_y = deadline_y - 0.75
+    deadline = analysis.get("deadline", {}) if isinstance(analysis, dict) else {}
+    current_top_edge_y = float(deadline.get("top_edge_y", -5.0) or -5.0)
+    deadline_crossed = bool(deadline.get("deadline_crossed", False))
+    danger_piece_count = int(deadline.get("danger_piece_count", 0) or 0)
+
+    grade_rank = {"DIRECT": 0, "NEAR": 1, "FAR": 2, "NO": 3}
+
+    def risk_top(r):
+        return float(
+            r.get(
+                "risk_top_y_after_drop",
+                r.get("top_y_after_drop", r.get("landing_y", 999.0)),
+            )
+            or 999.0
+        )
+
+    def rank_candidate(r):
+        grade = r.get("merge_grade", "NO")
+        return (
+            grade_rank.get(grade, 9),
+            risk_top(r),
+            abs(float(r.get("x", 0.0) or 0.0)),
+        )
+
+    crossing_xs = [
+        float(r.get("x", 0.0) or 0.0)
+        for r in results
+        if isinstance(r, dict) and r.get("crosses_deadline", False)
+    ]
+
+    def cliff_dx(r):
+        """Nearest deadline-crossing candidate column distance.
+
+        The analyzer evaluates each drop x as a static column, so a safe
+        candidate on a narrow shelf next to a crossing column can still be
+        lost to drift/edge contact (soren-deadline-e3f304e1901c385e2b76:
+        x=2.85 predicted safe on support 152 but settled on the tall stack).
+        Used only as a tie-break so equal-risk safe picks prefer clearance.
+        """
+        if not crossing_xs:
+            return float("inf")
+        x = float(r.get("x", 0.0) or 0.0)
+        return min(abs(x - cx) for cx in crossing_xs)
+
     def risky_merge_result_deadline(r):
         return (
             isinstance(r, dict)
@@ -1176,6 +1282,25 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         else [r for r in results if _candidate_has_non_crossing_landing(r)]
     )
     safe = non_crossing_safe or landing_safe
+    # The analyzer's crossing flag is intentionally conservative.  When it is
+    # wrong in both directions at once (chosen lane false-negative, lower lane
+    # false-positive), searching only `safe` hides the actual escape.  Keep
+    # analyzer-safe candidates authoritative, but add NO-merge candidates whose
+    # independent circle geometry is deadline-legal.  Merge candidates are not
+    # added here because their post-merge top needs the richer analyzer model.
+    safe_ids = {id(r) for r in safe}
+    geometry_legal_no_merges = []
+    # The no-safe case already has a dedicated final escape after the visual
+    # same-country routes.  Expand the early pool only for the mixed-label case;
+    # otherwise this headroom branch would preempt those intentional routes.
+    if safe:
+        for option in results:
+            if id(option) in safe_ids:
+                continue
+            pair = geometry_deadline_legal_no_merge(option)
+            if pair is not None:
+                geometry_legal_no_merges.append(pair[1])
+    deadline_landing_pool = list(safe) + geometry_legal_no_merges
     deadline_clean_candidates = [
         r for r in results
         if isinstance(r, dict)
@@ -1284,6 +1409,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             safe,
             key=lambda r: (
                 risk_top(r),
+                -cliff_dx(r),
                 abs(float(r.get("x", 0.0) or 0.0)),
             ),
         )
@@ -1313,28 +1439,41 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                     key=lambda item: (
                         item[0],
                         risk_top(item[1]),
+                        -cliff_dx(item[1]),
                         abs(float(item[1].get("x", 0.0) or 0.0)),
                     ),
                 )
                 if candidate_geom_top > best_safe_geom_top + 0.20:
                     return best_safe_geom
+                # Keep the guard idempotent: once a lane is already the best
+                # geometric escape, do not fall through to the analyzer-risk
+                # comparison and move back to a taller analyzer-safe lane on
+                # the next postcondition pass.
+                if best_safe_geom is candidate or abs(float(best_safe_geom.get("x", 0.0) or 0.0) - float(candidate.get("x", 0.0) or 0.0)) <= 1e-9:
+                    return None
         if risk_top(candidate) <= risk_top(best_safe) + 0.35:
             return None
         return best_safe
 
     def geometry_underestimate_replacement_for(candidate):
         """Catch analyzer-safe choices that geometry says are already over deadline."""
-        if not isinstance(candidate, dict) or not safe:
+        if not isinstance(candidate, dict) or not deadline_landing_pool:
             return None
         if candidate.get("crosses_deadline", False):
             return None
         candidate_geom_top = geometry_top_at_x(candidate.get("x"))
-        if candidate_geom_top is None or candidate_geom_top <= deadline_y + 0.02:
+        # docich#6097 (turn171): the estimate ran 0.49 low (3.161 predicted vs
+        # 3.653 actual), so a landing inside GEOMETRY_HEADROOM_Y of the deadline
+        # counts as already over it: prefer the clearly lower candidate rather
+        # than betting on the estimate. The 0.25 improvement gate below still
+        # blocks a same-height swap.
+        if (candidate_geom_top is None
+                or candidate_geom_top <= deadline_y - GEOMETRY_HEADROOM_Y):
             return None
         if piece_count < 18 and current_top_edge_y < deadline_y - 1.80:
             return None
         safe_geom_pairs = []
-        for option in safe:
+        for option in deadline_landing_pool:
             if option is candidate:
                 continue
             option_geom_top = geometry_top_at_x(option.get("x"))
@@ -1352,7 +1491,12 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 abs(float(item[1].get("x", 0.0) or 0.0)),
             ),
         )
-        if best_geom_top > candidate_geom_top - 0.25:
+        deadline_escape = (
+            candidate_geom_top > deadline_y
+            and best_geom_top <= deadline_y
+            and candidate_geom_top - best_geom_top >= 0.05
+        )
+        if not deadline_escape and best_geom_top > candidate_geom_top - 0.25:
             return None
         if (
             candidate.get("merge_grade", "NO") in ("DIRECT", "NEAR")
@@ -1366,6 +1510,105 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         ):
             return None
         return best_geom
+
+    def geometry_escape_source(source):
+        return any(
+            marker in str(source or "")
+            for marker in ("deadline_headroom", "geometry_underestimate", "geometry_deadline_escape")
+        )
+
+    def safe_postcondition_replacement_for(candidate, source=""):
+        """Return the best available safe fallback for a crossing NO-merge candidate."""
+        if not isinstance(candidate, dict) or not safe:
+            return None
+        if not candidate.get("crosses_deadline", False):
+            return None
+        # A conservative analyzer crossing label must not make the generic
+        # postcondition undo a lane that independent geometry already proves
+        # deadline-legal (docich#6097 post-#987 mixed-label recurrence).
+        if geometry_deadline_legal_no_merge(candidate) is not None and geometry_escape_source(source):
+            return None
+        if candidate.get("merge_grade", "NO") != "NO":
+            return None
+        # Prefer any safe merge across the whole safe pool first — don't
+        # restrict to a narrow risk band, which can hide the only safe merges
+        # available and force a NEAR→NO downgrade.
+        safe_merges = [
+            r for r in safe
+            if r.get("merge_grade", "NO") in ("DIRECT", "NEAR")
+        ]
+        if safe_merges:
+            return min(safe_merges, key=rank_candidate)
+        min_safe_top = min(risk_top(s) for s in safe)
+        safe_band = [
+            r for r in safe if risk_top(r) <= min_safe_top + 0.05
+        ] or safe
+        return min(
+            safe_band,
+            key=lambda r: (
+                risk_top(r),
+                grade_rank.get(r.get("merge_grade", "NO"), 9),
+                abs(float(r.get("x", 0.0) or 0.0)),
+            ),
+        )
+
+    def geometry_deadline_escape_replacement_for(candidate, source):
+        """Pick a geometrically deadline-legal NO landing when analysis labels all unsafe."""
+        if safe or not isinstance(candidate, dict):
+            return None
+        if candidate.get("merge_grade", "NO") != "NO":
+            return None
+        if chosen.get("merge_grade", "NO") != "NO":
+            return None
+        specialized_lane_contract = any(
+            marker in source
+            for marker in (
+                "pre_russia", "first_russia", "second_russia",
+                "preserve_non_edge", "visual_same_country",
+                "visual_deadline_same_country",
+            )
+        )
+        if specialized_lane_contract:
+            return None
+        chosen_geom_top = geometry_top_at_x(chosen.get("x"))
+        if chosen_geom_top is None or chosen_geom_top <= deadline_y:
+            return None
+        escape_pairs = []
+        for option in results:
+            option_geom_top = geometry_top_at_x(option.get("x"))
+            if option_geom_top is None or option_geom_top > deadline_y:
+                continue
+            edge_top = _float_or_none(option.get("edge_vertical_top_y"))
+            if option.get("wall_rotation_risk") and edge_top is not None and edge_top >= deadline_y:
+                continue
+            escape_pairs.append((option_geom_top, option))
+        if not escape_pairs:
+            return None
+        return min(
+            escape_pairs,
+            key=lambda item: (
+                item[0],
+                risk_top(item[1]),
+                abs(float(item[1].get("x", 0.0) or 0.0)),
+            ),
+        )[1]
+
+    def visual_same_country_risk_acceptable(candidate):
+        """Bound visual same-type rerouting when the current lane is already safe.
+
+        The visual fallback is only inferring a merge that the analyzer did not
+        confirm.  It remains useful when the current candidate already crosses
+        the deadline, but it must not trade a non-crossing NO landing for a
+        crossing one, or for another unconfirmed NO lane whose own optimistic
+        risk estimate is clearly higher (soviet_now#941).
+        """
+        if not isinstance(candidate, dict):
+            return False
+        if chosen.get("crosses_deadline", False):
+            return True
+        if candidate.get("crosses_deadline", False):
+            return False
+        return risk_top(candidate) <= risk_top(chosen) + 0.20
 
     def visual_same_country_replacement():
         """Fallback for visually obvious same-country merges missed by analysis.
@@ -1409,6 +1652,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             and abs(float(r.get("x", 0.0) or 0.0) - target_x)
             <= chosen_target_dx + 0.05
             and abs(float(r.get("x", 0.0) or 0.0)) <= 2.55
+            and visual_same_country_risk_acceptable(r)
         ]
         if not target_band:
             target_band = [
@@ -1418,10 +1662,11 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 and risk_top(r) <= min_pool_risk + 1.9
                 and abs(float(r.get("x", 0.0) or 0.0) - target_x)
                 <= chosen_target_dx + 0.15
+                and visual_same_country_risk_acceptable(r)
             ]
         if not target_band:
             return None
-        return min(
+        replacement = min(
             target_band,
             key=lambda r: (
                 abs(float(r.get("x", 0.0) or 0.0) - target_x),
@@ -1429,6 +1674,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 risk_top(r),
             ),
         )
+        return replacement if visual_same_country_risk_acceptable(replacement) else None
 
     def visual_deadline_same_country_replacement():
         """Hard invariant for deadline boards with visually reachable merges.
@@ -1475,16 +1721,18 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             for r in pool
             if abs(float(r.get("x", 0.0) or 0.0) - target_x) <= 1.10
             and abs(float(r.get("x", 0.0) or 0.0) - target_x) < chosen_dx
+            and visual_same_country_risk_acceptable(r)
         ]
         if not target_band:
             target_band = [
                 r
                 for r in pool
                 if abs(float(r.get("x", 0.0) or 0.0) - target_x) < chosen_dx
+                and visual_same_country_risk_acceptable(r)
             ]
         if not target_band:
             return None
-        return min(
+        replacement = min(
             target_band,
             key=lambda r: (
                 abs(float(r.get("x", 0.0) or 0.0) - target_x),
@@ -1492,6 +1740,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 risk_top(r) if target_y < deadline_y - 2.0 else 0.0,
             ),
         )
+        return replacement if visual_same_country_risk_acceptable(replacement) else None
 
     reason_text = str(decision.get("reason", "") or "")
     decision_tags = reason_tag_lib.tags_for_decision(decision)
@@ -2524,6 +2773,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             ),
         )
 
+    chosen_geometry_replacement = geometry_underestimate_replacement_for(chosen)
     country_route_reason = (
         10 <= next_type <= 12
         and reason_tag_lib.has_any_marker(
@@ -2538,6 +2788,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         and not urgent_merge_pressure
         and not risky_merge_result_deadline(chosen)
         and deadline_headroom_replacement_for(chosen) is None
+        and (not deadline_precontact_pressure or chosen_geometry_replacement is None)
         and not chosen.get("crosses_deadline", False)
         and chosen_top <= min_risk_top + 2.0
         and abs(chosen_x) <= 2.65
@@ -2565,7 +2816,6 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # treats the conditional above as a branch that can skip its first binding.
     _birth_replacement = None
     chosen_headroom_replacement = deadline_headroom_replacement_for(chosen)
-    chosen_geometry_replacement = geometry_underestimate_replacement_for(chosen)
 
     if (
         chosen.get("merge_grade", "NO") == "DIRECT"
@@ -2585,6 +2835,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     elif risky_merge_result_deadline(chosen):
         replacement = min(deadline_clean_candidates, key=rank_candidate)
         replacement_source = "avoid_merge_result_deadline"
+
+    elif chosen_geometry_replacement is not None and deadline_precontact_pressure:
+        replacement = chosen_geometry_replacement
+        replacement_source = "geometry_underestimate_postcondition"
 
     elif urgent_direct_pressure:
         if chosen in safe_direct:
@@ -2743,6 +2997,15 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             else "risk_band"
         )
 
+    # A headroom/generic safe replacement can still be a geometry false
+    # negative when the lower escape was labeled crossing by the analyzer.
+    # Re-check the initial generic replacement before visual or specialized
+    # lane postconditions.  geometry_underestimate_replacement_for searches the
+    # expanded deadline_landing_pool, including those geometrically legal NO lanes.
+    if (replacement_geometry := geometry_underestimate_replacement_for(replacement)) is not None:
+        replacement = replacement_geometry
+        replacement_source = f"{replacement_source}_geometry_underestimate_postcondition"
+
     # If the analysis still says NO but the live board has a high same-country
     # target far from the chosen drop, prefer a candidate that actually moves
     # toward that target. This is the visual invariant the logs alone have been
@@ -2781,6 +3044,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                     if abs(float(r.get("x", 0.0) or 0.0) - target_x) <= 1.05
                     and abs(float(r.get("x", 0.0) or 0.0) - target_x) < current_dx
                     and risk_top(r) <= max(risk_top(replacement) + 0.8, min_risk_top + 1.7)
+                    and visual_same_country_risk_acceptable(r)
                 ]
                 if visual_band:
                     replacement = min(
@@ -2826,33 +3090,8 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # Crossing DIRECT/NEAR candidates are allowed by the mandatory rule because
     # the contact can immediately collapse the risky piece instead of adding a
     # dead placement.
-    if (
-        safe
-        and replacement.get("crosses_deadline", False)
-        and replacement.get("merge_grade", "NO") == "NO"
-    ):
-        # Prefer any safe merge across the whole safe pool first — don't
-        # restrict to a narrow risk band, which can hide the only safe merges
-        # available and force a NEAR→NO downgrade.
-        safe_merges = [
-            r for r in safe
-            if r.get("merge_grade", "NO") in ("DIRECT", "NEAR")
-        ]
-        if safe_merges:
-            replacement = min(safe_merges, key=rank_candidate)
-        else:
-            min_safe_top = min(risk_top(s) for s in safe)
-            safe_band = [
-                r for r in safe if risk_top(r) <= min_safe_top + 0.05
-            ] or safe
-            replacement = min(
-                safe_band,
-                key=lambda r: (
-                    risk_top(r),
-                    grade_rank.get(r.get("merge_grade", "NO"), 9),
-                    abs(float(r.get("x", 0.0) or 0.0)),
-                ),
-            )
+    if (safe_post_replacement := safe_postcondition_replacement_for(replacement, replacement_source)) is not None:
+        replacement = safe_post_replacement
         replacement_source = f"{replacement_source}_safe_postcondition"
 
     if (
@@ -3051,6 +3290,10 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         replacement.get("crosses_deadline", False)
         and replacement.get("merge_grade", "NO") == "NO"
         and safe
+        and not (
+            geometry_deadline_legal_no_merge(replacement) is not None
+            and geometry_escape_source(replacement_source)
+        )
     ):
         risk_band = [
             r for r in results if risk_top(r) <= min_risk_top + 0.05
@@ -3087,7 +3330,7 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 ),
             )
 
-    if (headroom_replacement := deadline_headroom_replacement_for(replacement)) is not None:
+    if not geometry_escape_source(replacement_source) and (headroom_replacement := deadline_headroom_replacement_for(replacement)) is not None:
         replacement = headroom_replacement
         replacement_source = f"{replacement_source}_deadline_headroom"
         if (pre_russia_lane_replacement := pre_russia_t12_lane_replacement_for(replacement)) is not None:
@@ -3156,6 +3399,14 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     if (single_t13_t12_replacement := pre_russia_single_t13_t12_replacement_for(replacement)) is not None:
         replacement = single_t13_t12_replacement
         replacement_source = f"{replacement_source}_pre_russia_single_t13_t12_lane"
+
+    if (final_safe_replacement := safe_postcondition_replacement_for(replacement, replacement_source)) is not None:
+        replacement = final_safe_replacement
+        replacement_source = f"{replacement_source}_final_safe_postcondition"
+
+    if (geometry_escape := geometry_deadline_escape_replacement_for(replacement, replacement_source)) is not None:
+        replacement = geometry_escape
+        replacement_source = f"{replacement_source}_geometry_deadline_escape"
 
     new_decision = dict(decision)
     old_grade = chosen.get("merge_grade", "NO")

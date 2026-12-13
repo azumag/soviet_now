@@ -7,6 +7,24 @@ this helper cannot run, so ordering improvements never turn into a queue stall.
 
 from __future__ import annotations
 
+import importlib.util
+import os
+
+def _docich_delegate():
+    path = Path(os.getenv("DOCICH_ROOT", "/home/ubuntu/docich")) / "src" / "docich" / Path(__file__).name
+    try:
+        if not path.is_file() or path.resolve() == Path(__file__).resolve():
+            return None
+        spec = importlib.util.spec_from_file_location("docich_delegate_" + Path(__file__).stem, path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
 import re
 import sys
 from pathlib import Path
@@ -65,6 +83,12 @@ def main(argv: list[str]) -> int:
     print(selected)
     return 0
 
+
+_delegate = _docich_delegate()
+if _delegate is not None:
+    for _name in ['pending_sort_key', 'select_next_pending', 'main']:
+        if callable(getattr(_delegate, _name, None)):
+            globals()[_name] = getattr(_delegate, _name)
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))

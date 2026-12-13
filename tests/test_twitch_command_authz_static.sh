@@ -110,7 +110,7 @@ GUARDED=$(echo "$OUT" | sed -n 's/^GUARDED_HITS://p')
 
 # --- registryに登録されているcommand id は daemon が全て使っている ---
 # (registry.sh 側で宣言されたのに daemon から一切参照されない = 死んだ定義を検出)
-for id in clip stream_start audio_repair pitch tempo voice_style asmr ntrob doushi; do
+for id in clip audio_repair pitch tempo voice_style asmr ntrob doushi; do
     grep -q "twitch_cmd_authorize \"$id\"" "$DAEMON" && ok || ng "daemon does not call twitch_cmd_authorize for registered id: $id"
     grep -q "twitch_cmd_register \"$id\"" "$REGISTRY" && ok || ng "registry does not register id used by daemon: $id"
 done
@@ -122,7 +122,7 @@ trap 'rm -rf "$CANARY_DIR"' EXIT
 CANARY_FILE="$CANARY_DIR/canary_daemon.sh"
 cp "$DAEMON" "$CANARY_FILE"
 # authorize gateを迂回する新規side effect呼び出しを追加する
-printf '\n./obs_control.sh stream-start # UNGUARDED (canary)\n' >> "$CANARY_FILE"
+printf '\n./twitch_clip.sh stream-start # UNGUARDED (canary)\n' >> "$CANARY_FILE"
 CANARY_OUT=$(run_check "$CANARY_FILE")
 echo "$CANARY_OUT" | grep -q '^NG$' && ok || ng "static check failed to detect an intentionally unguarded side-effect call site (canary)"
 echo "$CANARY_OUT" | grep -q '^VIOLATION:.*UNGUARDED (canary)' && ok || ng "canary violation not reported with expected line content"

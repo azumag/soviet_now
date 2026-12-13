@@ -41,6 +41,7 @@ on:
       - 'tests/test_post_russia_chain_cover.py'
       - 'tests/test_pre_russia_chain_cover.py'
       - 'tests/test_pre_russia_ukraine_pair_lane.py'
+      - 'tests/test_deadline_postcondition_order.py'
       - 'tests/test_probable_merge_contact.py'
       - 'tests/test_reactive_pair_helper.py'
       - 'tests/test_reactive_pair_strategy_contract.py'
@@ -111,6 +112,7 @@ on:
       - 'tests/test_post_russia_chain_cover.py'
       - 'tests/test_pre_russia_chain_cover.py'
       - 'tests/test_pre_russia_ukraine_pair_lane.py'
+      - 'tests/test_deadline_postcondition_order.py'
       - 'tests/test_probable_merge_contact.py'
       - 'tests/test_reactive_pair_helper.py'
       - 'tests/test_reactive_pair_strategy_contract.py'
@@ -170,7 +172,7 @@ jobs:
           tests.test_anchor_lane_seed_contact tests.test_decide_missing_defaults
           tests.test_first_russia_t11_lane_guard tests.test_merge_top_model
           tests.test_post_russia_chain_cover tests.test_pre_russia_chain_cover
-          tests.test_pre_russia_ukraine_pair_lane tests.test_probable_merge_contact
+          tests.test_pre_russia_ukraine_pair_lane tests.test_deadline_postcondition_order tests.test_probable_merge_contact
           tests.test_reactive_pair_helper tests.test_reactive_pair_strategy_contract
           tests.test_same_type_seed_contact tests.test_strategy_accumulate_shadow
           tests.test_strategy_run_journal tests.test_strategy_runner_child_reaping

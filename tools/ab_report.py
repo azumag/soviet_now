@@ -209,16 +209,30 @@ def blocks(rows, pattern, key="eval"):
     return diffs
 
 
-def sign_flip_p(diffs, draws=10000, seed=1):
-    """符号反転並べ替え検定 (両側): |mean(d)| が偶然で出る確率。"""
+def sign_flip_p(diffs, draws=10000, seed=1, alternative="two-sided"):
+    """符号反転並べ替え検定。
+
+    alternative="two-sided" (既定): |mean(d)| が偶然で出る確率 (従来どおり)。
+    alternative="greater": mean(d) 以上の平均が出る確率 (片側、方向再現用)。
+    alternative="less":    mean(d) 以下の平均が出る確率 (片側)。
+    """
     if len(diffs) < 2:
         return None
-    obs = abs(st.mean(diffs))
+    obs = st.mean(diffs)
+    if alternative == "two-sided":
+        target = abs(obs)
+    elif alternative == "greater":
+        target = obs
+    elif alternative == "less":
+        target = -obs
+    else:
+        raise ValueError("alternative must be two-sided|greater|less")
     rng = random.Random(seed)
     hit = 0
     for _ in range(draws):
         m = sum(d if rng.random() < 0.5 else -d for d in diffs) / len(diffs)
-        if abs(m) >= obs - 1e-12:
+        stat = abs(m) if alternative == "two-sided" else (m if alternative == "greater" else -m)
+        if stat >= target - 1e-12:
             hit += 1
     return hit / draws
 

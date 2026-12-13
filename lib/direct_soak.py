@@ -42,7 +42,6 @@ class SoakConfig:
     direct_status_file: Path
     game_health_file: Path
     relay_unit: str
-    obs_unit: str
     ffmpeg_bin: str
     pulse_source: str
     audio_probe_duration_sec: int
@@ -57,7 +56,6 @@ class SoakConfig:
             "direct_status_file": str(self.direct_status_file),
             "game_health_file": str(self.game_health_file),
             "relay_unit": self.relay_unit,
-            "obs_unit": self.obs_unit,
             "ffmpeg_bin": self.ffmpeg_bin,
             "pulse_source": self.pulse_source,
             "audio_probe_duration_sec": self.audio_probe_duration_sec,
@@ -98,9 +96,9 @@ def load_config(
     interval_override: int | None = None,
 ) -> SoakConfig:
     source = os.environ if env is None else env
-    backend = str(source.get("SOREN_STREAM_BACKEND", "obs")).strip().lower()
-    if backend not in {"obs", "ffmpeg"}:
-        raise SoakConfigError("SOREN_STREAM_BACKEND must be obs or ffmpeg")
+    backend = str(source.get("SOREN_STREAM_BACKEND", "ffmpeg")).strip().lower()
+    if backend != "ffmpeg":
+        raise SoakConfigError("SOREN_STREAM_BACKEND must be ffmpeg")
     duration_raw: object = (
         duration_override
         if duration_override is not None
@@ -135,7 +133,6 @@ def load_config(
             "tmp/state/game_render_health.json",
         ),
         relay_unit="soren-rtmp-relay.service",
-        obs_unit=str(source.get("OBS_SYSTEMD_UNIT", "obs.service") or "obs.service"),
         ffmpeg_bin=ffmpeg_bin,
         pulse_source=pulse_source,
         audio_probe_duration_sec=_strict_int(
@@ -293,19 +290,39 @@ def _system_snapshot(ffmpeg_pid: object) -> dict[str, object]:
     return result
 
 
-def _publisher_count() -> int:
+def _publisher_count(proc_root: Path = Path("/proc")) -> int:
+    def is_owner_command(parts: list[bytes]) -> bool:
+        for index, part in enumerate(parts):
+            if part in {b"lib/direct_stream.py"} or part.endswith(b"/lib/direct_stream.py"):
+                return index + 1 < len(parts) and parts[index + 1] == b"run"
+            if part != b"docich.stream_supervisor":
+                continue
+            index += 1
+            while index < len(parts):
+                current = parts[index]
+                if current == b"--root":
+                    index += 2
+                    continue
+                if current.startswith(b"--root="):
+                    index += 1
+                    continue
+                return current == b"run"
+            return False
+        return False
+
+    count = 0
     try:
-        result = subprocess.run(
-            ["ps", "-eo", "args="],
-            text=True,
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        entries = list(proc_root.glob("[0-9]*/cmdline"))
+    except OSError:
         return -1
-    pattern = re.compile(r"(?:^|/)lib/direct_stream[.]py[ \t]+run(?:[ \t]|$)")
-    return sum(1 for line in result.stdout.splitlines() if pattern.search(line))
+    for path in entries:
+        try:
+            parts = [part for part in path.read_bytes().split(b"\x00") if part]
+        except OSError:
+            continue
+        if is_owner_command(parts):
+            count += 1
+    return count
 
 
 def _relay_publisher_connection_count() -> int:
@@ -399,7 +416,6 @@ def collect_sample(config: SoakConfig, sampled_at: float | None = None) -> dict[
         "direct": direct,
         "game": _game_snapshot(config.game_health_file),
         "relay": _service_state(config.relay_unit),
-        "obs": _service_state(config.obs_unit),
         "publisher_process_count": _publisher_count(),
         "relay_publisher_connection_count": _relay_publisher_connection_count(),
         "audio": _probe_audio(config),
@@ -443,7 +459,6 @@ def summarize_samples(samples: Sequence[Mapping[str, object]], expected_duration
     game_fps_values: list[float] = []
     running_count = 0
     relay_active_count = 0
-    obs_inactive_count = 0
     publisher_counts: list[int] = []
     relay_publisher_counts: list[int] = []
     audio_probe_success_count = 0
@@ -455,14 +470,11 @@ def summarize_samples(samples: Sequence[Mapping[str, object]], expected_duration
         direct = row.get("direct") if isinstance(row.get("direct"), Mapping) else {}
         game = row.get("game") if isinstance(row.get("game"), Mapping) else {}
         relay = row.get("relay") if isinstance(row.get("relay"), Mapping) else {}
-        obs = row.get("obs") if isinstance(row.get("obs"), Mapping) else {}
         audio = row.get("audio") if isinstance(row.get("audio"), Mapping) else {}
         if direct.get("running") is True:
             running_count += 1
         if relay.get("active") is True:
             relay_active_count += 1
-        if obs.get("active") is False:
-            obs_inactive_count += 1
         publisher = int(_number(row.get("publisher_process_count"), -1))
         if publisher >= 0:
             publisher_counts.append(publisher)
@@ -526,7 +538,6 @@ def summarize_samples(samples: Sequence[Mapping[str, object]], expected_duration
     mean_output_fps = frame_delta / frame_seconds if frame_seconds > 0 else 0.0
     running_ratio = running_count / count if count else 0.0
     relay_ratio = relay_active_count / count if count else 0.0
-    obs_inactive_ratio = obs_inactive_count / count if count else 0.0
     publisher_max = max(publisher_counts) if publisher_counts else -1
     publisher_min = min(publisher_counts) if publisher_counts else -1
     relay_publisher_max = max(relay_publisher_counts) if relay_publisher_counts else -1
@@ -551,7 +562,6 @@ def summarize_samples(samples: Sequence[Mapping[str, object]], expected_duration
         ),
         "direct_running_ratio_0_99": running_ratio >= 0.99,
         "relay_active_all_samples": relay_ratio == 1.0,
-        "obs_inactive_all_samples": obs_inactive_ratio == 1.0,
         "audio_probe_success_ratio_0_99": audio_probe_success_ratio >= 0.99,
         "combined_audio_present_ratio_0_99": audio_present_ratio >= 0.99,
     }
@@ -577,7 +587,6 @@ def summarize_samples(samples: Sequence[Mapping[str, object]], expected_duration
         "restart_count": restart_count,
         "direct_running_ratio": round(running_ratio, 6),
         "relay_active_ratio": round(relay_ratio, 6),
-        "obs_inactive_ratio": round(obs_inactive_ratio, 6),
         "publisher_count_min": publisher_min,
         "publisher_count_max": publisher_max,
         "relay_publisher_connection_count_min": relay_publisher_min,
@@ -609,8 +618,6 @@ def _validate_runtime(config: SoakConfig) -> None:
         raise SoakRuntimeError("direct stream is not running")
     if not _service_state(config.relay_unit).get("active"):
         raise SoakRuntimeError("RTMP relay is not active")
-    if _service_state(config.obs_unit).get("active"):
-        raise SoakRuntimeError("OBS must be inactive during direct-stream soak")
     if _publisher_count() != 1:
         raise SoakRuntimeError("expected exactly one direct-stream publisher process")
 

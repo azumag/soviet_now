@@ -791,7 +791,7 @@ schedule_nonessential_audio_jobs() {
 		_run_timed_corner "theme_${recurring_hour}_05" start_random_radio_corner "$game_num" "$score" &
 	fi
 
-	# 時事ニュース(jiji): 毎時15,45（ニュースと交互、15分間隔）
+	# 時事ニュース速報(jiji): 毎時15,45（ニュースと交互、15分間隔）
 	if _try_timed_corner "jiji_${recurring_hour}_15" "$recurring_hour" 15; then
 		_run_timed_corner "jiji_${recurring_hour}_15" _run_jiji_corner_guarded "$game_num" "$score" &
 	elif _try_timed_corner "jiji_${recurring_hour}_45" "$recurring_hour" 45; then
@@ -1159,7 +1159,7 @@ _legacy_schedule_nonessential_audio_jobs() {
 		fi
 	fi
 
-	# 時事ニュースコーナー: サイクル4,8ゲーム目（2つで30分間隔相当）
+	# 時事ニュース速報: サイクル4,8ゲーム目（2つで30分間隔相当）
 	if ((game_num % ${MIN_GAMES_BEFORE_IMPROVE:-12} == 4 || game_num % ${MIN_GAMES_BEFORE_IMPROVE:-12} == 8)); then
 		if [ "$skip_nonessential_radio" = true ]; then
 			log "[JIJI] skip: comment backlog=${comment_total} (queued=${comment_queued}, playing=${comment_playing}, threshold=${comment_backlog_skip_threshold})"

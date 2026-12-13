@@ -17,9 +17,6 @@ def prepare_root(root, source=SOURCE):
     (root / "core").mkdir(parents=True)
     for name in ("overlay_notify.sh", "generate_event_overlay.py", "core/config.sh"):
         shutil.copyfile(source / name, root / name)
-    obs = root / "obs_control.sh"
-    obs.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> obs_calls.txt\n')
-    obs.chmod(0o755)
     # Core config migrations are outside the writer under test.
     (root / "tmp/state").mkdir(parents=True)
     (root / "tmp/state/.migrated").touch()
@@ -59,7 +56,7 @@ class TestNativeOverlayLock(unittest.TestCase):
             self.assertEqual(len(events.read_text().splitlines()), 1)
             self.assertEqual(lock_path.stat().st_ino, inode)
 
-    def test_native_lock_timeout_does_not_publish_or_touch_obs(self):
+    def test_native_lock_timeout_does_not_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             prepare_root(root)
@@ -70,7 +67,6 @@ class TestNativeOverlayLock(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"another overlay edit in progress", result.stderr)
             self.assertFalse(events.exists())
-            self.assertFalse((root / "obs_calls.txt").exists())
 
     def test_native_preserves_trimming_and_explore_behavior(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,7 +82,7 @@ class TestNativeOverlayLock(unittest.TestCase):
             env["EXPLORE_MODE"] = "1"
             subprocess.run(native_command(root, "ignored"), env=env, check=True, capture_output=True, timeout=10)
             self.assertEqual(events.read_bytes(), previous)
-            self.assertEqual(len((root / "obs_calls.txt").read_text().splitlines()), 3)
+            self.assertFalse((root / "obs_calls.txt").exists())
 
     def test_prefers_docich_renderer_and_does_not_duplicate_notifications(self):
         with tempfile.TemporaryDirectory() as tmp:

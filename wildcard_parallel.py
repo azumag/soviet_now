@@ -114,9 +114,8 @@ def resolve_node_bin() -> str:
 
     The orchestrator is spawned from the improve subprocess, whose PATH may not have
     nvm sourced. Calling bare "node" there raises FileNotFoundError that the callers
-    swallow, so the chrome window title was never set and OBS window capture could not
-    find the candidate window. Mirror obs_control.sh's fallback list so node-backed
-    helpers (window title, preview capture, bridge launch) work in any launch context.
+    swallow, so chrome window setup can fail silently. Keep the node-backed helpers
+    (window title, preview capture, bridge launch) available in any launch context.
     """
     global _NODE_BIN_CACHE
     if _NODE_BIN_CACHE:
@@ -226,6 +225,7 @@ def no_winner_reason(candidates: list["CandidateResult"]) -> str:
 def wildcard_parallel_params(args: argparse.Namespace) -> dict:
     return {
         "jobs": _int(getattr(args, "jobs", 0), 0),
+        "max_workers": _int(getattr(args, "max_workers", 1), 1),
         "max_games": _int(getattr(args, "games", 0), 0),
         "min_successful_games": _int(getattr(args, "min_successful_games", 0), 0),
         "cull_after_games": _int(getattr(args, "cull_after_games", 0), 0),
@@ -413,7 +413,6 @@ _CHROME_LAUNCH_LOCK = Lock()
 # during SCStream teardown/recreate.  A single mutex + 3s settle delay
 # eliminates the race window.  (Root cause confirmed from OBS crash report
 # OBS-2026-06-01-132749.ips: Thread 84 abort in obs_source_update.)
-_OBS_SOURCE_LOCK = Lock()
 
 # Repaired-once-per-process guard for the LaunchServices registration of the
 # resolved Chrome-for-Testing bundle.
@@ -1172,10 +1171,11 @@ def append_failure_summary(result: dict) -> None:
             err = str(c.get("error") or "")
             if not err and status in ("accepted", "won", "leader", "running"):
                 continue
+            error_limit = 1200 if any(marker in err.upper() for marker in FATAL_DIAGNOSTIC_MARKERS) else 300
             rows.append({
                 "job_id": c.get("job_id"),
                 "status": status,
-                "error": err[:300],
+                "error": err[:error_limit],
                 "games": len(c.get("scores") or []),
                 "generation": c.get("generation"),
             })
@@ -1220,17 +1220,19 @@ def write_interrupted_result_from_status(
     return True
 
 
+
+
 def _overlay_preview_enabled() -> bool:
     """Whether to show per-candidate screenshot previews in the HTML overlay.
 
-    When OBS window capture is active the live Chrome windows are already on
-    screen, so the embedded screenshots are redundant. Default: off if window
-    capture is on. Explicit override via WILDCARD_PARALLEL_OVERLAY_PREVIEW.
+    The direct FFmpeg broadcast overlay consumes the status JSON, not browser
+    screenshots, so previews default off unless the operator explicitly opts in via
+    WILDCARD_PARALLEL_OVERLAY_PREVIEW.
     """
     val = os.environ.get("WILDCARD_PARALLEL_OVERLAY_PREVIEW")
     if val is not None and val.strip() != "":
         return val.strip().lower() not in ("0", "false", "no", "off")
-    return os.environ.get("WILDCARD_PARALLEL_OBS_WINDOW_SOURCES", "0") != "1"
+    return False
 
 
 def render_overlay(status_path: Path, html_path: Path, payload: dict) -> None:
@@ -1847,76 +1849,6 @@ def stop_status_controller(status_file: Path, wait_sec: float = 5.0) -> bool:
     return True
 
 
-def hide_wildcard_candidate_obs_sources(
-    status_file: Path | None = None,
-    jobs: int = 0,
-    reason: str = "cleanup",
-) -> list[str]:
-    """Hide stale OBS candidate window-capture tiles after a parallel run ends.
-
-    The candidate Chrome cleanup reaps browser processes, but after an OBS crash
-    the scene items can remain visible with the last captured frame. Hiding the
-    known wildcardParallelCandN items is idempotent and leaves the main game
-    capture untouched.
-    """
-    if os.environ.get("WILDCARD_PARALLEL_OBS_CLEANUP_SOURCES", "1") == "0":
-        return []
-    if not (REPO_ROOT / "obs_control.sh").exists():
-        return []
-
-    prefix = os.environ.get("WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX", "wildcardParallelCand")
-    scene = os.environ.get("OBS_DASHBOARD_SCENE", "soren")
-    count = max(6, _int(jobs, 0))
-    indexes: set[int] = set()
-
-    if status_file:
-        try:
-            data = json.loads(Path(status_file).read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-        try:
-            count = max(count, _int((data.get("params") or {}).get("jobs"), 0))
-        except Exception:
-            pass
-        for candidate in data.get("candidates") or []:
-            if not isinstance(candidate, dict):
-                continue
-            index = _int(candidate.get("index"), -1)
-            if index >= 0:
-                indexes.add(index + 1)
-
-    count = max(count, _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_CLEANUP_COUNT"), 0))
-    count = max(0, min(count, 64))
-    indexes.update(range(1, count + 1))
-    sources = [f"{prefix}{index}" for index in sorted(indexes) if index > 0]
-    if not sources:
-        return []
-
-    log_path = REPO_ROOT / "tmp" / "debug" / "wildcard_parallel_obs_cleanup.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    env = {
-        **os.environ,
-        "OBS_WEBSOCKET_TIMEOUT_MS": os.environ.get(
-            "WILDCARD_PARALLEL_OBS_CLEANUP_TIMEOUT_MS",
-            "2500",
-        ),
-    }
-    timeout = max(5, min(20, 3 + len(sources)))
-    try:
-        with open(log_path, "ab") as err:
-            err.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] hide {reason}: {' '.join(sources)}\n".encode("utf-8"))
-            subprocess.run(
-                ["./obs_control.sh", "hide", scene, *sources],
-                cwd=REPO_ROOT,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=err,
-                timeout=timeout,
-                check=False,
-            )
-    except Exception:
-        pass
-    return sources
 
 
 def _safe_resolve(path: Path) -> Path:
@@ -2349,6 +2281,79 @@ def tail_text(path: Path, limit: int = 500) -> str:
         return ""
 
 
+FATAL_DIAGNOSTIC_MARKERS = ("FATAL", "CHECK", "SIGTRAP", "SIGABRT")
+
+
+def diagnostic_log_excerpt(path: Path, limit: int = 500) -> str:
+    """Return a bounded log excerpt without dropping crash-decisive lines.
+
+    Chromium often prints the FATAL/CHECK line before a long Crashpad or noise
+    tail, so a plain trailing slice loses the only causal line (#868). Scan the
+    whole file for high-signal lines first, then append the ordinary tail for
+    local context. Never raises.
+    """
+    try:
+        if not path.exists():
+            return ""
+        priority: list[str] = []
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                upper = line.upper()
+                if any(marker in upper for marker in FATAL_DIAGNOSTIC_MARKERS):
+                    priority.append(line[:500])
+        if len(priority) > 12:
+            priority = priority[:5] + [f"... {len(priority) - 10} diagnostic lines omitted ..."] + priority[-5:]
+        tail = tail_text(path, limit)
+        if priority:
+            prioritized = " ; ".join(priority)
+            if tail and prioritized not in tail:
+                return f"priority: {prioritized} | tail: {tail}"
+            return prioritized
+        return tail
+    except Exception:
+        return ""
+
+
+def preserve_bridge_stderr_log(workdir: Path) -> str:
+    """Preserve a bounded copy of a failed slot's bridge stderr beyond run cleanup.
+
+    Returns the archive path, or an empty string when no stderr log exists. Keeps
+    only the latest WILDCARD_PARALLEL_STDERR_PRESERVE_KEEP files (default 5).
+    """
+    src = workdir / "tmp" / "soviet_local.stderr.log"
+    try:
+        if not src.exists() or src.stat().st_size <= 0:
+            return ""
+        archive_dir = REPO_ROOT / "logs" / "wildcard_bridge_stderr"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        slot = re.sub(r"[^A-Za-z0-9_.-]+", "-", workdir.name or "slot")
+        dest = archive_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-{os.getpid()}-{slot}.log"
+        max_bytes = max(4096, _int(os.getenv("WILDCARD_PARALLEL_STDERR_PRESERVE_BYTES"), 1024 * 1024))
+        size = src.stat().st_size
+        if size <= max_bytes:
+            shutil.copy2(src, dest)
+        else:
+            half = max_bytes // 2
+            with src.open("rb") as inf, dest.open("wb") as outf:
+                outf.write(inf.read(half))
+                outf.write(f"\n... truncated {size - max_bytes} bytes ...\n".encode("utf-8"))
+                inf.seek(size - half)
+                outf.write(inf.read())
+        keep = max(1, _int(os.getenv("WILDCARD_PARALLEL_STDERR_PRESERVE_KEEP"), 5))
+        archives = sorted(archive_dir.glob("*.log"), key=lambda item: item.stat().st_mtime, reverse=True)
+        for old in archives[keep:]:
+            try:
+                old.unlink()
+            except Exception:
+                pass
+        return str(dest)
+    except Exception:
+        return ""
+
+
 def bridge_failure_detail(workdir: Path, rc: int | None = None) -> str:
     tmp_dir = workdir / "tmp"
     parts: list[str] = []
@@ -2356,19 +2361,22 @@ def bridge_failure_detail(workdir: Path, rc: int | None = None) -> str:
         parts.append(f"bridge exited rc={rc}")
     else:
         parts.append("bridge did not produce game_state")
+    stderr_archive = preserve_bridge_stderr_log(workdir)
 
     for label, path in (
         ("stderr", tmp_dir / "soviet_local.stderr.log"),
         ("stdout", tmp_dir / "soviet_local.stdout.log"),
         ("exit", tmp_dir / "soviet_local.exit.log"),
     ):
-        tail = tail_text(path)
+        tail = diagnostic_log_excerpt(path) if label == "stderr" else tail_text(path)
         if tail:
             parts.append(f"{label}: {tail}")
         elif path.exists():
             parts.append(f"{label}: empty")
         else:
             parts.append(f"{label}: missing")
+    if stderr_archive:
+        parts.append(f"stderr_archive: {stderr_archive}")
     return " | ".join(parts)
 
 
@@ -2655,8 +2663,21 @@ def cleanup_chrome_profile_processes(profile_dir: str, cdp_port: int) -> None:
                 pass
             except Exception:
                 pass
-        if sig == signal.SIGTERM and pids:
-            time.sleep(0.8)
+        if pids:
+            deadline = time.time() + (1.5 if sig == signal.SIGTERM else 0.8)
+            while time.time() < deadline:
+                alive = []
+                for pid in pids:
+                    try:
+                        os.kill(pid, 0)
+                        alive.append(pid)
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        pass
+                if not alive:
+                    break
+                time.sleep(0.05)
 
 
 def cleanup_wildcard_chrome_processes(
@@ -2884,93 +2905,6 @@ def _regex_escape(value: str) -> str:
     return re.escape(value)
 
 
-def maybe_show_obs_candidate_source(candidate: CandidateResult) -> None:
-    window_sources = os.environ.get(
-        "WILDCARD_PARALLEL_OBS_WINDOW_SOURCES",
-        os.environ.get("WILDCARD_PARALLEL_OBS_BROWSER_SOURCES", "1"),
-    )
-    if window_sources != "1":
-        return
-    if not candidate.cdp_port:
-        return
-    if not (REPO_ROOT / "obs_window_capture_source.sh").exists() or not (REPO_ROOT / "obs_control.sh").exists():
-        return
-    scene = os.environ.get("OBS_DASHBOARD_SCENE", "soren")
-    prefix = os.environ.get("WILDCARD_PARALLEL_CANDIDATE_SOURCE_PREFIX", "wildcardParallelCand")
-    source = f"{prefix}{candidate.index + 1}"
-    title = f"Wildcard Parallel Cand {candidate.index + 1}"
-    window_pattern = _regex_escape(title)
-    # 3 cols x 2 rows tile grid filling the area BELOW the overlay strip:
-    # x=[0,1920] (3*640), y=[200,1080] (strip 200 + 2*440). Tiles are a higher
-    # OBS layer than the overlay, so they occupy the transparent area only and
-    # never cover the opaque top strip.
-    cols = max(1, _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_COLS"), 3))
-    w = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_W"), 640)
-    h = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_H"), 440)
-    col_stride = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_COL_STRIDE"), 640)
-    row_stride = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_ROW_STRIDE"), 440)
-    x = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_X"), 0) + (candidate.index % cols) * col_stride
-    y = _int(os.environ.get("WILDCARD_PARALLEL_OBS_CANDIDATE_Y"), 200) + (candidate.index // cols) * row_stride
-    log_path = REPO_ROOT / "tmp" / "debug" / "obs_control.err.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    import time as _time
-    # Set the Chrome window title BEFORE acquiring the OBS lock so CDP work
-    # happens in parallel while we wait for the mutex.
-    if candidate.cdp_port and candidate.workdir:
-        try:
-            set_candidate_window_title(candidate.cdp_port, title, candidate.workdir)
-        except Exception:
-            pass
-    # Serialize all obs_source_update calls under a single process-wide lock.
-    # mac-capture (SCK) has a double-free when two threads hit obs_source_update
-    # concurrently — even on different sources — due to OBS internal timer vs
-    # WebSocket handler races on SCStream teardown.  Hold the lock for the full
-    # SetInputSettings + 3s SCK-settle window so no other slot can fire until
-    # macOS finishes tearing down the old stream.
-    with _OBS_SOURCE_LOCK:
-        # Secondary stagger: within the lock window, space calls by slot index
-        # to avoid hammering the OBS WebSocket handshake queue.
-        _time.sleep(candidate.index * 0.4)
-        try:
-            with open(log_path, "ab") as err:
-                for _attempt in range(2):
-                    proc = subprocess.run(
-                        ["./obs_window_capture_source.sh", "ensure", scene, source, window_pattern, "com.google.chrome.for.testing", "show"],
-                        cwd=REPO_ROOT,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        timeout=10,
-                        check=False,
-                    )
-                    err.write(proc.stderr or b"")
-                    if proc.returncode == 0 and b"non-101" not in (proc.stderr or b"") and b"network error" not in (proc.stderr or b"").lower():
-                        break
-                    if _attempt == 0:
-                        _time.sleep(1.5)
-                subprocess.run(
-                    ["./obs_control.sh", "transform", scene, source, str(x), str(y), "1", "1", str(w), str(h)],
-                    cwd=REPO_ROOT,
-                    env={
-                        **os.environ,
-                        "OBS_CONTROL_TRANSFORM_MODE": "force",
-                        # crop-to-fill: cover the whole cell with no letterbox gaps
-                        "OBS_CONTROL_BOUNDS_TYPE": os.environ.get(
-                            "WILDCARD_PARALLEL_OBS_CANDIDATE_BOUNDS_TYPE",
-                            "OBS_BOUNDS_SCALE_OUTER",
-                        ),
-                    },
-                    stdout=subprocess.DEVNULL,
-                    stderr=err,
-                    timeout=8,
-                    check=False,
-                )
-            # Give SCK 3s to finish tearing down the old stream before the next
-            # slot's SetInputSettings arrives.  Without this settle period, rapid
-            # sequential calls on adjacent sources still trigger the race in OBS's
-            # internal timer threads.
-            _time.sleep(3.0)
-        except Exception:
-            pass
 
 
 def stop_process(proc: subprocess.Popen | None) -> None:
@@ -3004,6 +2938,10 @@ def stop_process(proc: subprocess.Popen | None) -> None:
     except Exception:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3)
         except Exception:
             pass
     for f in log_files:
@@ -3188,7 +3126,7 @@ def evaluate_real(
                 bridge = launch_bridge_with_chrome_lock(workdir, env, args.bridge_timeout)
                 if slot_runtime is not None:
                     slot_runtime["bridge"] = bridge
-                maybe_show_obs_candidate_source(candidate)
+                pass
         except Exception as err:
             candidate.error = str(err)
             candidate.game_results.append({"error": str(err), "game_index": 0})
@@ -3821,7 +3759,7 @@ def _is_transient_launch_failure(error: str | None) -> bool:
     return any(marker in low for marker in _TRANSIENT_LAUNCH_MARKERS)
 
 
-def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator) -> CandidateResult:
+def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True, launch_retry_counts: dict | None = None) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
     slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}"}
@@ -3830,7 +3768,7 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
     # "only N windows" and 2/6 candidate boxes went dead/black (Chrome closed mid-startup under
     # load). Give each slot a BOUNDED number of relaunch attempts instead. Set
     # WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES=0 to restore the old give-up-immediately behavior.
-    launch_retries = 0
+    launch_retries = _int((launch_retry_counts or {}).get(index), 0) if launch_retry_counts is not None else 0
     max_launch_retries = _int(os.getenv("WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES"), 3)
     try:
         while True:
@@ -3865,10 +3803,14 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                     stop_process(slot_runtime.get("bridge"))
                     slot_runtime["bridge"] = None
                     launch_retries += 1
+                    if launch_retry_counts is not None:
+                        launch_retry_counts[index] = launch_retries
                     generation += 1
                     candidate = run_perturb(args, index, session_dir, generation)
                     coordinator.record(candidate)
                     continue
+                return result
+            if not allow_regeneration:
                 return result
             stop_lingering, cull_count = coordinator.lingering_slot_cutoff(index)
             if stop_lingering:
@@ -3907,6 +3849,7 @@ def main() -> int:
     parser.add_argument("--keep-recent-runs", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_KEEP_RECENT_RUNS"), 3))
     parser.add_argument("--strategy", type=Path, default=REPO_ROOT / "strategy.py")
     parser.add_argument("--jobs", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_JOBS"), 6))
+    parser.add_argument("--max-workers", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_MAX_WORKERS"), 1))
     parser.add_argument("--games", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_GAMES"), 6))
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--ratio-min", type=float, default=0.20)
@@ -3972,7 +3915,7 @@ def main() -> int:
         stop_status_controller(args.status_file)
         cleanup_wildcard_chrome_processes(session_root=args.session_root)
         cleanup_wildcard_server_ports(cleanup_ports_from_status(args.status_file, args.serve_base_port, args.jobs))
-        hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "cleanup_stale")
+        pass
         if args.cleanup_sessions:
             cleanup_wildcard_session_dirs(
                 args.session_root,
@@ -3999,10 +3942,11 @@ def main() -> int:
         exclude_markers = [str(active_session), active_session.name] if active_session else []
         cleanup_wildcard_chrome_processes(session_root=args.session_root, exclude_markers=exclude_markers)
         if not active_session:
-            hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "cleanup_sessions")
+            pass
         return 0
 
     args.jobs = max(2, args.jobs)
+    args.max_workers = max(1, min(_int(getattr(args, "max_workers", 1), 1), args.jobs))
     args.games = max(1, args.games)
     args.game_timeout = max(30, args.game_timeout)
     if args.min_successful_games <= 0:
@@ -4022,7 +3966,7 @@ def main() -> int:
     cleanup_wildcard_server_ports([args.serve_base_port + index for index in range(args.jobs)])
     cleanup_wildcard_server_ports([args.cdp_base_port + index for index in range(args.jobs)])
     cleanup_wildcard_chrome_processes(session_root=args.session_root)
-    hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "pre_run_sweep")
+    pass
     keep_sessions = []
     active_session = status_active_session(args.status_file)
     if active_session:
@@ -4115,7 +4059,7 @@ def main() -> int:
     payload["phase"] = "running"
     try:
         if args.evaluate_mode == "simulate":
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
                 futures = {
                     pool.submit(evaluate_simulated, c, args, session_dir): c
                     for c in candidates
@@ -4136,15 +4080,63 @@ def main() -> int:
                 session_dir,
                 display_candidates,
             )
-            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                futures = {
-                    pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
-                    for c in candidates
-                    if c.status == "pending" and not c.score_baseline
-                }
-                for future in as_completed(futures):
-                    evaluated.append(future.result())
-                    coordinator.snapshot()
+            initial_pending = [
+                c for c in candidates
+                if c.status == "pending" and not c.score_baseline
+            ]
+            if args.max_workers >= args.jobs:
+                # Legacy wide-parallel scheduling: each slot owns its perturb->cull->refill
+                # loop because all slots can make progress at once.
+                with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                    futures = {
+                        pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator): c
+                        for c in initial_pending
+                    }
+                    for future in as_completed(futures):
+                        evaluated.append(future.result())
+                        coordinator.snapshot()
+            else:
+                # Serialized scheduling (Linux VM): evaluate every initial candidate once
+                # before refilling any culled slot.  Letting a slot regenerate inline here
+                # can consume the shared deadline before later candidates ever launch.
+                pending = list(initial_pending)
+                slot_generations = {c.index: c.generation for c in initial_pending}
+                # Relaunch attempts are a per-slot safety budget. Round-robin refill
+                # creates a fresh evaluate_slot call, so carry the count across rounds.
+                launch_retry_counts: dict[int, int] = {}
+                while pending and not _stop_now():
+                    next_pending: list[CandidateResult] = []
+                    with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
+                        futures = {
+                            pool.submit(evaluate_slot, c.index, c, args, session_dir, coordinator, False, launch_retry_counts): c
+                            for c in pending
+                        }
+                        for future in as_completed(futures):
+                            result = future.result()
+                            evaluated.append(result)
+                            coordinator.snapshot()
+                            if result.status != "culled":
+                                continue
+                            stop_lingering, cull_count = coordinator.lingering_slot_cutoff(result.index)
+                            if stop_lingering:
+                                suffix = f"lingering slot cutoff after {cull_count} culls"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            if _stop_now():
+                                suffix = "stopped: deadline/signal reached, not regenerating"
+                                result.error = f"{result.error}; {suffix}" if result.error else suffix
+                                coordinator.record(result)
+                                continue
+                            next_generation = max(
+                                slot_generations.get(result.index, 0),
+                                result.generation,
+                            ) + 1
+                            slot_generations[result.index] = next_generation
+                            refill = run_perturb(args, result.index, session_dir, next_generation)
+                            coordinator.record(refill)
+                            next_pending.append(refill)
+                    pending = next_pending
             all_candidates = list(coordinator.candidates)
         # If the wall-clock deadline (or a stop) cut the run short, candidates never
         # reached the full min_successful_games. Treat this like an interrupt so
@@ -4161,7 +4153,7 @@ def main() -> int:
         return exit_code
     finally:
         cleanup_wildcard_chrome_processes(session_dir=session_dir)
-        hide_wildcard_candidate_obs_sources(args.status_file, args.jobs, "run_finally")
+        pass
         _ACTIVE_ARGS = None
         _ACTIVE_RESULT_FILE = None
         _ACTIVE_STATUS_FILE = None
@@ -4205,11 +4197,7 @@ if __name__ == "__main__":
                 pass
             try:
                 if _ACTIVE_ARGS is not None and _ACTIVE_STATUS_FILE is not None:
-                    hide_wildcard_candidate_obs_sources(
-                        _ACTIVE_STATUS_FILE,
-                        _int(getattr(_ACTIVE_ARGS, "jobs", 6), 6),
-                        "signal_force_exit",
-                    )
+                    pass
             except Exception:
                 pass
             try:

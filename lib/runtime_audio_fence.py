@@ -13,6 +13,24 @@ of them, so one implementation covers them all.
 """
 from __future__ import annotations
 
+import importlib.util
+import os
+
+def _docich_delegate():
+    path = Path(os.getenv("DOCICH_ROOT", "/home/ubuntu/docich")) / "src" / "docich" / Path(__file__).name
+    try:
+        if not path.is_file() or path.resolve() == Path(__file__).resolve():
+            return None
+        spec = importlib.util.spec_from_file_location("docich_delegate_" + Path(__file__).stem, path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
 import contextlib
 import fcntl
 import json
@@ -261,6 +279,12 @@ def main():
         return 75
     return 75
 
+
+_delegate = _docich_delegate()
+if _delegate is not None:
+    for _name in ['validate', 'read', 'sidecar', 'required', 'active', 'monitor', 'check', 'play', 'main']:
+        if callable(getattr(_delegate, _name, None)):
+            globals()[_name] = getattr(_delegate, _name)
 
 if __name__ == '__main__':
     sys.exit(main())

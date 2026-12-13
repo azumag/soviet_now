@@ -1,0 +1,60 @@
+name: Podcast regression
+
+on:
+  pull_request:
+    paths:
+      - 'core/config.sh'
+      - 'lib/news_topic_filter.py'
+      - 'lib/sports_filter.py'
+      - 'deploy/podcast/**'
+      - 'tools/podcast_build.py'
+      - 'tools/podcast_build.sh'
+      - 'tools/podcast_daily.sh'
+      - 'tools/podcast_gc.sh'
+      - 'tools/podcast_publish.py'
+      - 'tools/podcast_video_build.py'
+      - 'tests/test_podcast_build.sh'
+      - 'tests/test_podcast_dsh_llm.py'
+      - 'tests/test_podcast_gc.sh'
+      - 'tests/test_podcast_news_topic_filter.py'
+      - 'tests/test_podcast_publish_guard.py'
+      - 'tests/test_podcast_title_variety.py'
+      - 'tests/test_podcast_video_chapters.py'
+      - '.github/workflows/podcast.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'core/config.sh'
+      - 'lib/news_topic_filter.py'
+      - 'lib/sports_filter.py'
+      - 'deploy/podcast/**'
+      - 'tools/podcast_build.py'
+      - 'tools/podcast_build.sh'
+      - 'tools/podcast_daily.sh'
+      - 'tools/podcast_gc.sh'
+      - 'tools/podcast_publish.py'
+      - 'tools/podcast_video_build.py'
+      - 'tests/test_podcast_build.sh'
+      - 'tests/test_podcast_dsh_llm.py'
+      - 'tests/test_podcast_gc.sh'
+      - 'tests/test_podcast_news_topic_filter.py'
+      - 'tests/test_podcast_publish_guard.py'
+      - 'tests/test_podcast_title_variety.py'
+      - 'tests/test_podcast_video_chapters.py'
+      - '.github/workflows/podcast.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Python syntax
+        run: python3 -m py_compile tools/podcast_build.py tools/podcast_publish.py tools/podcast_video_build.py
+      - name: podcast unit tests
+        run: python3 -m unittest -v tests.test_podcast_dsh_llm tests.test_podcast_news_topic_filter tests.test_podcast_publish_guard tests.test_podcast_title_variety tests.test_podcast_video_chapters

@@ -1,6 +1,7 @@
 """strategy_runner.enforce_deadline_safety の v747 フック:
 戦略モジュールが DEADLINE_ALLOW_DIRECT_CROSS=True を宣言し、理由に DEADLINE_GUARD_DIRECT_MERGE_CROSSING
-（候補が DIRECT）または OPEN_TWIN_MERGE_DESPERATE を含む手だけ差し戻さない。宣言が無ければ従来どおり差し戻す。"""
+（候補が DIRECT で併合後は deadline 内）または OPEN_TWIN_MERGE_DESPERATE を含む手だけ差し戻さない。
+併合後も deadline を超える DIRECT は差し替える。宣言が無ければ従来どおり差し戻す。"""
 import json
 import os
 import sys
@@ -36,14 +37,33 @@ def _fixture_direct_crossing():
 
 
 class RunnerDirectCrossHookTests(unittest.TestCase):
-    def test_declared_strategy_keeps_crossing_direct_merge(self):
+    def test_declared_strategy_keeps_crossing_direct_merge_when_merge_result_is_safe(self):
         gs, an, direct = _fixture_direct_crossing()
         self.assertTrue(direct, "fixture must contain a crossing DIRECT candidate")
+        # The v747 fixtures predate the #6097 contract refinement: in their
+        # original form even the merged result crosses the deadline. Keep the
+        # safety valve covered by making the selected merge result safe; a
+        # successful merge then really is enough to leave the deadline.
+        direct[0]["merge_result_crosses_deadline"] = False
         mod = types.SimpleNamespace(DEADLINE_ALLOW_DIRECT_CROSS=True)
         d = {"x": float(direct[0]["x"]), "reason": "DEADLINE_GUARD_DIRECT_MERGE_CROSSING"}
         out = sr.enforce_deadline_safety(dict(d), an, gs, mod)
         self.assertAlmostEqual(float(out["x"]), float(direct[0]["x"]), places=3)
         self.assertIn("DEADLINE_GUARD_DIRECT_MERGE_CROSSING", str(out.get("reason", "")))
+
+    def test_declared_strategy_overrides_crossing_direct_merge_when_merge_result_crosses(self):
+        gs, an, direct = _fixture_direct_crossing()
+        self.assertTrue(direct, "fixture must contain a crossing DIRECT candidate")
+        self.assertTrue(direct[0].get("merge_result_crosses_deadline"))
+        mod = types.SimpleNamespace(DEADLINE_ALLOW_DIRECT_CROSS=True)
+        d = {"x": float(direct[0]["x"]), "reason": "DEADLINE_GUARD_DIRECT_MERGE_CROSSING"}
+        out = sr.enforce_deadline_safety(dict(d), an, gs, mod)
+        self.assertGreater(abs(float(out["x"]) - float(direct[0]["x"])), 0.3)
+        chosen = min(an["results"], key=lambda r: abs(float(r["x"]) - float(out["x"])))
+        self.assertNotEqual(chosen.get("merge_grade"), "DIRECT")
+        self.assertFalse(chosen.get("crosses_deadline"))
+        self.assertFalse(chosen.get("merge_result_crosses_deadline"))
+        self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
 
     def test_undeclared_strategy_is_still_overridden(self):
         gs, an, direct = _fixture_direct_crossing()

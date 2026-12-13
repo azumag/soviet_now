@@ -4,7 +4,7 @@
 # twitch_chat.sh - Twitch チャット常駐デーモン + 差分フェッチ
 #
 # 使い方:
-#   ./twitch_chat.sh start [channel]   - バックグラウンドでIRC常駐開始
+#   ./twitch_chat.sh start [channel]   - バックグラウンドでIRC常駐開始 (ingestのみ; outbound送信はchat_worker)
 #   ./twitch_chat.sh fetch             - 前回fetch以降の新コメントを取得 → tmp/twitch_comments.txt
 #   ./twitch_chat.sh ack               - 読み上げ完了後に呼ぶ。pending.logをクリア
 #   ./twitch_chat.sh ack-batch <file>  - 処理済みコメント行のみ pending.log から削除

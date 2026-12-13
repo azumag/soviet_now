@@ -24,6 +24,7 @@ const MAX_CANDIDATES = 49;
 const LOOKAHEAD_DISCOUNT = [1, 0.46, 0.23];
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const certainty = p => p?.fallback ? 0 : Number.isFinite(p?.confidence) ? clamp(p.confidence, 0, 1) : 1;
+const typeCertainty = p => p?.fallback ? 0 : Number.isFinite(p?.typeConfidence) ? clamp(p.typeConfidence, 0, 1) : certainty(p);
 
 function normalizePiece(p, positioned = false) {
   if (!p || !Number.isInteger(p.type) || !TYPE_RADII[p.type]) {
@@ -115,13 +116,13 @@ export function simulateDrop(pieces, piece, x, columns = []) {
   let mergeValue = 0;
 
   for (let step = 0; step < 14 && placed.type > 0 && placed.type < 15; step++) {
-    if (certainty(placed) < 0.6) break;
+    if (typeCertainty(placed) < 0.6) break;
     const touching = board.map((p, i) => ({
       p, i,
       gap: Math.hypot(p.x - placed.x, p.y - placed.y) - p.r - placed.r,
     })).filter(t => Math.abs(t.gap) <= 0.035);
 
-    if (touching.some(t => t.p.type !== placed.type || certainty(t.p) < 0.6)) break;
+    if (touching.some(t => t.p.type !== placed.type || typeCertainty(t.p) < 0.6)) break;
     const target = touching.filter(t => t.p.type === placed.type)
       .sort((a, b) => a.gap - b.gap || a.p.x - b.p.x)[0];
     if (!target) break;
@@ -180,7 +181,7 @@ function boardStructure(pieces, columns) {
   // Reward exposed same-type material that can still be brought together.
   // Penalize exposed duplicates that are split across the board with no short
   // path to reunion. This is a structural signal, not a fake future merge.
-  const exposed = exposedPieces(pieces);
+  const exposed = exposedPieces(pieces).filter(p => typeCertainty(p) >= 0.6);
   const byType = new Map();
   for (const p of exposed) {
     if (p.type >= 15) continue;
@@ -211,7 +212,7 @@ function boardStructure(pieces, columns) {
 // pieces on the board while closing that lane, so such a move must lose to an
 // equal-risk move that keeps the entry open.
 function exposedPairLanes(pieces) {
-  const exposed = exposedPieces(pieces);
+  const exposed = exposedPieces(pieces).filter(p => typeCertainty(p) >= 0.6);
   const byType = new Map();
   for (const p of exposed) {
     if (p.type >= 15) continue;
@@ -256,6 +257,30 @@ function laneBurialCount(move, lanes) {
   return buried;
 }
 
+// Residual pattern measured by burial_evidence.mjs countLoneExposedBurials():
+// a different-type piece resting directly on top of an exposed piece that has
+// no reachable same-type partner lane at all. Covering that piece from above
+// leaves future same-type material unable to contact it, so the pile keeps
+// accumulating mixed small pieces. Same-type contact is the merge itself and
+// lane-type pieces are the pair-lane rule's business, so both are exempt. A
+// move that already merges is guaranteed progress, not a burial placement,
+// so merge moves are exempt as well (burial_evidence keeps its raw geometric
+// count; the recorded baseline meaning is unchanged).
+const TOUCH_GAP = 0.035;
+function loneExposedBurialCount(move, pieces, lanes) {
+  const placed = move.placed;
+  if (!placed || move.merges > 0) return 0;
+  const laneTypes = new Set(lanes.map(l => l.type));
+  let buried = 0;
+  for (const a of exposedPieces(pieces)) {
+    if (a.type >= 15 || laneTypes.has(a.type)) continue;
+    if (a.type === placed.type) continue;
+    const gap = Math.hypot(placed.x - a.x, placed.y - a.y) - placed.r - a.r;
+    if (Math.abs(gap) <= TOUCH_GAP && placed.y > a.y) buried++;
+  }
+  return buried;
+}
+
 function evaluate(pieces, piece, x, garbage) {
   const sim = simulateDrop(pieces, piece, x, garbage.columns);
   const structure = boardStructure(sim.pieces, garbage.columns);
@@ -293,7 +318,7 @@ function knownQueue(queue, start) {
   const out = [];
   const values = Array.isArray(queue) ? queue : [];
   for (const p of values.slice(start, start + 2)) {
-    if (!p || !TYPE_RADII[p.type] || certainty(p) < 0.6) break;
+    if (!p || !TYPE_RADII[p.type] || typeCertainty(p) < 0.6) break;
     out.push(normalizePiece(p));
   }
   return out;
@@ -305,7 +330,7 @@ function knownQueue(queue, start) {
 // fatal deadline tier. Candidate x values are tried nearest the exposed target
 // first so this check remains bounded enough for the live drop loop.
 function bestKnownFutureMerge(pieces, piece, columns = []) {
-  const targets = exposedPieces(pieces).filter(p => p.type === piece.type);
+  const targets = exposedPieces(pieces).filter(p => p.type === piece.type && typeCertainty(p) >= 0.6);
   if (targets.length === 0) return null;
   const targetDistance = x => Math.min(...targets.map(p => Math.abs(p.x - x)));
   const xs = candidates(pieces, piece, columns)
@@ -369,6 +394,7 @@ function compareRootAdmission(a, b) {
     || (a.risk === 2 ? b.clearance - a.clearance : 0)
     || a.reservationRank - b.reservationRank
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || compareMove(a, b);
 }
 
@@ -376,6 +402,7 @@ function comparePath(a, b) {
   return a.pathRisk - b.pathRisk
     || (a.pathRisk === 2 ? b.minClearance - a.minClearance : 0)
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || b.totalValue - a.totalValue
     || b.minClearance - a.minClearance
     || compareMove(a.root, b.root);
@@ -390,6 +417,7 @@ function compareReservedPath(a, b) {
     || (a.pathRisk === 2 ? b.minClearance - a.minClearance : 0)
     || a.reservationRank - b.reservationRank
     || a.pairLaneBurialRank - b.pairLaneBurialRank
+    || a.loneExposedBurialRank - b.loneExposedBurialRank
     || b.totalValue - a.totalValue
     || b.minClearance - a.minClearance
     || compareMove(a.root, b.root);
@@ -402,10 +430,13 @@ function search(board, piece, queue, garbage) {
     .map(x => {
       const move = evaluate(board, piece, x, garbage);
       const buried = laneBurialCount(move, lanes);
+      const loneBuried = loneExposedBurialCount(move, board, lanes);
       return {
         ...annotateReservation(move, reservation, garbage.columns),
         pairLaneBurials: buried,
         pairLaneBurialRank: buried > 0 ? 1 : 0,
+        loneExposedBurials: loneBuried,
+        loneExposedBurialRank: loneBuried > 0 ? 1 : 0,
       };
     })
     .sort(compareRootAdmission);
@@ -420,6 +451,7 @@ function search(board, piece, queue, garbage) {
     reservationStatus: root.reservationStatus,
     reservationFulfilled: root.reservationStatus === 'consumed',
     pairLaneBurialRank: root.pairLaneBurialRank,
+    loneExposedBurialRank: root.loneExposedBurialRank,
     nodes: 1,
   }));
   let expanded = beam.length;
@@ -458,6 +490,7 @@ function search(board, piece, queue, garbage) {
           reservationStatus: beforeTarget && !state.reservationFulfilled ? move.reservationStatus : state.reservationStatus,
           reservationFulfilled: fulfilled,
           pairLaneBurialRank: state.pairLaneBurialRank,
+          loneExposedBurialRank: state.loneExposedBurialRank,
           nodes: state.nodes + 1,
         });
       }
@@ -486,6 +519,9 @@ function search(board, piece, queue, garbage) {
     pairLaneBurials: winner.root.pairLaneBurials,
     pairLaneBurialAvoided: winner.root.pairLaneBurials === 0
       && roots.some(r => r.pairLaneBurials > 0),
+    loneExposedBurials: winner.root.loneExposedBurials,
+    loneExposedBurialAvoided: winner.root.loneExposedBurials === 0
+      && roots.some(r => r.loneExposedBurials > 0),
   };
 }
 
@@ -502,6 +538,15 @@ const IMPOSSIBLE_HIGH_OVERLAP_MARGIN = 0.04;
  * not enough: a single isolated high piece stays risk-bearing. Impossible
  * overlap proves that the pair is inconsistent, not that both pieces are
  * ghosts, so the certain member must remain in geometry and risk evaluation.
+ *
+ * A fully detached low-certainty circle above the deadline is separate
+ * positive evidence: a settled piece always touches the floor, garbage, or
+ * another piece, and the 2026-11-27 battle logs show such detached circles
+ * (type 13 at y=4.11, type 2 at y=4.59). Keeping one as board geometry made
+ * every candidate look fatal and flipped one drop from a clear lane to a
+ * self-declared fatal one. Contact is required to disqualify the exception, so
+ * a real high stack piece (for example a built USSR resting on the pile) stays
+ * risk-bearing.
  */
 function filterUnsupportedHighObservations(pieces, columns = []) {
   const supported = new Set();
@@ -537,17 +582,34 @@ function filterUnsupportedHighObservations(pieces, columns = []) {
     }
   }
 
+  const ignored = new Set();
+  const touchesAnything = index => {
+    const p = pieces[index];
+    for (let j = 0; j < pieces.length; j++) {
+      if (j === index) continue;
+      const q = pieces[j];
+      if (Math.hypot(p.x - q.x, p.y - q.y) <= p.r + q.r + SUPPORT_GAP) return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (certainty(p) >= 0.6 || p.y <= DEADLINE) continue;
+    if (touchesAnything(i)) continue;
+    ignored.add(i);
+  }
+
   const unsupportedHigh = [];
   for (let i = 0; i < pieces.length; i++) {
+    if (ignored.has(i)) continue;
     if (pieces[i].y + pieces[i].r >= UNSUPPORTED_HIGH_MIN_TOP && !supported.has(i)) {
       unsupportedHigh.push(i);
     }
   }
   if (supported.size === 0 || unsupportedHigh.length < 2 || unsupportedHigh.length > 3) {
-    return pieces;
+    return ignored.size === 0 ? pieces : pieces.filter((_p, i) => !ignored.has(i));
   }
 
-  const ignored = new Set();
   for (let a = 0; a < unsupportedHigh.length; a++) {
     const i = unsupportedHigh[a];
     const p = pieces[i];
@@ -569,7 +631,7 @@ function filterUnsupportedHighObservations(pieces, columns = []) {
 
 function reserveValue(piece, board) {
   if (!piece || piece.type <= 0 || piece.type >= 15) return 0;
-  const exposed = exposedPieces(board).filter(p => p.type === piece.type);
+  const exposed = exposedPieces(board).filter(p => p.type === piece.type && typeCertainty(p) >= 0.6);
   if (exposed.length === 0) return piece.type * 0.4;
   const best = Math.min(...exposed.map(p => Math.abs(p.x)));
   return 8 + piece.type * 1.7 - best * 0.4;
@@ -610,9 +672,12 @@ export function decide(boardState) {
       // material. Keep a meaningful hysteresis so tiny heuristic noise does not
       // burn HOLD, while allowing it to escape a worse future risk tier.
       const holdValue = result.value + reserveValue(current, pieces);
-      const normalValue = normal.value;
+      // An occupied HOLD slot is reserve material on both sides of the swap:
+      // keeping it in place must count the same as replacing it with current.
+      const normalValue = normal.value + (boardState.hold ? reserveValue(held, pieces) : 0);
       const betterRisk = result.pathRisk < normal.pathRisk
-        || (result.pathRisk === normal.pathRisk && result.minClearance > normal.minClearance + 0.18);
+        || (normal.pathRisk > 0 && result.pathRisk === normal.pathRisk
+          && result.minClearance > normal.minClearance + 0.18);
       const betterPlan = result.pathRisk === normal.pathRisk && holdValue > normalValue + 14
         && (result.pathRisk !== 2 || result.minClearance >= normal.minClearance);
       if (held.type !== current.type && (betterRisk || betterPlan)) {
@@ -649,6 +714,8 @@ export function decide(boardState) {
       reservationBeforeMergeValue: chosen.reservationBeforeMergeValue ?? 0,
       pairLaneBurials: chosen.pairLaneBurials ?? 0,
       pairLaneBurialAvoided: Boolean(chosen.pairLaneBurialAvoided),
+      loneExposedBurials: chosen.loneExposedBurials ?? 0,
+      loneExposedBurialAvoided: Boolean(chosen.loneExposedBurialAvoided),
       ignoredUnsupportedHigh,
     },
   };
