@@ -105,6 +105,7 @@ PRまたは既存の引き継ぎ先へ目的、対象コミット、実行した
 ## Production 反映と runtime diagnostics
 
 - 開発・レビュー・テスト・merge はこのリポジトリで行う。production VM（`/home/ubuntu/soren`）への反映は、docich の owner-only VM control plane を正本とし、このリポジトリから直接本番を更新しない。
+- A/B 実験が判定するのは sorengame の戦略の腕だけであり、放送・コメント・ニュース等の配信系ファイル（`broadcast/radio_engine.sh` 等の eval-sourced ファイル）は A/B 非依存として部分投影される（docich gateway の `AB_INDEPENDENT_EVAL_SOURCED`）。「A/B 中だから soren 全体が止まる」と扱わないこと。ただし非依存ファイルが保護パス（`core/`・`strategy/` 等）と同一コミットに同居すると共変保持で部分投影からも外れるため、非依存ファイルの変更は保護パスの変更と別コミット（できれば別PR）に分ける。
 - 通常変更で production VM の tracked file を直接編集しない。ad-hoc な pull / reset / checkout や手動コピーを正式反映にしない。PR / main 迂回の本番変更は禁止。
 - unknown drift は fail-closed とし、理由確認なしに上書きしない。
 - 新しい worker / queue lane / model-chain / fallback を追加したら、以下を確認する。
