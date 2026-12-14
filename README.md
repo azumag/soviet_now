@@ -93,6 +93,16 @@ soren91/                   ← 91人対戦版 (メリケンAI) 自動プレイ�
 `tmp/debug/twitch_clip.log` に結果を残します。作成結果が不明な通信切断では、重複を
 避けるため自動で作り直しません。
 
+### A/B ゲートと本番投影の範囲
+
+A/B 実験が判定するのは sorengame の戦略の腕（root/代替）だけです。放送・コメント・
+ニュース等の配信系ファイル（`broadcast/radio_engine.sh`、`radio_factcheck.sh`、
+`radio_corners.sh`、`radio_news.sh` 等）は A/B 非依存として、親 docich の gateway が
+A/B 実行中でも部分投影します（`AB_INDEPENDENT_EVAL_SOURCED`）。「A/B 中だから soren
+全体の反映が止まる」と扱わないでください。ただし非依存ファイルが保護パス
+（`core/`・`strategy/` 等）と同一コミットに同居すると共変保持で部分投影からも外れる
+ため、非依存ファイルの変更は保護パスの変更と別コミット（できれば別PR）に分けてください。
+
 ## AI ループ
 
 ### soren_loop.sh — Self-Improving Strategy Loop (推奨)
