@@ -105,7 +105,9 @@ PRまたは既存の引き継ぎ先へ目的、対象コミット、実行した
 ## Production 反映と runtime diagnostics
 
 - 開発・レビュー・テスト・merge はこのリポジトリで行う。production VM（`/home/ubuntu/soren`）への反映は、docich の owner-only VM control plane を正本とし、このリポジトリから直接本番を更新しない。
-- A/B 実験が判定するのは sorengame の戦略の腕だけであり、放送・コメント・ニュース等の配信系ファイル（`broadcast/radio_engine.sh` 等の eval-sourced ファイル）は A/B 非依存として部分投影される（docich gateway の `AB_INDEPENDENT_EVAL_SOURCED`）。「A/B 中だから soren 全体が止まる」と扱わないこと。ただし非依存ファイルが保護パス（`core/`・`strategy/` 等）と同一コミットに同居すると共変保持で部分投影からも外れるため、非依存ファイルの変更は保護パスの変更と別コミット（できれば別PR）に分ける。
+- A/B 実験が判定するのは sorengame の戦略の腕だけであり、放送・コメント・ニュース等の配信系ファイル（`broadcast/radio_engine.sh` 等の eval-sourced ファイル）は A/B 非依存として部分投影される（docich gateway の `AB_INDEPENDENT_EVAL_SOURCED`。ただし削除が保護扱いのパスと同じ変更に入った場合は保持される）。「A/B 中だから soren 全体が止まる」と扱わないこと。
+- gateway は fail-closed で、`AB_INDEPENDENT_*` に分類していないパスはすべて保護扱いになる。eval-sourced でない非依存ファイル（`prompts/radio_*.md` 等）は、保護扱いのパスと同じコミットに入ると共変保持で部分投影から外れる。main は squash merge なので、配信系の変更は保護扱いのパスの変更と**別PR**に分ける（同じ PR 内でコミットを分けても 1 コミットになる）。PR をまたぐ依存は検出されないので、投影される側は保護側が旧版でも動くように書く。
+- `lib/` 等に新しい配信系ヘルパーを足すと、A/B ゲート有効中は docich の `ops/vm_actions/gateway.py` で分類するまで保護扱いになり、同じコミットの eval-sourced でない非依存ファイルも止まる（#1018 の実例）。`lib/radio_`・`lib/comment_`・`lib/news_` 等の prefix は自動で非依存になる（`AB_INDEPENDENT_PATH_PREFIXES`）。非依存にするときは、そのヘルパーが読み込むファイルも一緒に投影されることを確かめる（`lib/weather_audio_consumer.py` は `lib/outbound_queue_state.py` を import 時に読む）。
 - 通常変更で production VM の tracked file を直接編集しない。ad-hoc な pull / reset / checkout や手動コピーを正式反映にしない。PR / main 迂回の本番変更は禁止。
 - unknown drift は fail-closed とし、理由確認なしに上書きしない。
 - 新しい worker / queue lane / model-chain / fallback を追加したら、以下を確認する。
