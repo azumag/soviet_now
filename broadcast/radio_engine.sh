@@ -1382,8 +1382,9 @@ _ensure_corner_announce() {
 		printf '%s' "$text"
 		return 0
 	}
-	# 既に含まれていたら二重挿入しない
-	if printf '%s\n' "$text" | head -n 5 | grep -qF "$announce"; then
+	# 既に名乗っていたら二重挿入しない。LLM は「時事ニュース速報のお時間です」の
+	# ように語尾を変えて名乗るので、末尾の「です。」を除いたコーナー名で照合する。
+	if printf '%s\n' "$text" | head -n 5 | grep -qF -- "${announce%です。}"; then
 		printf '%s' "$text"
 		return 0
 	fi
