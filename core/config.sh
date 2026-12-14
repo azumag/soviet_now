@@ -22,6 +22,69 @@ PHYROGENETIC_TREE_FILE="phyrogenetic-tree.md"
 PHYROGENETIC_EVENTS_FILE="phyrogenetic-events.jsonl"
 PHYROGENETIC_TREE_URL="${PHYROGENETIC_TREE_URL:-https://github.com/azumag/soviet_now/blob/main/phyrogenetic-tree.md}"
 
+# MiniMax is retired, and the Zen muse-spark contributor-free models
+# (opencode:muse-spark-1.2/1.3-contributor-free) were deprecated upstream
+# (the API returns "Model is unavailable").  A long-lived supervisor can
+# retain an older exported environment even after .env has been corrected,
+# so sanitize every model list when this file is sourced.  This keeps
+# reloads fail-closed without requiring a restart of the shared
+# streaming/overlay services.
+# Keep this path in the current shell: frequently sourced workers must not
+# launch a subshell and tr for every model token.
+_remove_retired_minimax_agents() {
+    local input="${1:-}" output="" token
+    local -a tokens=()
+    local old_ifs="$IFS"
+    _retired_model_value=""
+    [ -n "$input" ] || return 0
+    IFS=','
+	read -r -a tokens <<< "$input"
+	IFS="$old_ifs"
+	for token in "${tokens[@]}"; do
+		token="${token#"${token%%[![:space:]]*}"}"
+		token="${token%"${token##*[![:space:]]}"}"
+		[ -n "$token" ] || continue
+		case "$token" in
+		*[mM][iI][nN][iI][mM][aA][xX]*) continue ;;
+		opencode:muse-spark-1.2-contributor-free | opencode:muse-spark-1.3-contributor-free | opencode/muse-spark-1.2-contributor-free | opencode/muse-spark-1.3-contributor-free) continue ;;
+		esac
+		if [ -n "$output" ]; then
+			output="$output,$token"
+		else
+			output="$token"
+		fi
+	done
+	_retired_model_value="$output"
+}
+
+_sanitize_retired_model_vars() {
+	for _retired_model_var in \
+		MODEL_IMPROVE MODEL_FALLBACK_IMPROVE MODEL_IMPROVE_LIST MODEL_IMPROVE_PEAK_LIST \
+		VERCEL_CATEGORY_A_AGENTS VERCEL_CATEGORY_B_AGENTS VERCEL_FREE_AGENTS \
+		AI_COMMON_AGENTS RADIO_MAIN_AGENT RADIO_MAIN_PREPASS_AGENT RADIO_MAIN_FALLBACK \
+		RADIO_AGENTS RADIO_PREPASS_AGENTS RADIO_QUALITY_REPAIR_AGENTS \
+		COMMENT_AGENTS COMMENT_TRANSLATION_AGENTS TWITCH_POLL_AGENTS \
+		COMMENT_SOREN91_AGENT COMMENT_SOREN91_FALLBACK \
+		RADIO_SOREN91_AGENT RADIO_SOREN91_FALLBACK \
+		PEAK_HOURS_PRIORITY_AGENT PEAK_HOURS_AGENT_PREFERENCE NEWS_SPAM_CHECK_FALLBACK_AGENT \
+		ROLLBACK_POSTMORTEM_MODEL ROLLBACK_POSTMORTEM_FALLBACK \
+		RADIO_FACT_CHECK_AGENT RADIO_FACT_CHECK_SECONDARY RADIO_FACT_CHECK_FALLBACK \
+		RADIO_FACT_CHECK_TERTIARY RADIO_FACT_CHECK_QUINARY \
+		BATCH_COMMENTARY_AGENTS; do
+		if [ -n "${!_retired_model_var+x}" ]; then
+			_remove_retired_minimax_agents "${!_retired_model_var}"
+			printf -v "$_retired_model_var" '%s' "$_retired_model_value"
+			export "$_retired_model_var"
+		fi
+	done
+	unset _retired_model_var _retired_model_value
+}
+
+# Sanitize inherited/.env model lists BEFORE the defaults below expand, so a
+# singleton whose only value was a retired model becomes empty and picks up
+# the new default instead of staying empty.
+_sanitize_retired_model_vars
+
 MODEL_IMPROVE="${MODEL_IMPROVE:-opencode-go:muse-spark-1.3-contributor}"
 REGRESSION_DISABLED=0
 MERIKEN_SCHEDULED_TIME_ENABLED=0 # 旧20-21時メリケンAIタイムを無効化
@@ -1157,64 +1220,10 @@ if [ ! -f "$TMP_STATE_DIR/.migrated" ]; then
 	touch "$TMP_STATE_DIR/.migrated"
 fi
 
-# MiniMax is retired, and the Zen muse-spark contributor-free models
-# (opencode:muse-spark-1.2/1.3-contributor-free) were deprecated upstream
-# (the API returns "Model is unavailable").  A long-lived supervisor can
-# retain an older exported environment even after .env has been corrected,
-# so sanitize every model list when this file is sourced.  This keeps
-# reloads fail-closed without requiring a restart of the shared
-# streaming/overlay services.
-# Keep this path in the current shell: frequently sourced workers must not
-# launch a subshell and tr for every model token.
-_remove_retired_minimax_agents() {
-    local input="${1:-}" output="" token
-    local -a tokens=()
-    local old_ifs="$IFS"
-    _retired_model_value=""
-    [ -n "$input" ] || return 0
-    IFS=','
-	read -r -a tokens <<< "$input"
-	IFS="$old_ifs"
-	for token in "${tokens[@]}"; do
-		token="${token#"${token%%[![:space:]]*}"}"
-		token="${token%"${token##*[![:space:]]}"}"
-		[ -n "$token" ] || continue
-		case "$token" in
-		*[mM][iI][nN][iI][mM][aA][xX]*) continue ;;
-		opencode:muse-spark-1.2-contributor-free | opencode:muse-spark-1.3-contributor-free | opencode/muse-spark-1.2-contributor-free | opencode/muse-spark-1.3-contributor-free) continue ;;
-		esac
-		if [ -n "$output" ]; then
-			output="$output,$token"
-		else
-			output="$token"
-		fi
-	done
-	_retired_model_value="$output"
-}
-
 # Remove retired credentials/overrides from the current shell as well as from
 # future children.  The live .env no longer defines these names, but unset is
 # required because sourcing an env file does not remove inherited variables.
+# Then re-sanitize after defaults expansion (defense in depth; the
+# pre-defaults pass near the top already cleaned inherited values).
 unset MINIMAX_API_KEY MINIMAX_BASE_URL MINIMAX_MODEL CODEX_MINIMAX_RUN_TIMEOUT_SEC
-
-for _retired_model_var in \
-	MODEL_IMPROVE MODEL_FALLBACK_IMPROVE MODEL_IMPROVE_LIST MODEL_IMPROVE_PEAK_LIST \
-	VERCEL_CATEGORY_A_AGENTS VERCEL_CATEGORY_B_AGENTS VERCEL_FREE_AGENTS \
-	AI_COMMON_AGENTS RADIO_MAIN_AGENT RADIO_MAIN_PREPASS_AGENT RADIO_MAIN_FALLBACK \
-	RADIO_AGENTS RADIO_PREPASS_AGENTS RADIO_QUALITY_REPAIR_AGENTS \
-	COMMENT_AGENTS COMMENT_TRANSLATION_AGENTS TWITCH_POLL_AGENTS \
-	COMMENT_SOREN91_AGENT COMMENT_SOREN91_FALLBACK \
-	RADIO_SOREN91_AGENT RADIO_SOREN91_FALLBACK \
-	PEAK_HOURS_PRIORITY_AGENT PEAK_HOURS_AGENT_PREFERENCE NEWS_SPAM_CHECK_FALLBACK_AGENT \
-	ROLLBACK_POSTMORTEM_MODEL ROLLBACK_POSTMORTEM_FALLBACK \
-	RADIO_FACT_CHECK_AGENT RADIO_FACT_CHECK_SECONDARY RADIO_FACT_CHECK_FALLBACK \
-	RADIO_FACT_CHECK_TERTIARY RADIO_FACT_CHECK_QUINARY \
-	BATCH_COMMENTARY_AGENTS; do
-	if [ -n "${!_retired_model_var+x}" ]; then
-		_remove_retired_minimax_agents "${!_retired_model_var}"
-		printf -v "$_retired_model_var" '%s' "$_retired_model_value"
-		export "$_retired_model_var"
-	fi
-done
-
-unset _retired_model_var _retired_model_value
+_sanitize_retired_model_vars

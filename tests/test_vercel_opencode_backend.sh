@@ -50,7 +50,7 @@ export OPENCODE_CALLS="$TMP/calls"
   esac
   [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - common chain was not sanitized"; exit 1; }
   [ "$RADIO_AGENTS" = 'opencode:good' ] || { echo "not ok - radio chain was not sanitized"; exit 1; }
-  [ "${RADIO_MAIN_AGENT-}" = '' ] || { echo "not ok - deprecated Zen muse free singleton was not sanitized"; exit 1; }
+  [ "${RADIO_MAIN_AGENT-}" = 'vercel:poolside/laguna-s-2.1-free' ] || { echo "not ok - deprecated Zen muse free singleton must fall back to the new default (got '${RADIO_MAIN_AGENT-}')"; exit 1; }
 )
 
 # Deprecated Zen muse free models must be stripped from every chain token,

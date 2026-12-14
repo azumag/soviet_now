@@ -46,3 +46,14 @@ The upstream is still rejecting free requests at validation time. This change
 repairs detection/wait/retry behavior; it does not reset or bypass provider
 quotas. A successful free-model answer after the upstream reset remains to be
 observed. No paid fallback is added, and game/stream restart is not required.
+
+## Update (2026-12): models deprecated upstream
+
+Both free models were later deprecated upstream (the Zen API returns
+"Model is unavailable"; last successful calls were 2026-09-25 and
+2026-10-17). They have been removed from all chain/singleton defaults, and
+`core/config.sh` now strips them from env-provided model lists when sourced
+(fail-closed), so re-adding them via `.env` alone no longer revives them —
+revival would require removing them from the sanitizer and the defaults in
+code. `probe_free_slot.sh` keeps listing them as a manual revival probe
+(it is not part of any production chain and is not sanitized).

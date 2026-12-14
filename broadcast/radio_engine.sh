@@ -86,7 +86,20 @@ _run_opencode_radio() {
 	local agent="$1" prompt_file="$2"
 	case "$agent" in
 	codex | codex:* | vercel:* | amd:*)
-		_ai_dispatch "RADIO" "$agent" "$prompt_file" "${RADIO_OPENCODE_TIMEOUT:-240}"
+		case "$agent" in
+		vercel:* | amd:*)
+			# _ai_dispatch does not check shared backoff itself (only
+			# ai_generate_list does); honor it here like radio_corners.
+			if command -v _ai_backoff_check >/dev/null 2>&1 && ! _ai_backoff_check "$agent"; then
+				log "[RADIO] ${agent} shared backoff skip ($(_ai_backoff_remaining "$agent")s remaining)" >&2
+				return 1
+			fi
+			;;
+		esac
+		# Delegated specs bypass _radio_opencode_should_defer_for_improve
+		# (same as the pre-existing codex branch); the queue-side gate in
+		# _ai_dispatch/_ai_call_opencode still applies.
+		AI_DISPATCH_RECORD_WINNER=0 _ai_dispatch "RADIO" "$agent" "$prompt_file" "${RADIO_OPENCODE_TIMEOUT:-240}"
 		return $?
 		;;
 	esac
@@ -1634,16 +1647,16 @@ _radio_generate_and_play() {
 	local radio_allow_claude_fallback=false
 	host_mode_generated=$(_broadcast_host_mode 2>/dev/null || printf '%s' "main")
 	if [ "$host_mode_generated" = "soren91" ]; then
-		radio_primary_agent="${RADIO_SOREN91_AGENT:-opencode-go:deepseek-v4-flash}"
+		radio_primary_agent="${RADIO_SOREN91_AGENT:-amd:DeepSeek-V4-Flash}"
 		radio_second_agent="${RADIO_SOREN91_FALLBACK:-amd:DeepSeek-V4-Flash}"
 		radio_third_agent=""
 		radio_allow_claude_fallback=false
 	else
-		radio_prepass_agent="${RADIO_MAIN_PREPASS_AGENT:-opencode-go:deepseek-v4-flash}"
+		radio_prepass_agent="${RADIO_MAIN_PREPASS_AGENT:-amd:DeepSeek-V4-Flash}"
 		radio_prepass_agents="${RADIO_PREPASS_AGENTS:-opencode:deepseek-v4-flash-free,codex:openrouter/free,opencode-go:deepseek-v4-flash,amd:DeepSeek-V4-Flash}"
 		radio_agents_list="${RADIO_AGENTS:-opencode-go:deepseek-v4-flash,amd:DeepSeek-V4-Flash}"
 		# 後方互換 (soren91モード向け)
-		radio_primary_agent="${RADIO_MAIN_AGENT:-opencode-go:deepseek-v4-flash}"
+		radio_primary_agent="${RADIO_MAIN_AGENT:-vercel:poolside/laguna-s-2.1-free}"
 		radio_second_agent="${RADIO_MAIN_FALLBACK:-amd:DeepSeek-V4-Flash}"
 	fi
 	if [ -n "${RADIO_QUALITY_REPAIR_AGENTS:-}" ]; then

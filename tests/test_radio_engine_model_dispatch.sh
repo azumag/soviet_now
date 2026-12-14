@@ -96,6 +96,16 @@ rc=$?
 [ "$(grep -c '^attempt|' "$STATS_LOG")" = 0 ] || fail "vercel emergency stop must not record attempts"
 VERCEL_FREE_AGENTS="$VERCEL_CATEGORY_A_AGENTS,$VERCEL_CATEGORY_B_AGENTS"
 
+# --- shared backoff is honored before delegating vercel/amd ---
+: >"$OPENCODE_CALLS"; : >"$STATS_LOG"
+_ai_backoff_set 'amd:DeepSeek-V4-Flash' 3600
+_run_opencode_radio amd:DeepSeek-V4-Flash "$TMP/prompt" >/dev/null 2>&1
+rc=$?
+[ "$rc" = 1 ] || fail "amd in shared backoff must return 1 (got $rc)"
+[ ! -s "$OPENCODE_CALLS" ] || fail "amd in shared backoff must not invoke the CLI"
+[ "$(grep -c '^attempt|' "$STATS_LOG")" = 0 ] || fail "amd in shared backoff must not record attempts"
+rm -f "$(_ai_backoff_dir)/$(_ai_lock_sanitize_key 'amd:DeepSeek-V4-Flash')"
+
 # --- opencode-go:* keeps the existing direct radio path (no --agent) ---
 : >"$OPENCODE_CALLS"; : >"$STATS_LOG"
 result=$(_run_opencode_radio opencode-go:deepseek-v4.1-flash "$TMP/prompt" 2>/dev/null) || fail "opencode-go radio rc"
@@ -120,5 +130,21 @@ _jiji_loop() {
 }
 _jiji_loop >/dev/null 2>&1 || fail "jiji loop execution"
 [ "$(count_lines "$JIJI_CALLS")" = 1 ] || fail "jiji identical agents must be tried once (got '$(cat "$JIJI_CALLS")')"
+
+# Distinct (even prefix-sharing) agents must both be tried.
+: >"$JIJI_CALLS"
+RADIO_MAIN_FALLBACK='amd:DeepSeek-V4'
+_jiji_loop >/dev/null 2>&1 || fail "jiji loop distinct execution"
+[ "$(count_lines "$JIJI_CALLS")" = 2 ] || fail "jiji distinct agents must both be tried (got '$(cat "$JIJI_CALLS")')"
+
+# Empty agent entries are skipped, not recorded as seen.
+: >"$JIJI_CALLS"
+RADIO_MAIN_PREPASS_AGENT=''
+RADIO_MAIN_FALLBACK='amd:DeepSeek-V4-Flash'
+_jiji_loop >/dev/null 2>&1 || fail "jiji loop empty execution"
+[ "$(count_lines "$JIJI_CALLS")" = 1 ] || fail "jiji empty agent must be skipped (got '$(cat "$JIJI_CALLS")')"
+
+# --- soren91 radio list construction dedupes identical primary/fallback ---
+[ "$(grep -c '\[ "$radio_second_agent" != "$radio_primary_agent" \]' "$ROOT/broadcast/radio_engine.sh")" = 2 ] || fail "soren91 dedup guard must exist at both list construction sites"
 
 echo "ok - radio engine delegates vercel/amd to _ai_dispatch and dedups jiji agents"
