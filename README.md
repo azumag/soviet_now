@@ -98,18 +98,24 @@ soren91/                   ← 91人対戦版 (メリケンAI) 自動プレイ�
 A/B 実験が判定するのは sorengame の戦略の腕（root/代替）だけです。放送・コメント・
 ニュース等の配信系ファイル（`broadcast/radio_engine.sh`、`radio_factcheck.sh`、
 `radio_corners.sh`、`radio_news.sh` 等）は A/B 非依存として、親 docich の gateway が
-A/B 実行中でも部分投影します（`AB_INDEPENDENT_EVAL_SOURCED`）。「A/B 中だから soren
-全体の反映が止まる」と扱わないでください。
+A/B 実行中でも部分投影します（`AB_INDEPENDENT_EVAL_SOURCED`。ただし削除が保護扱いの
+パスと同じ変更に入った場合は保持されます）。「A/B 中だから soren 全体の反映が止まる」と
+扱わないでください。
 
 ただし gateway は fail-closed で、`AB_INDEPENDENT_*` に分類していないパスはすべて
 保護扱いです。eval-sourced でない非依存ファイル（`prompts/radio_*.md` 等）は、保護扱いの
-パスと同一コミットに同居すると共変保持で部分投影からも外れるため、配信系の変更は
-保護扱いのパスの変更と別コミット（できれば別PR）に分けてください。
+パスと同じコミットに入ると共変保持で部分投影から外れます。main は squash merge なので、
+配信系の変更は保護扱いのパスの変更と**別PR**に分けてください（同じ PR 内でコミットを
+分けても 1 コミットになります）。PR をまたぐ依存は検出されないので、投影される側は
+保護側が旧版でも動くように書いてください。
 
-`lib/` 等に新しい配信系ヘルパーを足すと、docich の `ops/vm_actions/gateway.py` で
-分類するまで投影されず、同じコミットの上記ファイルも止まります（#1018 の実例）。分類
-するときは、そのヘルパーが読み込むファイルも一緒に投影されることを確かめてください
-（`lib/weather_audio_consumer.py` は `lib/outbound_queue_state.py` を import 時に読みます）。
+`lib/` 等に新しい配信系ヘルパーを足すと、A/B ゲート有効中は docich の
+`ops/vm_actions/gateway.py` で分類するまで保護扱いになり、同じコミットの eval-sourced
+でない非依存ファイルも止まります（#1018 の実例）。`lib/radio_`・`lib/comment_`・
+`lib/news_` 等の prefix は自動で非依存になります（`AB_INDEPENDENT_PATH_PREFIXES`）。
+非依存にするときは、そのヘルパーが読み込むファイルも一緒に投影されることを確かめて
+ください（`lib/weather_audio_consumer.py` は `lib/outbound_queue_state.py` を import 時に
+読みます）。
 
 ## AI ループ
 
