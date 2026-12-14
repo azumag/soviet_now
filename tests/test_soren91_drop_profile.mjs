@@ -179,6 +179,86 @@ test('reports distinguish independent process sessions and pre/post turn-10 inte
   assert.equal(r.groups.beforeTurn10.samples, 0); assert.equal(r.groups.fromTurn10.samples, 2);
 });
 
+test('report summarizes queue-advance evidence without treating it as authoritative acceptance', () => {
+  const f = fixture(), { m } = f;
+  m.begin(1, 0); m.dropSent(); m.begin(1, 1);
+  f.advance(240);
+  m.observe({ perception: { reason: 'stable-slow-advance-temporal-next', queueTransition: 'advanced' } });
+  f.advance(60); m.dropSent();
+
+  const report = summarizeDropProfiles([f.snapshot()]);
+  const evidence = report.queueAdvanceEvidence;
+  assert.equal(evidence.basis, 'post-send-queue-transition');
+  assert.equal(evidence.authoritativeGameAcceptance, false);
+  assert.equal(evidence.measuredIntervals, 1);
+  assert.equal(evidence.unmeasuredIntervals, 0);
+  assert.equal(evidence.advanceConfirmedIntervals, 1);
+  assert.equal(evidence.advanceUnconfirmedIntervals, 0);
+  assert.equal(evidence.advanceConfirmedShare, 1);
+  assert.deepEqual(evidence.confirmLatencySeconds, { mean: 0.24, p50: 0.24, p95: 0.24, max: 0.24 });
+  assert.deepEqual(evidence.transitionCounts, { advanced: 1, same: 0, unknown: 0 });
+  assert.equal(evidence.confirmReasonCounts['stable-slow-advance'], 1);
+  assert.equal(report.groups.withoutHold.queueAdvanceEvidence.advanceConfirmedIntervals, 1);
+  assert.equal(report.intervals[0].dropAcceptance.confirmed, true);
+
+  const text = formatDropProfileReport(report);
+  assert.match(text, /queue_advance_evidence\(NOT authoritative game acceptance\): measured=1 unmeasured=0 advance_confirmed=1 advance_unconfirmed=0 confirmed_share=1\.000/);
+  assert.match(text, /queue_advance_confirm_latency_s mean=0\.240 p50=0\.240 p95=0\.240 max=0\.240/);
+  assert.match(text, /queue_transitions advanced=1 same=0 unknown=0/);
+});
+
+test('same or unknown queue transitions stay unconfirmed in the aggregate report', () => {
+  const f = fixture(), { m } = f;
+  m.begin(4, 10); m.dropSent(); m.begin(4, 11);
+  f.advance(100);
+  m.observe({ perception: { reason: 'board-moving', queueTransition: 'same' } });
+  f.advance(100);
+  m.observe({ perception: { reason: 'private-error-text', queueTransition: 'unexpected-value' } });
+  f.advance(100); m.dropSent();
+
+  const evidence = summarizeDropProfiles([f.snapshot()]).queueAdvanceEvidence;
+  assert.equal(evidence.measuredIntervals, 1);
+  assert.equal(evidence.advanceConfirmedIntervals, 0);
+  assert.equal(evidence.advanceUnconfirmedIntervals, 1);
+  assert.equal(evidence.advanceConfirmedShare, 0);
+  assert.deepEqual(evidence.confirmLatencySeconds, { mean: null, p50: null, p95: null, max: null });
+  assert.deepEqual(evidence.transitionCounts, { advanced: 0, same: 1, unknown: 1 });
+});
+
+test('legacy records without acceptance evidence are unmeasured and corrupt evidence is rejected', () => {
+  const f = fixture(), { m } = f;
+  m.begin(1, 0); m.dropSent(); m.begin(1, 1); f.advance(100); m.dropSent();
+  const good = f.snapshot();
+  const legacy = structuredClone(good);
+  delete legacy.dropProfile.records[0].dropAcceptance;
+  const report = summarizeDropProfiles([legacy]);
+  assert.equal(report.samples, 1);
+  assert.equal(report.queueAdvanceEvidence.measuredIntervals, 0);
+  assert.equal(report.queueAdvanceEvidence.unmeasuredIntervals, 1);
+  assert.equal(report.queueAdvanceEvidence.advanceConfirmedShare, null);
+  assert.deepEqual(report.queueAdvanceEvidence.transitionCounts, { advanced: 0, same: 0, unknown: 0 });
+
+  for (const corrupt of [
+    x => { x.dropProfile.records[0].dropAcceptance = null; },
+    x => { x.dropProfile.records[0].dropAcceptance.observations = 1; },
+    x => { x.dropProfile.records[0].dropAcceptance.transitionCounts.unknown = 1; },
+    x => { x.dropProfile.records[0].dropAcceptance.confirmed = true; },
+    x => {
+      const record = x.dropProfile.records[0];
+      record.observations = 1;
+      record.dropAcceptance.observations = 1;
+      record.dropAcceptance.transitionCounts.unknown = 1;
+      Object.assign(record.dropAcceptance, {
+        confirmed: true, confirmLatencyMs: -1, confirmObservation: 1, confirmReason: 'stable',
+      });
+    },
+  ]) {
+    const bad = structuredClone(good);
+    corrupt(bad);
+    assert.throws(() => summarizeDropProfiles([bad]), /invalid-profile/);
+  }
+});
+
 test('missing, malformed, conflicting or non-reconciling evidence is never accepted as measurement', () => {
   assert.throws(() => summarizeDropProfiles([{ schemaVersion: 1 }]), /drop-profile/);
   const f = fixture(), { m } = f;
@@ -191,7 +271,7 @@ test('missing, malformed, conflicting or non-reconciling evidence is never accep
     x => { x.dropProfile.acceptedDropsMeasured = true; },
     x => { x.dropProfile.totalSamples = 10; },
   ]) { const bad = structuredClone(good); corrupt(bad); assert.throws(() => summarizeDropProfiles([bad])); }
-  const conflict = structuredClone(good); conflict.dropProfile.records[0].observations++;
+  const conflict = structuredClone(good); conflict.dropProfile.records[0].holds++;
   assert.throws(() => summarizeDropProfiles([good, conflict]), /conflicting/);
 });
 
