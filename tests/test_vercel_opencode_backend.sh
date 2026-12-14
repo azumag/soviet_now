@@ -39,16 +39,27 @@ export OPENCODE_CALLS="$TMP/calls"
 (
   AI_COMMON_AGENTS='opencode:good,vercel:MiNiMaX/MiNiMaX-m3-free,opencode:tail'
   RADIO_AGENTS='codex:minimax-m3,opencode:good'
+  RADIO_MAIN_AGENT='opencode:muse-spark-1.3-contributor-free'
   MINIMAX_API_KEY='redacted-test'
   MINIMAX_BASE_URL='https://example.invalid'
   MINIMAX_MODEL='MiniMax-test'
-  export AI_COMMON_AGENTS RADIO_AGENTS MINIMAX_API_KEY MINIMAX_BASE_URL MINIMAX_MODEL
+  export AI_COMMON_AGENTS RADIO_AGENTS RADIO_MAIN_AGENT MINIMAX_API_KEY MINIMAX_BASE_URL MINIMAX_MODEL
   . "$ROOT/core/config.sh"
   case "$AI_COMMON_AGENTS|$RADIO_AGENTS|${MINIMAX_API_KEY-}|${MINIMAX_BASE_URL-}|${MINIMAX_MODEL-}" in
     *minimax*|*MINIMAX*) echo "not ok - retired provider survived config reload"; exit 1 ;;
   esac
   [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - common chain was not sanitized"; exit 1; }
   [ "$RADIO_AGENTS" = 'opencode:good' ] || { echo "not ok - radio chain was not sanitized"; exit 1; }
+  [ "${RADIO_MAIN_AGENT-}" = 'vercel:poolside/laguna-s-2.1-free' ] || { echo "not ok - deprecated Zen muse free singleton must fall back to the new default (got '${RADIO_MAIN_AGENT-}')"; exit 1; }
+)
+
+# Deprecated Zen muse free models must be stripped from every chain token,
+# in both colon and slash forms, when config.sh is sourced.
+(
+  AI_COMMON_AGENTS='opencode:muse-spark-1.3-contributor-free,opencode:good,opencode/muse-spark-1.2-contributor-free,opencode:tail'
+  export AI_COMMON_AGENTS
+  . "$ROOT/core/config.sh"
+  [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - deprecated Zen muse free chain tokens survived config reload (got '$AI_COMMON_AGENTS')"; exit 1; }
 )
 
 result=$(_ai_call_opencode_unqueued TEST vercel:minimax/minimax-m3-free "$TMP/prompt" 10)

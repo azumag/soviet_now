@@ -12,7 +12,7 @@ _news_ai_spam_check() {
 	local title="$1" block="$2"
 	local spam_timeout="${NEWS_SPAM_CHECK_TIMEOUT_SEC:-20}"
 	local primary_agent="${NEWS_SPAM_CHECK_PRIMARY_AGENT:-local}"
-	local fallback_agent="${NEWS_SPAM_CHECK_FALLBACK_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+	local fallback_agent="${NEWS_SPAM_CHECK_FALLBACK_AGENT:-vercel:poolside/laguna-s-2.1-free}"
 	local body_excerpt
 	body_excerpt=$(printf '%s' "$block" | head -n 5 | tail -n +2 | head -c 300)
 

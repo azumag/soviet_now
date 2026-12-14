@@ -1904,8 +1904,13 @@ ${jiji_recent_topics}"
 	# headline は後段の本番プロンプトと既読記録でも使うので保持する
 
 	local research_agents=("${RADIO_MAIN_PREPASS_AGENT}" "${RADIO_MAIN_FALLBACK}") research_agent
+	local seen_research_agents=" "
 	for research_agent in "${research_agents[@]}"; do
 		[ -n "$research_agent" ] || continue
+		case "$seen_research_agents" in
+		*" $research_agent "*) continue ;;
+		esac
+		seen_research_agents="${seen_research_agents}${research_agent} "
 		grounding_context=$(_run_opencode_jiji_research "$research_agent" "$research_prompt_file")
 		[ -z "$grounding_context" ] || break
 	done

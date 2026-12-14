@@ -12,7 +12,7 @@ const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const DEFAULT_OPENCODE_AGENT = 'glmflash';
 // opencode CLI に渡す既定のモデルチェーン。運用では AI_COMMON_AGENTS
 // (core/config.sh) をそのまま使い、opencode/opencode-go の項目だけを採る。
-const DEFAULT_OPENCODE_MODELS = 'opencode:muse-spark-1.3-contributor-free,opencode:muse-spark-1.2-contributor-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash';
+const DEFAULT_OPENCODE_MODELS = 'opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash';
 
 export function parseOpencodeModels(raw) {
   const list = String(raw || '').split(',').map(part => part.trim()).filter(Boolean);

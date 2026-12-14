@@ -23,7 +23,7 @@ if ! _news_ai_spam_check "広告記事" $'■ 広告記事\n商品の宣伝で�
   echo "spam verdict was not blocked" >&2; exit 1
 fi
 grep -q '^NEWS:spam_check|' "$CALLS"
-grep -q '|local|opencode:muse-spark-1.3-contributor-free|20|_news_spam_verdict_valid|gate_wait=20|queue_wait=20$' "$CALLS"
+grep -q '|local|vercel:poolside/laguna-s-2.1-free|20|_news_spam_verdict_valid|gate_wait=20|queue_wait=20$' "$CALLS"
 
 : >"$CALLS"
 NEWS_SPAM_CHECK_IMPROVE_WAIT_MAX_SEC=3 TEST_AI_OUTPUT=NEWS TEST_AI_RC=0
