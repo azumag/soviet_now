@@ -859,17 +859,61 @@ _paper_corner_active() {
 }
 
 # CPU 負荷シェディングの抑止判定（issue #2825）。
-# CPU 使用率が 95% 以上のとき新規ラジオ生成をスキップする。瞬時値ではなく
-# 1 分 load average をコア数で正規化した値を使い、ヒステリシス（開始 >=95%、
-# 再開 <90%）でフラッピングを防ぐ。既生成素材の再生は止めない。
+# 主指標は /proc/stat 差分の実 CPU 使用率 (cpu_busy%) で、95% 以上で新規ラジオ
+# 生成をスキップし、90% 未満で再開する（ヒステリシス）。load1/nproc は滞留も
+# 含むため実使用率より高く出やすく、ベースラインが高い環境では常時ブロックに
+# なる（2026-12-15実測）ため、load1 は >=250% の異常時ハードガードへ格下げする。
+# /proc/stat が無い環境や初回は従来の loadavg 換算へフォールバックする。
+# 既生成素材の再生は止めない。
 # 0 を返す = 生成をブロック, 1 を返す = 生成を許可。
 _radio_generation_blocked_by_cpu_load() {
 	local cpu_override="${1:-}"
 	local cpu_pct=""
+	local _load_pct=""
+	local _cpu_from_override=0
 
-	# テスト・運用フック: 引数 > 関数 > 環境変数 > /proc/loadavg
+	# /proc/stat 差分の状態ファイル置き場（後段のマーカーdir解決と同一規則）
+	local _marker_dir_early="${TMP_MARKERS_DIR:-}"
+	[ -z "$_marker_dir_early" ] && _marker_dir_early="${TMP:-/tmp}/markers"
+
+	# テスト・運用フック: 引数 > /proc/stat差分 > 関数 > 環境変数 > /proc/loadavg
 	if [ -n "$cpu_override" ]; then
 		cpu_pct="$cpu_override"
+		_cpu_from_override=1
+	fi
+
+	# 主指標: /proc/stat 差分の実 cpu_busy%。状態ファイル（前回判定時の累積
+	# total と idle+iowait）との差分で算出する。窓は30-1800秒を許容し、通常は
+	# tick間隔（約300秒）の平均になる。初回・失効・破損時は今回値を保存して次回へ委ねる。
+	if [ -z "$cpu_pct" ]; then
+		local _stat_src="${RADIO_CPU_STAT_SOURCE:-/proc/stat}"
+		local _stat_state="${RADIO_CPU_STAT_FILE:-$_marker_dir_early/.radio_cpu_stat_prev}"
+		if [ -r "$_stat_src" ]; then
+			local _cur_total="" _cur_idle="" _now_stat=0
+			read -r _cur_total _cur_idle < <(awk '$1=="cpu"{t=0; for(i=2;i<=9;i++) t+=$i; print t, $5+$6; exit}' "$_stat_src" 2>/dev/null)
+			case "$_cur_total" in ''|*[!0-9]*) _cur_total="" ;; esac
+			case "$_cur_idle" in ''|*[!0-9]*) _cur_idle="" ;; esac
+			if [ -n "$_cur_total" ]; then
+				_now_stat=$(date +%s)
+				if [ -r "$_stat_state" ]; then
+					local _prev_ts="" _prev_total="" _prev_idle=""
+					read -r _prev_ts _prev_total _prev_idle < "$_stat_state" 2>/dev/null || true
+					case "$_prev_ts" in ''|*[!0-9-]*) _prev_ts="" ;; esac
+					case "$_prev_total" in ''|*[!0-9]*) _prev_total="" ;; esac
+					case "$_prev_idle" in ''|*[!0-9]*) _prev_idle="" ;; esac
+					if [ -n "$_prev_ts" ] && [ -n "$_prev_total" ] && [ -n "$_prev_idle" ]; then
+						local _elapsed=$((_now_stat - _prev_ts))
+						local _d_total=$((_cur_total - _prev_total))
+						local _d_idle=$((_cur_idle - _prev_idle))
+						if [ "$_elapsed" -ge 30 ] && [ "$_elapsed" -le 1800 ] && [ "$_d_total" -gt 0 ] && [ "$_d_idle" -ge 0 ]; then
+							cpu_pct=$(( (100 * (_d_total - _d_idle) + _d_total / 2) / _d_total ))
+						fi
+					fi
+				fi
+				mkdir -p "$_marker_dir_early" 2>/dev/null || true
+				printf '%s %s %s\n' "$_now_stat" "$_cur_total" "$_cur_idle" >"$_stat_state" 2>/dev/null || true
+			fi
+		fi
 	fi
 
 	if [ -z "$cpu_pct" ]; then
@@ -889,6 +933,7 @@ _radio_generation_blocked_by_cpu_load() {
 			HOST_CPU_PERCENT CPU_HOST_PERCENT; do
 			if [ -n "${!_v:-}" ]; then
 				cpu_pct="${!_v}"
+				_cpu_from_override=1
 				break
 			fi
 		done
@@ -909,6 +954,32 @@ _radio_generation_blocked_by_cpu_load() {
 	# 小数を整数に丸める
 	cpu_pct=$(awk -v v="$cpu_pct" 'BEGIN { printf "%d", (v+0.5) }' 2>/dev/null)
 	[ -z "$cpu_pct" ] && cpu_pct=0
+
+	# ハードガード用 load1/nproc%。明示テスト注入を最優先し、主指標が注入由来の
+	# 場合は同値を流用して既存テストの意味を保つ。それ以外は /proc/loadavg から算出する。
+	if [ -n "${RADIO_CPU_LOADAVG_TEST_PERCENT:-}" ]; then
+		_load_pct="$RADIO_CPU_LOADAVG_TEST_PERCENT"
+	elif [ -n "${CPU_LOADAVG_TEST_PERCENT:-}" ]; then
+		_load_pct="$CPU_LOADAVG_TEST_PERCENT"
+	elif [ "$_cpu_from_override" = "1" ]; then
+		_load_pct="$cpu_pct"
+	else
+		local _load1="" _nproc=""
+		_load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+		_nproc=$(nproc 2>/dev/null || echo 1)
+		[ -z "$_nproc" ] && _nproc=1
+		case "${_load1:-}" in
+			''|*[!0-9.]*)
+				_load_pct=0
+				;;
+			*)
+				_load_pct=$(awk -v l="$_load1" -v n="$_nproc" 'BEGIN { v=(l/n)*100; printf "%d", (v+0.5) }' 2>/dev/null)
+				;;
+		esac
+	fi
+	case "$_load_pct" in ''|*[!0-9.]*) _load_pct=0 ;; esac
+	_load_pct=$(awk -v v="$_load_pct" 'BEGIN { printf "%d", (v+0.5) }' 2>/dev/null)
+	[ -z "$_load_pct" ] && _load_pct=0
 
 	# 有効化スイッチ
 	local _enabled=1
@@ -941,6 +1012,26 @@ _radio_generation_blocked_by_cpu_load() {
 			esac
 		fi
 	done
+
+	# load1 ハードガードの閾値（異常スパイク専用。主指標の95/90%とは独立）
+	local _hard_upper=250 _hard_lower=200
+	for _v in CPU_LOAD_SHED_HARD_THRESHOLD RADIO_CPU_LOAD_HARD_THRESHOLD CPU_LOAD_HARD_THRESHOLD; do
+		if [ -n "${!_v:-}" ]; then
+			case "${!_v}" in
+				''|*[!0-9]*) ;;
+				*) _hard_upper="${!_v}"; break ;;
+			esac
+		fi
+	done
+	for _v in CPU_LOAD_SHED_HARD_RESUME_THRESHOLD RADIO_CPU_LOAD_HARD_RESUME_THRESHOLD CPU_LOAD_HARD_RESUME_THRESHOLD; do
+		if [ -n "${!_v:-}" ]; then
+			case "${!_v}" in
+				''|*[!0-9]*) ;;
+				*) _hard_lower="${!_v}"; break ;;
+			esac
+		fi
+	done
+	[ "$_hard_lower" -gt "$_hard_upper" ] && _hard_lower="$_hard_upper"
 
 	local _markers=".radio_cpu_load_shed_active .radio_cpu_shed_active .radio_high_cpu_active .radio_cpu_load_active .radio_cpu_active"
 	local _marker_dir="${TMP_MARKERS_DIR:-}"
@@ -985,9 +1076,9 @@ _radio_generation_blocked_by_cpu_load() {
 	fi
 
 	local _blocked=0
-	if [ "$cpu_pct" -ge "$_upper" ]; then
+	if [ "$cpu_pct" -ge "$_upper" ] || [ "$_load_pct" -ge "$_hard_upper" ]; then
 		_blocked=1
-	elif _marker_exists && [ "$cpu_pct" -ge "$_lower" ]; then
+	elif _marker_exists && { [ "$cpu_pct" -ge "$_lower" ] || [ "$_load_pct" -ge "$_hard_lower" ]; }; then
 		_blocked=1
 	fi
 
@@ -995,7 +1086,11 @@ _radio_generation_blocked_by_cpu_load() {
 		if ! _marker_exists; then
 			_touch_markers
 			printf '%s' "$(date +%s)" >"$_marker_dir/.radio_cpu_load_shed_log_last" 2>/dev/null || true
-			log "[RADIO] CPU 使用率 ${cpu_pct}% (>= ${_upper}%) → 新規ラジオ生成を抑制"
+			if [ "$_load_pct" -ge "$_hard_upper" ] && [ "$cpu_pct" -lt "$_upper" ]; then
+				log "[RADIO] load平均 ${_load_pct}% (>= ${_hard_upper}%) → 新規ラジオ生成を抑制"
+			else
+				log "[RADIO] CPU 使用率 ${cpu_pct}% (>= ${_upper}%, load=${_load_pct}%) → 新規ラジオ生成を抑制"
+			fi
 			return 0
 		fi
 
@@ -1012,7 +1107,7 @@ _radio_generation_blocked_by_cpu_load() {
 		if [ $((_now - _shed_start)) -ge "$_max_sec" ]; then
 			_touch_markers
 			printf '%s' "$_now" >"$_marker_dir/.radio_cpu_load_shed_log_last" 2>/dev/null || true
-			log "[RADIO] CPU 負荷シェディング ${_max_sec}秒超過 (cpu=${cpu_pct}%) → この tick のみ新規生成を許可し抑制タイマーを再始動"
+			log "[RADIO] CPU 負荷シェディング ${_max_sec}秒超過 (cpu=${cpu_pct}% load=${_load_pct}%) → この tick のみ新規生成を許可し抑制タイマーを再始動"
 			return 1
 		fi
 
@@ -1024,14 +1119,14 @@ _radio_generation_blocked_by_cpu_load() {
 		if [ $((_now - _last_log)) -ge "$_log_every" ]; then
 			printf '%s' "$_now" >"$_marker_dir/.radio_cpu_load_shed_log_last" 2>/dev/null || true
 			_load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)
-			log "[RADIO] CPU 負荷シェディング継続中: cpu=${cpu_pct}% load=${_load:-unknown} nproc=$(nproc 2>/dev/null || echo ?) 抑制経過=$(((_now - _shed_start) / 60))分"
+			log "[RADIO] CPU 負荷シェディング継続中: cpu=${cpu_pct}% load=${_load:-unknown} load_pct=${_load_pct}% nproc=$(nproc 2>/dev/null || echo ?) 抑制経過=$(((_now - _shed_start) / 60))分"
 		fi
 		return 0
 	fi
 
 	if _marker_exists; then
 		_clear_markers
-		log "[RADIO] CPU 使用率 ${cpu_pct}% (< ${_lower}%) → ラジオ生成を再開"
+		log "[RADIO] CPU 使用率 ${cpu_pct}% (< ${_lower}%, load=${_load_pct}%) → ラジオ生成を再開"
 	fi
 	return 1
 }

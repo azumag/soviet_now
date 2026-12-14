@@ -2,6 +2,8 @@
 # CPU 負荷シェディングの振る舞いを検証する (docich#2825)。
 #  - CPU >= 95% で新規ラジオ生成をブロック
 #  - ヒステリシス: ブロック中は 90% 以上で継続、90% 未満で自動再開
+#  - load1 ハードガード: load1/nproc>=250% で抑制、200% 未満で再開
+#  - 主指標は /proc/stat 差分の実 cpu_busy%（無い環境は loadavg 換算へフォールバック）
 #  - fail-open: 取得値が数値でなければ生成を止めない
 #  - 無効化スイッチで常に生成を許可
 #  - 抑止は生成ゲート (schedule_nonessential_audio_jobs) だけに掛かる
@@ -138,6 +140,45 @@ check 99 >/dev/null
 printf '%s' "$(($(date +%s) - 1801))" >"$TMP_MARKERS_DIR/.radio_cpu_load_shed_log_last"
 check 99 >/dev/null
 grep -q '継続中: cpu=99%' "$TMP/log.txt" && ok "progress log: emitted after the interval with cpu%" || not_ok "progress log: missing after the interval"
+
+# ============================================================
+# load1 ハードガード: busy単独では不足でも load>=250% で抑制し、
+# 200%未満で再開する（主指標のヒステリシスとは独立に効く）
+# ============================================================
+reset
+if RADIO_CPU_LOADAVG_TEST_PERCENT=260 _radio_generation_blocked_by_cpu_load 50; then ok "hard: load 260% blocks even when busy=50%"; else not_ok "hard: load 260% should block"; fi
+[ -f "$MARKER" ] && ok "hard: marker set while hard-blocked" || not_ok "hard: marker missing"
+grep -q 'load平均 260%' "$TMP/log.txt" && ok "hard: hard-block cause is logged" || not_ok "hard: hard-block cause not logged"
+if RADIO_CPU_LOADAVG_TEST_PERCENT=210 _radio_generation_blocked_by_cpu_load 50; then ok "hard hysteresis: load 210% keeps blocking"; else not_ok "hard hysteresis: 210% should keep blocking"; fi
+if RADIO_CPU_LOADAVG_TEST_PERCENT=199 _radio_generation_blocked_by_cpu_load 50; then not_ok "hard resume: load 199% should resume"; else ok "hard resume: load 199% resumes"; fi
+
+reset
+if RADIO_CPU_LOADAVG_TEST_PERCENT=249 _radio_generation_blocked_by_cpu_load 50; then not_ok "hard boundary: load 249% must not block"; else ok "hard boundary: load 249% allows generation"; fi
+
+# ============================================================
+# /proc/stat 差分: 前回スナップショットから実busy%を算出する
+# ============================================================
+if [ -r /proc/stat ]; then
+	_cur=$(awk '$1=="cpu"{t=0; for(i=2;i<=9;i++) t+=$i; print t, $5+$6; exit}' /proc/stat)
+	_cur_total=${_cur%% *}
+	_cur_idle=${_cur##* }
+	_prev_ts=$(($(date +%s) - 120))
+
+	reset
+	printf '%s %s %s\n' "$_prev_ts" "$((_cur_total - 10000))" "$((_cur_idle - 9000))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
+	if RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat: busy 10% should allow generation"; else ok "stat: busy 10% allows generation"; fi
+	[ -s "$TMP_MARKERS_DIR/.radio_cpu_stat_prev" ] && ok "stat: snapshot refreshed after diff" || not_ok "stat: snapshot not refreshed"
+
+	reset
+	printf '%s %s %s\n' "$_prev_ts" "$((_cur_total - 10000))" "$((_cur_idle - 100))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
+	if RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then ok "stat: busy 99% blocks generation"; else not_ok "stat: busy 99% should block"; fi
+
+	reset
+	printf '%s %s %s\n' "$(($(date +%s) - 7200))" "$((_cur_total - 10000))" "$((_cur_idle - 100))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
+	if CPU_LOAD_TEST_PERCENT=50 RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat stale: fallback 50% should allow"; else ok "stat stale: falls back to env hook (50% allows)"; fi
+else
+	ok "stat: /proc/stat unavailable on this host, diff cases skipped"
+fi
 
 # ============================================================
 # 生成のみ抑止: ゲートは schedule_nonessential_audio_jobs の中だけにあり、
