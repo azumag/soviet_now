@@ -85,7 +85,7 @@ _run_opencode_radio_unqueued() {
 _run_opencode_radio() {
 	local agent="$1" prompt_file="$2"
 	case "$agent" in
-	codex | codex:*)
+	codex | codex:* | vercel:* | amd:*)
 		_ai_dispatch "RADIO" "$agent" "$prompt_file" "${RADIO_OPENCODE_TIMEOUT:-240}"
 		return $?
 		;;
@@ -1649,7 +1649,10 @@ _radio_generate_and_play() {
 	if [ -n "${RADIO_QUALITY_REPAIR_AGENTS:-}" ]; then
 		radio_repair_agents="$RADIO_QUALITY_REPAIR_AGENTS"
 	elif [ "$host_mode_generated" = "soren91" ]; then
-		radio_repair_agents="${radio_primary_agent},${radio_second_agent}"
+		radio_repair_agents="$radio_primary_agent"
+		if [ -n "$radio_second_agent" ] && [ "$radio_second_agent" != "$radio_primary_agent" ]; then
+			radio_repair_agents="${radio_repair_agents},${radio_second_agent}"
+		fi
 	else
 		radio_repair_agents="$radio_agents_list"
 	fi
@@ -1803,11 +1806,14 @@ PREPASS_APPEND
 		provider_used=""
 		local _radio_gen_list
 		if [ "$host_mode_generated" = "soren91" ]; then
-			_radio_gen_list="${radio_primary_agent},${radio_second_agent}"
+			_radio_gen_list="$radio_primary_agent"
+			if [ -n "$radio_second_agent" ] && [ "$radio_second_agent" != "$radio_primary_agent" ]; then
+				_radio_gen_list="${_radio_gen_list},${radio_second_agent}"
+			fi
 		else
 			_radio_gen_list="${radio_agents_list}"
 		fi
-		# ピーク時間帯も候補順序のみ入替え。既定は無料/local/muse優先のため、
+		# ピーク時間帯も候補順序のみ入替え。既定は無料枠優先のため、
 		# 有償枠は元リストの後半へ温存される。
 		# 実際に並びが変わった時だけログする（swap無効時・優先エージェント不在時は無音）。
 		local _radio_gen_list_before="$_radio_gen_list"

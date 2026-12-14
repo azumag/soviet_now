@@ -22,7 +22,7 @@ PHYROGENETIC_TREE_FILE="phyrogenetic-tree.md"
 PHYROGENETIC_EVENTS_FILE="phyrogenetic-events.jsonl"
 PHYROGENETIC_TREE_URL="${PHYROGENETIC_TREE_URL:-https://github.com/azumag/soviet_now/blob/main/phyrogenetic-tree.md}"
 
-MODEL_IMPROVE="${MODEL_IMPROVE:-opencode:muse-spark-1.3-contributor-free}"
+MODEL_IMPROVE="${MODEL_IMPROVE:-opencode-go:muse-spark-1.3-contributor}"
 REGRESSION_DISABLED=0
 MERIKEN_SCHEDULED_TIME_ENABLED=0 # 旧20-21時メリケンAIタイムを無効化
 SOREN91_DAILY_ENABLED="${SOREN91_DAILY_ENABLED:-0}"
@@ -44,7 +44,6 @@ MODEL_LAST_RESORT="opencode-go:deepseek-v4-flash"
 # 全 AI 生成系の単一の順序原典。低コスト/無料枠を先頭、有償枠を末尾に置く。
 # 有償枠内は muse-spark contributor を DeepSeek 系より先に使う。
 # 各用途はこのリストを基底に、local を含めるか・特定枠を外すかだけを変える。
-# muse-spark-1.3-contributor-free は OpenCode の無料枠を直接使うため opencode: で呼ぶ。
 # muse-spark-1.3-contributor は opencode-go 経由（要 opt-in https://opencode.ai/workspace/wrk_01M04NATCGAVB03SVAEZ4RBV1Y/go）で提供。
 # provider は opencode-go のため prefix は opencode-go:（opencode: だと zen 側の free 枠と衝突し Model not found になる）。
 # deepseek-v4-flash もOpenCode CLIにセッションヘッダーを付けさせるため opencode-go: で呼ぶ。
@@ -63,12 +62,12 @@ fi
 # 旧変数は一括上書きと緊急停止の互換口として残す。明示的な空文字は停止。
 VERCEL_FREE_AGENTS="${VERCEL_FREE_AGENTS-$_VERCEL_ELIGIBLE_AGENTS}"
 _VERCEL_FREE_CHAIN="${VERCEL_FREE_AGENTS:+${VERCEL_FREE_AGENTS},}"
-AI_COMMON_AGENTS="${AI_COMMON_AGENTS:-opencode:muse-spark-1.3-contributor-free,opencode:muse-spark-1.2-contributor-free,${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
+AI_COMMON_AGENTS="${AI_COMMON_AGENTS:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
 
 # MODEL_IMPROVE_LIST: 改善ループのリスト。共通チェーンから local と openrouter/free を
 # 除き、strategy/ai.sh の run_cmd() がモデル指定を保持できる opencode/opencode-go のみ。
 # amd: は run_cmd() では legacy codex 正規化され指定モデルが保持されないため含めない。
-MODEL_IMPROVE_LIST="${MODEL_IMPROVE_LIST:-opencode:muse-spark-1.3-contributor-free,opencode:muse-spark-1.2-contributor-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
+MODEL_IMPROVE_LIST="${MODEL_IMPROVE_LIST:-opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
 # ピーク時間帯用の改善チェーン。空なら MODEL_IMPROVE_LIST を継承。
 MODEL_IMPROVE_PEAK_LIST="${MODEL_IMPROVE_PEAK_LIST:-}"
 # ピークチェーンを有効化するか。0=常に MODEL_IMPROVE_LIST、1=ピーク時は PEAK_LIST を使用。
@@ -81,8 +80,8 @@ SOREN_VM_SSH_TARGET="${SOREN_VM_SSH_TARGET:-}"
 
 GAME_COUNT_FILE="game_count.txt"
 
-RADIO_MAIN_AGENT="${RADIO_MAIN_AGENT:-opencode:muse-spark-1.3-contributor-free}"
-RADIO_MAIN_PREPASS_AGENT="${RADIO_MAIN_PREPASS_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+RADIO_MAIN_AGENT="${RADIO_MAIN_AGENT:-vercel:poolside/laguna-s-2.1-free}"
+RADIO_MAIN_PREPASS_AGENT="${RADIO_MAIN_PREPASS_AGENT:-amd:DeepSeek-V4-Flash}"
 RADIO_MAIN_FALLBACK="${RADIO_MAIN_FALLBACK:-amd:DeepSeek-V4-Flash}"
 # RADIO_AGENTS: ラジオ生成エージェントのフォールバックリスト（カンマ区切り、優先度順）
 # ai_generate_list() がバックオフ付きで順に試行する
@@ -187,9 +186,9 @@ YOUTUBE_BROADCAST_GUARD_PRIVACY="${YOUTUBE_BROADCAST_GUARD_PRIVACY:-public}"
 YOUTUBE_BROADCAST_GUARD_TITLE="${YOUTUBE_BROADCAST_GUARD_TITLE:-中華AIと メリケンAIによる自動ソ連建国チャレンジ [ソ連ゲーム]}"
 YOUTUBE_BROADCAST_GUARD_STATE_FILE="${YOUTUBE_BROADCAST_GUARD_STATE_FILE:-tmp/state/youtube_broadcast_guard.json}"
 YOUTUBE_BROADCAST_GUARD_PID_FILE="${YOUTUBE_BROADCAST_GUARD_PID_FILE:-tmp/state/youtube_broadcast_guard.pid}"
-COMMENT_SOREN91_AGENT="${COMMENT_SOREN91_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+COMMENT_SOREN91_AGENT="${COMMENT_SOREN91_AGENT:-amd:DeepSeek-V4-Flash}"
 COMMENT_SOREN91_FALLBACK="${COMMENT_SOREN91_FALLBACK:-amd:DeepSeek-V4-Flash}"
-RADIO_SOREN91_AGENT="${RADIO_SOREN91_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+RADIO_SOREN91_AGENT="${RADIO_SOREN91_AGENT:-amd:DeepSeek-V4-Flash}"
 RADIO_SOREN91_FALLBACK="${RADIO_SOREN91_FALLBACK:-amd:DeepSeek-V4-Flash}"
 # --- ピーク時間帯のエージェント優先順位入替え ---
 # ピーク時は RADIO_AGENTS / COMMENT_AGENTS の「候補順序」だけを入替え、
@@ -201,17 +200,17 @@ PEAK_HOURS_AGENT_SWAP_ENABLED="${PEAK_HOURS_AGENT_SWAP_ENABLED:-1}"
 # 切替機能自体を止めたいだけなら PEAK_HOURS_AGENT_SWAP_ENABLED=0 を使う。
 PEAK_HOURS_WINDOWS="${PEAK_HOURS_WINDOWS-10-13,15-19}"
 PEAK_HOURS_TZ="${PEAK_HOURS_TZ:-Asia/Tokyo}"
-PEAK_HOURS_PRIORITY_AGENT="${PEAK_HOURS_PRIORITY_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+PEAK_HOURS_PRIORITY_AGENT="${PEAK_HOURS_PRIORITY_AGENT:-vercel:poolside/laguna-s-2.1-free}"
 # ピーク時の優先順序（先頭ほど優先）。最上位から該当する候補へ並べ直す。
-# muse free(1.3→1.2) > Vercel M3 Free > AMD DeepSeek > muse contributor(1.3→1.2)。
-PEAK_HOURS_AGENT_PREFERENCE="${PEAK_HOURS_AGENT_PREFERENCE:-opencode:muse-spark-1.3-contributor-free,opencode:muse-spark-1.2-contributor-free,${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor}"
+# Vercel M3 Free > AMD DeepSeek > muse contributor(1.3→1.2)。
+PEAK_HOURS_AGENT_PREFERENCE="${PEAK_HOURS_AGENT_PREFERENCE:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor}"
 
 # ===== モデル別バックオフ時間（秒） =====
 # ai_generate_list がエージェント単位で失敗時に用いる。キーは agent から
 # `codex:` プレフィックスを除いたモデル名相当（local はそのまま）。
 # 既定（該当なし）は AI_AGENT_BACKOFF_SEC。muse-spark contributor 系は opencode-go 契約の
-# クォータ制枠のため 1 日バックオフ（free 枠も同様に 1 日）。
-AI_BACKOFF_SEC_ITEMS="deepseek-v4-flash-free:86400 muse-spark-1.3-contributor-free:86400 muse-spark-1.2-contributor-free:86400 vercel/poolside/laguna-s-2.1-free:300 vercel/inclusionai/ling-3.0-flash-fin:300 vercel/zai/glm-5.3-flash:300 vercel/xiaomi/mimo-v2.5:300 vercel/xiaomi/mimo-v2.5-pro:300 vercel/alibaba/qwen3.8-flash:300 amd-token-factory-deepseek-v4-flash:86400 openrouter/free:86400 local:1800 deepseek-v4-flash:18000 deepseek-v4.1-flash:18000 muse-spark-1.3-contributor:86400 muse-spark-1.2-contributor:86400"
+# クォータ制枠のため 1 日バックオフ。
+AI_BACKOFF_SEC_ITEMS="deepseek-v4-flash-free:86400 vercel/poolside/laguna-s-2.1-free:300 vercel/inclusionai/ling-3.0-flash-fin:300 vercel/zai/glm-5.3-flash:300 vercel/xiaomi/mimo-v2.5:300 vercel/xiaomi/mimo-v2.5-pro:300 vercel/alibaba/qwen3.8-flash:300 amd-token-factory-deepseek-v4-flash:86400 openrouter/free:86400 local:1800 deepseek-v4-flash:18000 deepseek-v4.1-flash:18000 muse-spark-1.3-contributor:86400 muse-spark-1.2-contributor:86400"
 # レート制限/クォータ以外の失敗（プロバイダダウン・認証・一時的な CLI 障害）に使う
 # 短いバックオフ。1日級のパークは Q数枯渇（429）に限定し、一過性の失敗では
 # 無料枠を早期に復帰させる。
@@ -245,8 +244,8 @@ RADIO_QUALITY_SKIP_CORNERS="${RADIO_QUALITY_SKIP_CORNERS:-}"
 RADIO_FRAMING_LEAD_MAX="${RADIO_FRAMING_LEAD_MAX:-1}"
 RADIO_FACT_CHECK_ENABLED="${RADIO_FACT_CHECK_ENABLED:-1}"
 RUSSIA_CELEBRATION_ENABLED="${RUSSIA_CELEBRATION_ENABLED:-0}"
-ROLLBACK_POSTMORTEM_MODEL="${ROLLBACK_POSTMORTEM_MODEL:-opencode:muse-spark-1.3-contributor-free}"
-ROLLBACK_POSTMORTEM_FALLBACK="${ROLLBACK_POSTMORTEM_FALLBACK:-opencode-go:muse-spark-1.3-contributor}"
+ROLLBACK_POSTMORTEM_MODEL="${ROLLBACK_POSTMORTEM_MODEL:-opencode-go:muse-spark-1.3-contributor}"
+ROLLBACK_POSTMORTEM_FALLBACK="${ROLLBACK_POSTMORTEM_FALLBACK:-opencode-go:deepseek-v4.1-flash}"
 ROLLBACK_POSTMORTEM_TIMEOUT_SEC="${ROLLBACK_POSTMORTEM_TIMEOUT_SEC:-300}"
 # 粛清カスケード中 (regression_streak >= 閾値) は AI postmortem をスキップし
 # opencode スロット競合を減らして改善サイクル長期化=代打無限化を防ぐ
@@ -265,7 +264,7 @@ SOREN_BRIDGE_DESYNC_LIMIT="${SOREN_BRIDGE_DESYNC_LIMIT:-3}"
 POST_IMPROVE_MAINPLAY_ENABLED="${POST_IMPROVE_MAINPLAY_ENABLED:-1}"
 # TMP_STATE_DIR は後方で定義されるためリテラル指定 (= tmp/state)
 POST_IMPROVE_MAINPLAY_MARKER="tmp/state/.post_improve_mainplay"
-RADIO_FACT_CHECK_AGENT="${RADIO_FACT_CHECK_AGENT:-opencode:muse-spark-1.3-contributor-free}"
+RADIO_FACT_CHECK_AGENT="${RADIO_FACT_CHECK_AGENT:-opencode-go:deepseek-v4.1-flash}"
 # SECONDARY の後に AMD のフォールバックを試す。
 RADIO_FACT_CHECK_SECONDARY="${RADIO_FACT_CHECK_SECONDARY:-opencode-go:deepseek-v4.1-flash}"
 RADIO_FACT_CHECK_FALLBACK="${RADIO_FACT_CHECK_FALLBACK:-amd:DeepSeek-V4-Flash}"
@@ -1158,10 +1157,13 @@ if [ ! -f "$TMP_STATE_DIR/.migrated" ]; then
 	touch "$TMP_STATE_DIR/.migrated"
 fi
 
-# MiniMax is retired.  A long-lived supervisor can retain an older exported
-# environment even after .env has been corrected, so sanitize every model
-# list when this file is sourced.  This keeps reloads fail-closed without
-# requiring a restart of the shared streaming/overlay services.
+# MiniMax is retired, and the Zen muse-spark contributor-free models
+# (opencode:muse-spark-1.2/1.3-contributor-free) were deprecated upstream
+# (the API returns "Model is unavailable").  A long-lived supervisor can
+# retain an older exported environment even after .env has been corrected,
+# so sanitize every model list when this file is sourced.  This keeps
+# reloads fail-closed without requiring a restart of the shared
+# streaming/overlay services.
 # Keep this path in the current shell: frequently sourced workers must not
 # launch a subshell and tr for every model token.
 _remove_retired_minimax_agents() {
@@ -1179,6 +1181,7 @@ _remove_retired_minimax_agents() {
 		[ -n "$token" ] || continue
 		case "$token" in
 		*[mM][iI][nN][iI][mM][aA][xX]*) continue ;;
+		opencode:muse-spark-1.2-contributor-free | opencode:muse-spark-1.3-contributor-free | opencode/muse-spark-1.2-contributor-free | opencode/muse-spark-1.3-contributor-free) continue ;;
 		esac
 		if [ -n "$output" ]; then
 			output="$output,$token"
@@ -1202,9 +1205,9 @@ for _retired_model_var in \
 	COMMENT_AGENTS COMMENT_TRANSLATION_AGENTS TWITCH_POLL_AGENTS \
 	COMMENT_SOREN91_AGENT COMMENT_SOREN91_FALLBACK \
 	RADIO_SOREN91_AGENT RADIO_SOREN91_FALLBACK \
-	PEAK_HOURS_PRIORITY_AGENT PEAK_HOURS_AGENT_PREFERENCE \
+	PEAK_HOURS_PRIORITY_AGENT PEAK_HOURS_AGENT_PREFERENCE NEWS_SPAM_CHECK_FALLBACK_AGENT \
 	ROLLBACK_POSTMORTEM_MODEL ROLLBACK_POSTMORTEM_FALLBACK \
-	RADIO_FACT_CHECK_AGENT RADIO_FACT_CHECK_FALLBACK \
+	RADIO_FACT_CHECK_AGENT RADIO_FACT_CHECK_SECONDARY RADIO_FACT_CHECK_FALLBACK \
 	RADIO_FACT_CHECK_TERTIARY RADIO_FACT_CHECK_QUINARY \
 	BATCH_COMMENTARY_AGENTS; do
 	if [ -n "${!_retired_model_var+x}" ]; then

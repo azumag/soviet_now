@@ -276,6 +276,8 @@ PROMPT
 				local resolved_model="$model"
 				case "$model" in
 				openrouter:*) resolved_model="openrouter/${model#openrouter:}" ;;
+				vercel:*) resolved_model="vercel/${model#vercel:}" ;;
+				amd:*) resolved_model="amd-token-factory/${model#amd:}" ;;
 				opencode-go:*) resolved_model="opencode-go/${model#opencode-go:}" ;;
 				opencode:*) resolved_model="opencode/${model#opencode:}" ;;
 				codex:*) resolved_model="${model#codex:}" ;;

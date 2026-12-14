@@ -530,6 +530,8 @@ CODEX_MINIMAX_RUN_TIMEOUT_SEC=600
         )
         self.assertNotIn("amd:", line)
         self.assertNotIn("minimax-api:", line)
+        self.assertNotIn("muse-spark-1.3-contributor-free", line)
+        self.assertNotIn("muse-spark-1.2-contributor-free", line)
         self.assertIn("opencode-go:deepseek-v4-flash", line)
 
     def test_run_cmd_preserves_opencode_models_and_records_resolved_model(self):
@@ -783,11 +785,11 @@ grep -q 'provider/CLI failure.*shared backoff' "$test_root/log"
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_fact_check_defaults_put_stable_free_model_first(self):
+    def test_fact_check_defaults_put_proven_deepseek_first(self):
         config = (REPO_ROOT / "core/config.sh").read_text(encoding="utf-8")
         factcheck = (REPO_ROOT / "broadcast/radio_factcheck.sh").read_text(encoding="utf-8")
         self.assertIn(
-            'RADIO_FACT_CHECK_AGENT="${RADIO_FACT_CHECK_AGENT:-opencode:muse-spark-1.3-contributor-free}"',
+            'RADIO_FACT_CHECK_AGENT="${RADIO_FACT_CHECK_AGENT:-opencode-go:deepseek-v4.1-flash}"',
             config,
         )
         self.assertIn(
