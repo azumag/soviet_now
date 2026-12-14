@@ -7,6 +7,7 @@ import { DROP_PROFILE_STAGES } from './loop_metrics.mjs';
 const CALLS = DROP_PROFILE_STAGES.filter(s => !['overlap', 'unattributed'].includes(s));
 const REASONS = ['unknown-current', 'uncalibrated', 'invalid-board', 'confirm-frame',
   'preview-changed', 'board-moving', 'stable', 'stable-slow-advance', 'non-move', 'other'];
+const QUEUE_TRANSITIONS = ['advanced', 'same', 'unknown'];
 const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const sum = values => values.reduce((a, b) => a + b, 0);
@@ -22,6 +23,31 @@ function numericMap(value, names, check) {
   if (!value || names.some(key => !check(value[key]))) throw new Error('invalid-profile-record');
   return Object.fromEntries(names.map(key => [key, value[key]]));
 }
+function cleanDropAcceptance(value, observations) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || typeof value.confirmed !== 'boolean'
+      || !integer(value.observations)) throw new Error('invalid-profile-record');
+  const transitionCounts = numericMap(value.transitionCounts, QUEUE_TRANSITIONS, integer);
+  if (value.observations !== observations
+      || sum(Object.values(transitionCounts)) !== value.observations) throw new Error('invalid-profile-record');
+  const nullable = [value.confirmLatencyMs, value.confirmObservation, value.confirmReason];
+  if (value.confirmed) {
+    if (!nonnegative(value.confirmLatencyMs)
+        || !integer(value.confirmObservation) || value.confirmObservation === 0
+        || value.confirmObservation > value.observations
+        || !REASONS.includes(value.confirmReason)) throw new Error('invalid-profile-record');
+  } else if (nullable.some(item => item !== null)) {
+    throw new Error('invalid-profile-record');
+  }
+  return {
+    confirmed: value.confirmed,
+    confirmLatencyMs: value.confirmLatencyMs,
+    confirmObservation: value.confirmObservation,
+    confirmReason: value.confirmReason,
+    observations: value.observations,
+    transitionCounts,
+  };
+}
 function cleanRecord(record) {
   if (!record || !['sample', 'game', 'fromTurn', 'toTurn', 'observations', 'holds', 'errors'].every(k => integer(record[k]))
       || record.sample === 0 || !integer(record.endedAtMs) || !nonnegative(record.durationMs)
@@ -30,12 +56,32 @@ function cleanRecord(record) {
   const stageMs = numericMap(record.stageMs, DROP_PROFILE_STAGES, nonnegative);
   const phaseCalls = numericMap(record.phaseCalls, CALLS, integer);
   const reasonCounts = numericMap(record.reasonCounts, REASONS, integer);
+  const dropAcceptance = cleanDropAcceptance(record.dropAcceptance, record.observations);
   const error = record.durationMs - sum(Object.values(stageMs));
   if (Math.abs(error - record.accountingErrorMs) > 0.11) throw new Error('invalid-profile-accounting');
   return { sample: record.sample, game: record.game, fromTurn: record.fromTurn, toTurn: record.toTurn,
     endedAtMs: record.endedAtMs, durationMs: record.durationMs, stageMs, phaseCalls, reasonCounts,
     observations: record.observations, holds: record.holds, errors: record.errors,
+    ...(dropAcceptance ? { dropAcceptance } : {}),
     accountingValid: record.accountingValid && Math.abs(error) <= 1 };
+}
+function summarizeQueueAdvanceEvidence(records) {
+  const measured = records.filter(r => r.dropAcceptance);
+  const confirmed = measured.filter(r => r.dropAcceptance.confirmed);
+  return {
+    basis: 'post-send-queue-transition',
+    authoritativeGameAcceptance: false,
+    measuredIntervals: measured.length,
+    unmeasuredIntervals: records.length - measured.length,
+    advanceConfirmedIntervals: confirmed.length,
+    advanceUnconfirmedIntervals: measured.length - confirmed.length,
+    advanceConfirmedShare: measured.length ? round(confirmed.length / measured.length) : null,
+    confirmLatencySeconds: stats(confirmed.map(r => r.dropAcceptance.confirmLatencyMs / 1000)),
+    transitionCounts: Object.fromEntries(QUEUE_TRANSITIONS.map(transition => [transition,
+      sum(measured.map(r => r.dropAcceptance.transitionCounts[transition]))])),
+    confirmReasonCounts: Object.fromEntries(REASONS.map(reason => [reason,
+      confirmed.filter(r => r.dropAcceptance.confirmReason === reason).length])),
+  };
 }
 function summarizeRows(records) {
   const durationTotal = sum(records.map(r => r.durationMs));
@@ -52,6 +98,7 @@ function summarizeRows(records) {
     errorIntervals: records.filter(r => r.errors > 0).length,
     overlapIntervals: records.filter(r => r.stageMs.overlap > 0).length,
     reasonCounts: Object.fromEntries(REASONS.map(reason => [reason, sum(records.map(r => r.reasonCounts[reason]))])),
+    queueAdvanceEvidence: summarizeQueueAdvanceEvidence(records),
   };
 }
 export function summarizeDropProfiles(snapshots) {
@@ -111,8 +158,17 @@ export function formatDropProfileReport(report) {
     'Soren91: complete sent-to-sent intervals (NOT game-accepted drops)',
     `samples=${report.samples} excluded=${report.excludedSamples} missing=${report.missingSamples} duplicates=${report.duplicateSamples}`,
     `latest_drop_unix_ms=${report.latestDropAtMs ?? 'N/A'}`,
-    'phase\tmean_s\tp50_s\tp95_s\tmax_s\tshare_%\tmean_calls',
   ];
+  const queueEvidence = report.queueAdvanceEvidence;
+  lines.push(`queue_advance_evidence(NOT authoritative game acceptance): measured=${queueEvidence.measuredIntervals} `
+    + `unmeasured=${queueEvidence.unmeasuredIntervals} advance_confirmed=${queueEvidence.advanceConfirmedIntervals} `
+    + `advance_unconfirmed=${queueEvidence.advanceUnconfirmedIntervals} confirmed_share=${f(queueEvidence.advanceConfirmedShare)}`);
+  lines.push(`queue_advance_confirm_latency_s mean=${f(queueEvidence.confirmLatencySeconds.mean)} `
+    + `p50=${f(queueEvidence.confirmLatencySeconds.p50)} p95=${f(queueEvidence.confirmLatencySeconds.p95)} `
+    + `max=${f(queueEvidence.confirmLatencySeconds.max)}`);
+  lines.push(`queue_transitions advanced=${queueEvidence.transitionCounts.advanced} `
+    + `same=${queueEvidence.transitionCounts.same} unknown=${queueEvidence.transitionCounts.unknown}`);
+  lines.push('phase\tmean_s\tp50_s\tp95_s\tmax_s\tshare_%\tmean_calls');
   const total = report.intervalSeconds;
   lines.push(`TOTAL\t${f(total.mean)}\t${f(total.p50)}\t${f(total.p95)}\t${f(total.max)}\t${report.samples ? '100.000' : 'N/A'}\tN/A`);
   for (const [phase, row] of Object.entries(report.phases)) {
