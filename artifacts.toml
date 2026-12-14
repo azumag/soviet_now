@@ -434,3 +434,12 @@ class = "source"
 source_of_truth = "git"
 rebuild = "n/a"
 retention = "keep"
+
+[[artifact]]
+pattern = "jev_evidence"
+owner = "improve"
+class = "source"
+source_of_truth = "git"
+rebuild = "n/a"
+retention = "keep"
+note = "JEV実プレイ証拠記録ライブラリ（tracked source。#838 で追加されたが分類が無く、history-retention の artifact doctor が未分類として失敗していた）"
