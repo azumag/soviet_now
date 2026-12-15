@@ -319,6 +319,35 @@ class TestIntakeAckHarness(unittest.TestCase):
             }
             self.assertEqual(validate_comment_batch(batch_record), [])
 
+    def test_puyo_mirror_strips_bits_and_emote_prefixes(self):
+        """Twitch スタンプ用の装飾 prefix はぷよコマンド本文へ残さない。"""
+        with tempfile.TemporaryDirectory() as td:
+            chat_dir = Path(td) / "chat"
+            out = self._seed_twitch(
+                chat_dir,
+                [
+                    "id=msg-emote\tuser-id=uid-e\tlogin=emoteviewer\tdisplay=EmoteViewer\tflags=\t[EMOTE] EmoteViewer: Kappa\n",
+                    "id=msg-bitstamp\tuser-id=uid-b\tlogin=bitviewer\tdisplay=BitViewer\tflags=\t[BITS] [EMOTE] BitViewer: Cheer100\n",
+                ],
+            )
+            spy = Path(td) / "puyo-spy.log"
+            cli = Path(td) / "puyo-inbox-stub"
+            cli.write_text(
+                "#!/bin/bash\n"
+                f"printf '%s\\n' \"$*\" >> {spy}\n",
+                encoding="utf-8",
+            )
+            cli.chmod(0o755)
+            env = self._twitch_env(chat_dir, out)
+            env["DOCICH_PUYO_CHAT_INBOX_CLI"] = str(cli)
+            self._fetch(env, out)
+            rows = spy.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(rows), 2, rows)
+            self.assertIn("--text Kappa", rows[0])
+            self.assertIn("--text Cheer100", rows[1])
+            self.assertNotIn("[EMOTE]", "\n".join(rows))
+            self.assertNotIn("[BITS]", "\n".join(rows))
+
     def test_id_based_ack_drains_exactly_the_target_row(self):
         """kind=normal+bug 混合 batch: id 付き ack は対象行だけ消し他行を残す。
 

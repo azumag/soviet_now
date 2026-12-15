@@ -56,6 +56,12 @@ IRC_INPUT="$WORK/irc_input.txt"
     printf '@display-name=Viewer3;id=msg-008;user-id=2008 :viewer3!viewer3@viewer3.tmi.twitch.tv PRIVMSG #azumagbanjo :!ASMR こんにちは\r\n'
     # 9) !wakana (role=viewer) → 許可された既存viewer機能は維持
     printf '@display-name=Viewer4;id=msg-009;user-id=2009 :viewer4!viewer4@viewer4.tmi.twitch.tv PRIVMSG #azumagbanjo :!wakana\r\n'
+    # 10) emote-only=1 の Twitch スタンプ → 固定 EMOTE タグを付ける
+    printf '@display-name=EmoteViewer;emote-only=1;emotes=25:0-4;id=msg-010;user-id=2010 :emoteviewer!emoteviewer@emoteviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :Kappa\r\n'
+    # 11) bits + emote-only=1 のビッツスタンプ → BITS/EMOTE 両方を付ける
+    printf '@bits=100;display-name=BitViewer;emote-only=1;emotes=100:0-7;id=msg-011;user-id=2011 :bitviewer!bitviewer@bitviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :Cheer100\r\n'
+    # 12) emote-only=0 の通常文 → EMOTE タグを付けない
+    printf '@display-name=PlainViewer;emote-only=0;id=msg-012;user-id=2012 :plainviewer!plainviewer@plainviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :普通の文章です\r\n'
 } > "$IRC_INPUT"
 
 cd "$WORK"
@@ -94,6 +100,11 @@ RAW_LOG="$WORK/.twitch_chat/raw.log"
 [ -f "$RAW_LOG" ] && grep -q "こんにちは、今日も配信たのしみ" "$RAW_LOG" && ok || ng "normal comment must still be captured in raw.log"
 [ -f "$WORK/tmp/voicevox_asmr.txt" ] && ok || ng "!ASMR viewer feature must still work (flag file written)"
 [ -f "$WORK/tmp/coeiroink_voice.txt" ] && grep -q "8e99d620-87d3-11ed-870a-0242ac1c000c" "$WORK/tmp/coeiroink_voice.txt" && ok || ng "!wakana viewer feature must still work (voice file written)"
+
+# --- Twitch スタンプ拡充: emote-only / bit stamp の固定タグを保持し、emote-only=0 は付けない ---
+grep -qF "[EMOTE] EmoteViewer: Kappa" "$RAW_LOG" 2>/dev/null && ok || ng "emote-only stamp must carry the fixed EMOTE tag"
+grep -qF "[BITS] [EMOTE] BitViewer: Cheer100" "$RAW_LOG" 2>/dev/null && ok || ng "bit stamp must carry BITS then EMOTE tags"
+! grep -qF "[EMOTE] PlainViewer:" "$RAW_LOG" 2>/dev/null && ok || ng "emote-only=0 must not carry the EMOTE tag"
 
 # --- audit ログにdeny決定が残っている(観測可能性の確認) ---
 AUDIT_LOG="$WORK/.twitch_chat/command_audit.log"

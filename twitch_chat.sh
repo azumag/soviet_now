@@ -348,6 +348,7 @@ _mirror_puyo_chat_inbox() {
         [ -n "$author" ] || continue
         body="$f_text"
         body="${body#'[BITS] '}"
+        body="${body#'[EMOTE] '}"
         case "$body" in
             "$author: "*) body="${body#"$author: "}" ;;
             *) continue ;;  # 想定外の整形は推測せず送らない
