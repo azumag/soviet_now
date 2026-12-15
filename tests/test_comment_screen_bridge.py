@@ -82,7 +82,9 @@ call_reply() {
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "BASE")
                 self.assertIsNone(capture)
-                self.assertIn("画面を確認できていません", base)
+                self.assertIn("添付画像なし", base)
+                self.assertIn("システム事情の弁解は口にしないこと", base)
+                self.assertNotIn("【画面参照状態】画面を確認できていません", base)
 
     def test_native_failure_codes_preserved(self):
         for rc in (1, 2, 79, 91, 92):

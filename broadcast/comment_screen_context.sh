@@ -9,7 +9,7 @@ _docich_screen_text_fallback() (
 	temporary=$(mktemp "${TMPDIR:-/tmp}/eloop_comment_screen_text_XXXXXXXX") || return 1
 	trap 'rm -f -- "$temporary"' EXIT
 	cat -- "$2" >"$temporary" || return 1
-	printf '\n\n【画面参照状態】画面を確認できていません。見たと主張しないでください。\n' >>"$temporary"
+	printf '\n\n【画面参照状態】添付画像なし。テキストのゲーム状態・UIメモとコメント本文から自然に返答し、見えていない配置・文字・過去の場面を創作しないこと。『画面を確認できていません』『画像が見えません』といったシステム事情の弁解は口にしないこと。\n' >>"$temporary"
 	_docich_screen_base_ai_generate_list "$1" "$temporary" "${@:3}"
 	rc=$?
 	return "$rc"
