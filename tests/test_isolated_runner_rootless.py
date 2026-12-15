@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -67,6 +68,7 @@ def _run_bash(script_tail: str, cwd: str, env: dict | None = None) -> subprocess
     )
 
 
+@functools.lru_cache(maxsize=None)
 def _isolation_actually_works() -> bool:
     """本物のOS隔離が使える環境かどうかを実測する (probeを実際に叩く)。"""
     try:
@@ -79,7 +81,38 @@ def _isolation_actually_works() -> bool:
         return False
 
 
-_ISOLATION_WORKS_HERE = _isolation_actually_works()
+def _skip_by_isolation(skip_when: bool, reason: str):
+    """``skipIf``/``skipUnless`` on the real isolation probe, evaluated lazily.
+
+    ``unittest.skipIf(_isolation_actually_works(), ...)`` would run the probe
+    process when the module is imported, i.e. during pytest collection, which
+    #138 forbids.  This decorator defers the (cached) probe to the moment a
+    test or a class actually runs: a method skips from inside the call, a
+    class skips from setUpClass so none of its tests start.
+    """
+
+    def decorate(obj):
+        if isinstance(obj, type):
+            original = obj.setUpClass
+
+            @classmethod
+            def setUpClass(cls):
+                if _isolation_actually_works() is skip_when:
+                    raise unittest.SkipTest(reason)
+                original.__func__(cls)
+
+            obj.setUpClass = setUpClass
+            return obj
+
+        @functools.wraps(obj)
+        def wrapper(self, *args, **kwargs):
+            if _isolation_actually_works() is skip_when:
+                self.skipTest(reason)
+            return obj(self, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +195,7 @@ class TestAvailabilityRealDetection(unittest.TestCase):
                 f"bash result.stdout={result.stdout!r}",
         )
 
-    @unittest.skipIf(_ISOLATION_WORKS_HERE, "この環境ではOS隔離が実際に機能する (Linux+bwrap/unshare)")
+    @_skip_by_isolation(True, "この環境ではOS隔離が実際に機能する (Linux+bwrap/unshare)")
     def test_unavailable_on_this_host_with_explicit_reason(self):
         """このリポジトリの開発機 (macOS 等、隔離バックエンドが無い環境) では
         _strategy_isolated_runner_available() が実測でfalseになり、
@@ -183,7 +216,7 @@ class TestValidateStrategyWithHelpersWiring(unittest.TestCase):
     fail-closedメッセージが (隔離runner不在の環境では) 今も変わらず出ることを
     確認する。"""
 
-    @unittest.skipIf(_ISOLATION_WORKS_HERE, "この環境ではOS隔離が実際に機能する")
+    @_skip_by_isolation(True, "この環境ではOS隔離が実際に機能する")
     def test_fails_closed_with_original_34_message_when_unavailable(self):
         with tempfile.TemporaryDirectory() as cwd:
             helpers_dst = Path(cwd) / "strategy_helpers"
@@ -502,7 +535,7 @@ class TestRunIsolatedHostSideVerification(unittest.TestCase):
         self.assertNotIn('ps -e | wc -l', script)
         self.assertNotIn('find /tmp -maxdepth 1', script)
 
-    @unittest.skipIf(_ISOLATION_WORKS_HERE, "この環境ではOS隔離が実際に機能する")
+    @_skip_by_isolation(True, "この環境ではOS隔離が実際に機能する")
     def test_evaluate_fails_closed_and_receipt_has_no_secrets(self):
         with tempfile.TemporaryDirectory() as td:
             receipt_out = Path(td) / "receipt.json"
@@ -678,7 +711,7 @@ _BENIGN_CANDIDATE_USING_HELPER = textwrap.dedent('''
 ''')
 
 
-@unittest.skipUnless(_ISOLATION_WORKS_HERE, "OS隔離 (bwrap/unshare) がこの環境では機能しない: macOSでは未検証。Linuxで verify_on_linux.sh を使うこと")
+@_skip_by_isolation(False, "OS隔離 (bwrap/unshare) がこの環境では機能しない: macOSでは未検証。Linuxで verify_on_linux.sh を使うこと")
 class TestLinuxIsolationContainsMaliciousHelper(unittest.TestCase):
     """Linux + bwrap/unshare が実際に機能する環境でのみ実行される。
     悪性helper (env読取・host file書込み・subprocess生成・外部接続) が
