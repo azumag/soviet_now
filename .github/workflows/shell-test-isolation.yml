@@ -42,6 +42,9 @@ jobs:
     env:
       TESTS: tests/test_podcast_build.sh tests/test_radio_archive_push.sh
       SENTINEL_DIRS: backups tmp/state output
+      # Snapshot all of tmp/, not just tmp/state/: core/config.sh creates and
+      # migrates several tmp/ subdirectories when it is sourced.
+      LIST_DIRS: backups tmp output
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -66,7 +69,7 @@ jobs:
           done
           # Let directory mtimes settle on a whole second before snapshotting.
           sleep 1
-          find $SENTINEL_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.before"
+          find $LIST_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.before"
           sha256sum $(for d in $SENTINEL_DIRS; do echo "$d/.sentinel"; done) > "$RUNNER_TEMP/sentinels.sha256"
           cat "$RUNNER_TEMP/sentinels.before"
       - name: Run each test normally (writable checkout)
@@ -79,20 +82,35 @@ jobs:
           done
       - name: Interrupt each test with SIGTERM (writable checkout)
         run: |
-          set -uo pipefail
+          # Actions runs this with bash -e; turn it off so the expected
+          # non-zero wait status of an interrupted test does not end the step.
+          set +e -uo pipefail
+          # Each test finishes in about two seconds, so TERM is sent at several
+          # points to land inside its setup, its middle and its later cases.
+          # A run counts as interrupted only if it died from the signal (exit
+          # 143): kill can also succeed on a group whose leader already exited.
           for t in $TESTS; do
-            # Own process group, so TERM reaches the children the test started.
-            setsid bash "$t" > "$RUNNER_TEMP/term.log" 2>&1 &
-            pid=$!
-            sleep 2
-            kill -TERM -- "-$pid" 2>/dev/null || echo "$t finished before TERM"
-            wait "$pid"
-            echo "$t exited with $? after TERM"
+            hit=0
+            for delay in 0.2 0.5 1.0; do
+              # Own process group, so TERM reaches the children the test started.
+              setsid bash "$t" > "$RUNNER_TEMP/term.log" 2>&1 &
+              pid=$!
+              sleep "$delay"
+              kill -TERM -- "-$pid" 2>/dev/null
+              wait "$pid"
+              rc=$?
+              echo "$t: TERM at ${delay}s, exit $rc"
+              [ "$rc" -eq 143 ] && hit=$((hit + 1))
+            done
+            if [ "$hit" -eq 0 ]; then
+              echo "$t was never interrupted; the TERM case was not exercised"
+              exit 1
+            fi
           done
       - name: Runtime data unchanged after normal and interrupted runs
         run: |
           set -euo pipefail
-          find $SENTINEL_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.after"
+          find $LIST_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.after"
           diff -u "$RUNNER_TEMP/sentinels.before" "$RUNNER_TEMP/sentinels.after"
           sha256sum -c "$RUNNER_TEMP/sentinels.sha256"
           git status --porcelain --untracked-files=all -- . \
