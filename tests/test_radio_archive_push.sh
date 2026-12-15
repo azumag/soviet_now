@@ -53,7 +53,11 @@ echo '{"a":1}' > "$ROOT/backups/radio_scripts/20260824/radio_1_test.meta.json"
 
 # 1. 正常系: fake bare リモートへの push
 REMOTE="$TMP/remote.git"
-git init --bare "$REMOTE" >/dev/null 2>&1
+# --initial-branch=main: the push targets main, and the checks below read the
+# bare remote's HEAD.  Without it HEAD follows the machine's
+# init.defaultBranch (master on a default git), and the checks fail for a
+# reason unrelated to the archive logic.
+git init --bare --initial-branch=main "$REMOTE" >/dev/null 2>&1
 export RADIO_ARCHIVE_GIT_REPO="$REMOTE"
 out=$(bash "$ROOT/tools/radio_archive_push.sh" --now 2>&1)
 rc=$?
