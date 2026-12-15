@@ -460,6 +460,27 @@ _ai_generation_queue_priority_cleanup_request() {
 	fi
 }
 
+_ai_generation_queue_lane_category() {
+	case "${1:-}" in
+	comment | radio | improve) printf '%s\n' "$1" ;;
+	COMMENT*) printf '%s\n' "comment" ;;
+	RADIO* | NEWS* | JIJI* | CELEBRATION*) printf '%s\n' "radio" ;;
+	IMPROVE* | IMPROVEMENT*) printf '%s\n' "improve" ;;
+	*) printf '%s\n' "other" ;;
+	esac
+}
+
+# 成功したqueue取得もwait秒数だけを固定grammarで残す。token・label・providerは
+# 出さず、ラジオでは radio_generation field が要求の相関IDになる。
+_ai_generation_queue_record_acquired() {
+	local lane="$1" waited="$2"
+	lane=$(_ai_generation_queue_lane_category "$lane")
+	case "$waited" in '' | *[!0-9]*) waited=0 ;; esac
+	[ "$waited" -le 86400 ] || waited=86400
+	command -v _ai_stats_record >/dev/null 2>&1 || return 0
+	_ai_stats_record "queue_acquired" "QUEUE" "" "0" "" "wait=${waited};lane=${lane}" 2>/dev/null || true
+}
+
 _ai_generation_queue_enter_priority() {
 	local label="${1:-AI}" lane base pending_dir request_dir request_tmp guard_path slot_dir
 	local wait_sec="${AI_GENERATION_QUEUE_WAIT_SEC:-2}" stale_sec="${AI_GENERATION_QUEUE_STALE_SEC:-900}"
@@ -537,6 +558,7 @@ _ai_generation_queue_enter_priority() {
 				_ai_generation_queue_guard_leave
 				AI_GENERATION_QUEUE_LAST_TOKEN="$token"
 				AI_GENERATION_QUEUE_PRIORITY_REQUEST_DIR=""
+				_ai_generation_queue_record_acquired "$lane" "$waited"
 				[ "$waited" -gt 0 ] && log "[AIQ:${label}] priority=${lane} slot acquired after ${waited}s" >&2
 				return 0
 			fi
@@ -624,6 +646,7 @@ _ai_generation_queue_enter() {
 			} >"$lock_dir/owner" 2>/dev/null || true
 			_ai_generation_queue_guard_leave
 			AI_GENERATION_QUEUE_LAST_TOKEN="$token"
+			_ai_generation_queue_record_acquired "$label" "$waited"
 			[ "$waited" -gt 0 ] && log "[AIQ:${label}] generation slot acquired after ${waited}s" >&2
 			return 0
 		fi
@@ -1682,14 +1705,19 @@ ai_generate() {
 
 # === AI 利用統計 ===
 
-# _ai_stats_record EVENT LABEL AGENT RC [RESOLVED_MODEL]
+# _ai_stats_record EVENT LABEL AGENT RC [RESOLVED_MODEL] [ERROR] [RADIO_GENERATION_ID]
 #   モデル呼び出しを 1 日 1 ファイルの JSONL へ記録する。stdout には一切出さない
 #   (生成テキストへ混入を避ける)。events: attempt / ok / fail。RC は呼び出し元の
 #   return code (空文字可)。resolved_model は実際に CLI へ渡したモデル名。
 #   フォールバックの最終結果は ai_generate_list 側で "winner"/"all_failed" として記録する。
+#   RADIO_GENERATION_ID は rg<epoch>-<pid>-<random> だけを structured field として残し、
+#   ラジオ生成と queue/model event の相関に使う。ID以外の本文・path・promptは記録しない。
 _ai_stats_record() {
-	local event="$1" label="$2" agent="$3" rc="${4:-}" resolved_model="${5:-}" error_preview="${6:-}"
+	local event="$1" label="$2" agent="$3" rc="${4:-}" resolved_model="${5:-}" error_preview="${6:-}" radio_generation="${7:-${RADIO_GENERATION_ID:-}}"
 	[ -n "$event" ] || return 0
+	if [[ ! "$radio_generation" =~ ^rg[0-9]+-[0-9]+-[0-9]+$ ]]; then
+		radio_generation=""
+	fi
 	local stats_dir="_ai_stats_dir"
 	if [ -n "${AI_STATS_DIR:-}" ]; then
 		stats_dir="$AI_STATS_DIR"
@@ -1704,6 +1732,9 @@ _ai_stats_record() {
 	day=$(date +%Y%m%d)
 	line=$(printf '{"ts":%s,"day":"%s","event":"%s","label":"%s","agent":"%s","rc":"%s","resolved_model":"%s"}' \
 		"$ts" "$day" "$event" "$label" "${agent:-}" "${rc:-}" "${resolved_model:-}")
+	if [ -n "$radio_generation" ]; then
+		line="${line%\}},\"radio_generation\":\"${radio_generation}\"}"
+	fi
 	if [ -n "$error_preview" ]; then
 		# JSON文字列として安全な形へエスケープしてから付与する
 		error_preview=${error_preview//\\/\\\\}
