@@ -64,6 +64,22 @@ function cadence(rows) {
   };
 }
 
+/** Recorded timestamp range from history rows. Missing/invalid values stay absent. */
+function timestampRange(rows) {
+  let firstMs = null;
+  let lastMs = null;
+  for (const row of rows) {
+    const ms = Date.parse(row?.timestamp);
+    if (!Number.isFinite(ms)) continue;
+    if (firstMs === null || ms < firstMs) firstMs = ms;
+    if (lastMs === null || ms > lastMs) lastMs = ms;
+  }
+  return {
+    firstTimestamp: firstMs === null ? null : new Date(firstMs).toISOString(),
+    lastTimestamp: lastMs === null ? null : new Date(lastMs).toISOString(),
+  };
+}
+
 /** Summarize one game's parsed JSONL rows plus its optional summary record. */
 export function summarizeGame(rows, summary = null) {
   const reasons = {};
@@ -161,6 +177,7 @@ export function summarizeGame(rows, summary = null) {
     rank: Number.isSafeInteger(summary?.rank) ? summary.rank : null,
     summaryTurns: Number.isSafeInteger(summary?.turns) ? summary.turns : null,
     ...cadence(rows),
+    ...timestampRange(rows),
   };
 }
 
@@ -186,6 +203,35 @@ function mergeDetectionStats(target, source) {
     }
   }
   return target;
+}
+
+function emptyCoverage() {
+  return { games: 0, timestampedGames: 0, firstTimestamp: null, lastTimestamp: null };
+}
+
+/** Aggregate recorded timestamp coverage without filling gaps from file metadata. */
+function coverageFor(games) {
+  const coverage = emptyCoverage();
+  coverage.games = games.length;
+  let firstMs = null;
+  let lastMs = null;
+  for (const game of games) {
+    const first = Date.parse(game?.firstTimestamp);
+    const last = Date.parse(game?.lastTimestamp);
+    let timestamped = false;
+    if (Number.isFinite(first)) {
+      if (firstMs === null || first < firstMs) firstMs = first;
+      timestamped = true;
+    }
+    if (Number.isFinite(last)) {
+      if (lastMs === null || last > lastMs) lastMs = last;
+      timestamped = true;
+    }
+    if (timestamped) coverage.timestampedGames += 1;
+  }
+  coverage.firstTimestamp = firstMs === null ? null : new Date(firstMs).toISOString();
+  coverage.lastTimestamp = lastMs === null ? null : new Date(lastMs).toISOString();
+  return coverage;
 }
 
 /** Aggregate per-game summaries. Ranks come only from recorded summaries. */
@@ -224,6 +270,10 @@ export function summarizeGames(games) {
     games: games.length,
     ranks,
     rankP50: percentile(ranks, 0.5),
+    historyCoverage: {
+      completed: coverageFor(games),
+      abandoned: emptyCoverage(),
+    },
     totals,
     detections,
     detectionStats,
@@ -290,7 +340,15 @@ export function summarizeDirectory(directory, { summariesDirectory = null } = {}
       abandoned: true,
       file: name,
     }));
-  return { ...summarizeGames(games), abandonedGames };
+  const aggregate = summarizeGames(games);
+  return {
+    ...aggregate,
+    historyCoverage: {
+      ...aggregate.historyCoverage,
+      abandoned: coverageFor(abandonedGames),
+    },
+    abandonedGames,
+  };
 }
 
 function sortedEntries(object) {
@@ -300,6 +358,15 @@ function sortedEntries(object) {
 function formatCountMap(object) {
   const entries = sortedEntries(object);
   return entries.length ? entries.map(([name, count]) => `${name}:${count}`).join(',') : 'none';
+}
+
+function formatCoverage(coverage) {
+  const games = integer(coverage?.games) ? coverage.games : 0;
+  const timestampedGames = integer(coverage?.timestampedGames) ? coverage.timestampedGames : 0;
+  if (!coverage?.firstTimestamp || !coverage?.lastTimestamp) {
+    return `none games=${games} timestamped=${timestampedGames}`;
+  }
+  return `${coverage.firstTimestamp}..${coverage.lastTimestamp} games=${games} timestamped=${timestampedGames}`;
 }
 
 function formatTable(result) {
@@ -320,6 +387,8 @@ function formatTable(result) {
   }
   const t = result.totals;
   lines.push('');
+  lines.push(`coverage_completed=${formatCoverage(result.historyCoverage?.completed)}`);
+  lines.push(`coverage_abandoned=${formatCoverage(result.historyCoverage?.abandoned)}`);
   lines.push(`games=${result.games} abandoned=${result.abandonedGames.length} rank_p50=${result.rankP50 ?? 'n/a'} turns=${t.turns} `
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
