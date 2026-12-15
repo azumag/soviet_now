@@ -148,6 +148,57 @@ _radio_meta_sidecar_path() {
 	esac
 }
 
+_radio_generation_id_valid() {
+	[[ "${1:-}" =~ ^rg[0-9]+-[0-9]+-[0-9]+$ ]]
+}
+
+_radio_generation_id_from_meta() {
+	local target="$1" sidecar
+	sidecar=$(_radio_meta_sidecar_path "$target")
+	[ -f "$sidecar" ] || return 1
+	python3 - "$sidecar" <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as stream:
+        data = json.load(stream)
+except Exception:
+    raise SystemExit(1)
+value = data.get("generation_id")
+if isinstance(value, str) and re.fullmatch(r"rg[0-9]+-[0-9]+-[0-9]+", value):
+    print(value)
+PY
+}
+
+# ラジオ本文1件の生成・合成・再生を同じ generation_id で ai_stats へ残す。
+# ID以外の本文、path、topic、ファイル名は記録しない。観測失敗は放送処理を止めない。
+_radio_record_item_event() {
+	local event="$1" target="${2:-}" generation_id="${3:-}"
+	case "$event" in
+	radio_generation_started | radio_item_queued | radio_item_render_ready | radio_item_playback_started | radio_item_playback_completed | radio_item_playback_retried | radio_item_playback_discarded) ;;
+	*) return 0 ;;
+	esac
+	if [ -z "$generation_id" ] && [ -n "$target" ]; then
+		generation_id=$(_radio_generation_id_from_meta "$target" 2>/dev/null || true)
+	fi
+	_radio_generation_id_valid "$generation_id" || return 0
+	local stats_dir ts day
+	if [ -n "${AI_STATS_DIR:-}" ]; then
+		stats_dir="$AI_STATS_DIR"
+	elif [ -n "${ELOOP_LIB_DIR:-}" ]; then
+		stats_dir="$ELOOP_LIB_DIR/tmp/state/ai_stats"
+	else
+		stats_dir="tmp/state/ai_stats"
+	fi
+	mkdir -p "$stats_dir" 2>/dev/null || return 0
+	ts=$(date +%s)
+	day=$(date +%Y%m%d)
+	printf '{"ts":%s,"day":"%s","event":"%s","label":"RADIO_ITEM","agent":"","rc":"","resolved_model":"","radio_generation":"%s"}\n' \
+		"$ts" "$day" "$event" "$generation_id" >>"$stats_dir/${day}.jsonl" 2>/dev/null || true
+}
+
 # 再生完了したラジオ原稿を backups/radio_scripts/<date>/ へ退避する。
 # 再生後は .playing と .ready.wav が削除されるため、原稿 .txt はこの時点で
 # コピーしておかないと失われる。.history (要約) と .meta.json も一緒に保存する。
@@ -227,14 +278,15 @@ _radio_store_generation_meta() {
 	local sidecar
 	sidecar=$(_radio_meta_sidecar_path "$target")
 	mkdir -p "$(dirname "$RADIO_GENERATION_HISTORY_FILE")" 2>/dev/null || true
-	python3 - "$sidecar" "$RADIO_GENERATION_HISTORY_FILE" "$RADIO_GENERATION_HISTORY_KEEP" "$target" "$corner" "$mode" "$model" "$game_num" "$score" "$attempt" "$topic" "$selected_news" "$primary" "$secondary" "$tertiary" <<'PY'
+	python3 - "$sidecar" "$RADIO_GENERATION_HISTORY_FILE" "$RADIO_GENERATION_HISTORY_KEEP" "$target" "$corner" "$mode" "$model" "$game_num" "$score" "$attempt" "$topic" "$selected_news" "$primary" "$secondary" "$tertiary" "${RADIO_GENERATION_ID:-}" <<'PY'
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from collections import deque
 
-sidecar, history_file, keep_raw, target, corner, mode, model, game_num_raw, score_raw, attempt_raw, topic, selected_news, primary, secondary, tertiary = sys.argv[1:16]
+sidecar, history_file, keep_raw, target, corner, mode, model, game_num_raw, score_raw, attempt_raw, topic, selected_news, primary, secondary, tertiary, generation_id = sys.argv[1:17]
 
 def to_int(raw: str) -> int:
     try:
@@ -264,6 +316,8 @@ payload = {
         "final": model or "unknown",
     },
 }
+if re.fullmatch(r"rg[0-9]+-[0-9]+-[0-9]+", generation_id or ""):
+    payload["generation_id"] = generation_id
 
 with open(sidecar, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -385,6 +439,7 @@ _enqueue_deferred_radio_talk() {
 		printf '%s' "${SOREN91_VOICEVOX_SPEAKER:-14}" >"${deferred_file%.txt}.voice" 2>/dev/null || true
 	fi
 	[ -n "$history_line" ] && _radio_store_spoken_history_line "$deferred_file" "$history_line" 2>/dev/null || true
+	_radio_record_item_event "radio_item_queued" "$deferred_file"
 	echo "$deferred_file"
 }
 
@@ -657,6 +712,7 @@ _radio_start_deferred_render_if_needed() {
 				&& mv "$tmp_wav" "$ready_wav" 2>/dev/null && [ -s "$ready_wav" ]; then
 				_radio_write_render_meta "$qf" "$render_source_hash" 2>/dev/null || true
 				_radio_clear_deferred_render_retry "$qf"
+				_radio_record_item_event "radio_item_render_ready" "$qf"
 				log "[RADIO:deferred] 事前音声生成完了: $(basename "$ready_wav") (字幕同期bundle付き)"
 			else
 				rm -f "$tmp_wav" "$ready_wav" 2>/dev/null || true
@@ -887,6 +943,7 @@ _play_deferred_radio_queue_once() {
 
 	local playing_file="${qf%.txt}.playing"
 	if mv "$qf" "$playing_file" 2>/dev/null; then
+		_radio_record_item_event "radio_item_playback_started" "$playing_file"
 		local radio_meta_summary=""
 		radio_meta_summary=$(_radio_generation_debug_summary "$playing_file" 2>/dev/null || true)
 		log "[RADIO:deferred] 再生開始: $(basename "$playing_file")${radio_meta_summary:+ ($radio_meta_summary)} ready=$(basename "$ready_wav")"
@@ -910,6 +967,7 @@ _play_deferred_radio_queue_once() {
 			fi
 		fi
 		if [ "$radio_play_rc" -eq 0 ]; then
+			_radio_record_item_event "radio_item_playback_completed" "$playing_file"
 			_radio_commit_spoken_history_for_file "$playing_file" 2>/dev/null || true
 			_broadcast_clear_expected_mode "$playing_file" 2>/dev/null || true
 			_radio_clear_generation_meta "$playing_file" 2>/dev/null || true
@@ -919,6 +977,7 @@ _play_deferred_radio_queue_once() {
 			log "[RADIO:deferred] 再生完了: $(basename "$playing_file")"
 		else
 			if [ -f "tmp/.say_queue/kill_flag" ]; then
+				_radio_record_item_event "radio_item_playback_discarded" "$playing_file"
 				_radio_clear_spoken_history_line "$playing_file" 2>/dev/null || true
 				_broadcast_clear_expected_mode "$playing_file" 2>/dev/null || true
 				_radio_clear_generation_meta "$playing_file" 2>/dev/null || true
@@ -926,6 +985,7 @@ _play_deferred_radio_queue_once() {
 				rm -rf "$ready_bundle" 2>/dev/null || true
 				log "[RADIO:deferred] 外部killにより破棄: $(basename "$playing_file")"
 			else
+				_radio_record_item_event "radio_item_playback_retried" "$playing_file"
 				local retry_file="${playing_file%.playing}.txt"
 				mv "$playing_file" "$retry_file" 2>/dev/null || true
 				log "[RADIO:deferred] 再生失敗 → キューへ戻す: $(basename "$retry_file")"

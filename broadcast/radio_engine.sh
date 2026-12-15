@@ -1648,6 +1648,15 @@ _radio_generate_and_play() {
 		return 0
 	fi
 
+	# 1回のラジオ生成に固定IDを付け、AI queue/model event と deferred queue/再生を
+	# structured telemetry で相関できるようにする。local の dynamic scope なので、
+	# この生成関数から呼ばれる shell 関数だけへ適用され、呼び出し後へ漏れない。
+	local RADIO_GENERATION_ID
+	RADIO_GENERATION_ID="rg$(date +%s)-${BASHPID:-$$}-${RANDOM}"
+	if declare -F _radio_record_item_event >/dev/null 2>&1; then
+		_radio_record_item_event "radio_generation_started" "" "$RADIO_GENERATION_ID"
+	fi
+
 	_radio_set_state "generating" "$corner_name" "$(_radio_build_overlay_detail "$topic" "$selected_news" "")"
 	_write_radio_corner_status "generating" "$corner_name" "$game_num" "$score" "$topic" "" "$selected_news"
 	log "[RADIO:${corner_name}] 生成キュー投入..."
