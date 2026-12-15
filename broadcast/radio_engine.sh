@@ -1370,7 +1370,7 @@ _ensure_corner_announce() {
 	dinner) announce="今日の夕飯の献立を考えようコーナーです。" ;;
 	deals) announce="お得情報コーナーです。" ;;
 	survival) announce="明日を生き延びるサバイバル知識コーナーです。" ;;
-	jiji) announce="時事ニュース速報です。" ;;
+	jiji) announce="時事ニュースです。" ;;
 	rollback) announce="粛清ラジオです。" ;;
 	rakugo) announce="創作落語コーナーです。" ;;
 	finance) announce="金融の仕組みコーナーです。" ;;
@@ -1382,9 +1382,21 @@ _ensure_corner_announce() {
 		printf '%s' "$text"
 		return 0
 	}
-	# 既に名乗っていたら二重挿入しない。LLM は「時事ニュース速報のお時間です」の
+	# jiji は LLM が旧来の「時事ニュース速報」と名乗っても、先頭5行では
+	# 「時事ニュース」へ正規化してから重複判定する（発話に速報を残さない）。
+	if [ "$corner_name" = "jiji" ]; then
+		text=$(printf '%s\n' "$text" | awk 'NR <= 5 { gsub(/時事ニュース速報/, "時事ニュース") } { print }')
+	fi
+	# 既に名乗っていたら二重挿入しない。LLM は「時事ニュースのお時間です」の
 	# ように語尾を変えて名乗るので、末尾の「です。」を除いたコーナー名で照合する。
-	if printf '%s\n' "$text" | head -n 5 | grep -qF -- "${announce%です。}"; then
+	# jiji だけは「時事ニュースコーナーです」を名乗り済み扱いしないよう、
+	# 許可する言い回し（です／のお時間です）へ絞って判定する。
+	if [ "$corner_name" = "jiji" ]; then
+		if printf '%s\n' "$text" | head -n 5 | grep -Eq '時事ニュース(です|のお時間です)'; then
+			printf '%s' "$text"
+			return 0
+		fi
+	elif printf '%s\n' "$text" | head -n 5 | grep -qF -- "${announce%です。}"; then
 		printf '%s' "$text"
 		return 0
 	fi
