@@ -36,6 +36,12 @@ check '[ "$(_ai_queue_observability_holder_category "CELEBRATION:x:remote:vercel
 check '[ "$(_ai_queue_observability_holder_category "COMMENT:x")" = "other" ]' 'non-radio holder is fixed other category'
 check '[ "$(_ai_queue_observability_holder_category "")" = "unknown" ]' 'missing holder is fixed unknown category'
 
+RADIO_GENERATION_ID=rg111-222-333 _ai_stats_record attempt RADIO test "" model
+RADIO_GENERATION_ID=bad _ai_stats_record ok RADIO test 0 model
+stats_file=$(ls "$AI_STATS_DIR/"*.jsonl 2>/dev/null | head -n 1)
+check 'grep -q '"'"'"radio_generation":"rg111-222-333"'"'"' "$stats_file"' 'valid radio generation id is structured telemetry'
+check '! grep -q '"'"'"radio_generation":"bad"'"'"' "$stats_file"' 'invalid radio generation id is omitted'
+
 mkdir -p "$AI_GENERATION_QUEUE_LOCK_DIR"
 printf 'token=busy-holder\npid=%s\nlabel=RADIO:main:remote:vercel:TOP-SECRET-SENTINEL\n' "$$" >"$AI_GENERATION_QUEUE_LOCK_DIR/owner"
 (
@@ -67,13 +73,17 @@ if [ -n "$stats_file" ]; then
 fi
 
 rm -rf "$AI_GENERATION_QUEUE_LOCK_DIR"
-_ai_generation_queue_enter "RADIO:success" >/dev/null 2>&1
+RADIO_GENERATION_ID=rg111-222-333 _ai_generation_queue_enter "RADIO:success" >/dev/null 2>&1
 success_rc=$?
 token="$AI_GENERATION_QUEUE_LAST_TOKEN"
 _ai_generation_queue_leave "$token" "RADIO:success" >/dev/null 2>&1 || true
 check '[ "$success_rc" -eq 0 ]' 'successful acquisition behavior is unchanged'
 if [ -n "$stats_file" ]; then
 	check '[ "$(grep -c '"'"'"event":"queue_giveup_detail"'"'"' "$stats_file")" -eq 2 ]' 'successful acquisition emits no giveup detail'
+	check 'grep -q '"'"'"event":"queue_acquired"'"'"' "$stats_file"' 'successful acquisition records fixed wait detail'
+	check 'grep -q '"'"'wait=0;lane=radio'"'"' "$stats_file"' 'successful acquisition uses fixed lane and bounded wait'
+	check 'grep '"'"'"event":"queue_acquired"'"'"' "$stats_file" | grep -q '"'"'"radio_generation":"rg111-222-333"'"'"'' 'successful acquisition carries radio generation correlation'
+	check '! grep -q '"'"'RADIO:success'"'"' "$stats_file"' 'successful acquisition does not expose raw requester label'
 fi
 
 # The priority scheduler can already provide a coarse lane (radio/comment/improve).

@@ -310,6 +310,41 @@ _write_improve_state idle 0 '' '' 0 '' 200 0 normal
             data = json.loads(history.read_text(encoding="utf-8"))
             self.assertEqual(data["failure_code"], "model_no_response")
 
+    def test_running_to_idle_records_bounded_run_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state = root / "improve_state.json"
+            run_window = root / "improve_last_run.json"
+            script = r'''
+set -euo pipefail
+started=$(( $(date +%s) - 20 ))
+printf '{"status":"running","pid":123,"started_at":%s}\n' "$started" > "$IMPROVE_STATE_FILE"
+printf '%s\n' "$started" > "$STARTED_FILE"
+_write_improve_state() {
+  printf '{"status":"%s","pid":%s,"started_at":0}\n' "$1" "${2:-0}" > "$IMPROVE_STATE_FILE"
+}
+source strategy/improve_failure.sh
+_write_improve_state idle 0 '' candidate_ready 100 '' 0 0 normal
+'''
+            env = {
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "HOME": str(root),
+                "TMP_STATE_DIR": str(root / "state"),
+                "IMPROVE_STATE_FILE": str(state),
+                "IMPROVE_LAST_RUN_FILE": str(run_window),
+                "STARTED_FILE": str(root / "started"),
+            }
+            result = self._run(script, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            started = int((root / "started").read_text(encoding="utf-8"))
+            data = json.loads(run_window.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema_version"], 1)
+            self.assertEqual(data["started_at"], started)
+            self.assertGreaterEqual(data["ended_at"], started)
+            self.assertEqual(data["duration_sec"], data["ended_at"] - started)
+            self.assertNotIn("detail", data)
+            self.assertNotIn("strategy_hash_before", data)
+
 
 if __name__ == "__main__":
     unittest.main()
