@@ -12,6 +12,7 @@ reduces to the plain comp-based regression check -- which is what we assert is
 unchanged.
 """
 
+import functools
 import re
 import subprocess
 import tempfile
@@ -25,17 +26,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # resolves a real current_hash (matching the synthetic rolling entry below).
 # Compute dynamically so the test stays green when strategy.py evolves
 # (VM's strategy.py is at e5b671c8d352, local is at 0890dbefd73e, hard-coded would mismatch).
-try:
-    import subprocess as _sub
+# Computed on first use and cached, not at import: running the hash process
+# while pytest collects this module is a collection side effect (#138).
+@functools.lru_cache(maxsize=None)
+def _current_hash():
+    try:
+        current = subprocess.check_output(
+            ["python3", str(REPO_ROOT / "extract_decide_hash.py"), str(REPO_ROOT / "strategy.py")],
+            text=True,
+        ).strip().split()[0]
+        if not current:
+            raise ValueError("empty hash")
+        return current
+    except Exception:
+        return "0890dbefd73e"
 
-    CURRENT_HASH = _sub.check_output(
-        ["python3", str(REPO_ROOT / "extract_decide_hash.py"), str(REPO_ROOT / "strategy.py")],
-        text=True,
-    ).strip().split()[0]
-    if not CURRENT_HASH:
-        raise ValueError("empty hash")
-except Exception:
-    CURRENT_HASH = "0890dbefd73e"
+
 ANCHOR_HASH = "anchor00000000000000000000000000000000"
 
 
@@ -93,7 +99,7 @@ def _seed_data(td):
         TD='{td}' python3 - <<'PY'
 import json, os, statistics
 td = os.environ['TD']
-H="{CURRENT_HASH}"
+H="{_current_hash()}"
 A="{ANCHOR_HASH}"
 scores = [10500 + i for i in range(100)]
 def prog(s):

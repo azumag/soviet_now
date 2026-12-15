@@ -1,0 +1,77 @@
+name: Pytest collection hygiene
+
+# #138: collecting the suite from the repository root must succeed, be
+# repeatable, and have no side effects (no process, network or write into
+# the checkout).  The root conftest.py enforces the side-effect rule while
+# collecting; this workflow runs that collection the way a developer would
+# (`python -m pytest --collect-only` from the root) and checks the rest.
+#
+# Any Python file can add an import-time side effect, so the filter is all
+# Python files plus the pytest configuration.
+
+on:
+  pull_request:
+    paths:
+      - '**/*.py'
+      - 'pytest.ini'
+      - '.github/workflows/pytest-collection.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.py'
+      - 'pytest.ini'
+      - '.github/workflows/pytest-collection.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Bytecode caches are ignored by git, but keep the checkout byte-for-byte
+      # unchanged so the status check below has nothing to explain away.
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest==9.2.0
+      - name: Collection guard contract
+        run: python -m pytest -q -p no:cacheprovider tests/test_pytest_collection_guard.py
+      - name: Collect from the repository root twice
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/collect"
+          mkdir -p "$out"
+          for run in first second; do
+            python -m pytest --collect-only -q -p no:cacheprovider | tee "$out/$run.txt"
+            # Keep only node ids; the summary line carries a timing.
+            grep '::' "$out/$run.txt" > "$out/$run.ids" || true
+          done
+          count="$(wc -l < "$out/first.ids")"
+          echo "collected node ids: $count"
+          test "$count" -gt 0
+          diff -u "$out/first.ids" "$out/second.ids"
+      - name: Checkout unchanged after collection
+        run: |
+          set -euo pipefail
+          status="$(git status --porcelain --untracked-files=all)"
+          if [ -n "$status" ]; then
+            echo "collection changed the checkout:"
+            echo "$status"
+            exit 1
+          fi
+      # test_stat_gate_shadow.py had its decide-hash probe moved from import
+      # time to first use for this guard, and no other workflow runs it, so
+      # it is exercised here, after the
+      # checkout check so its own runtime writes cannot be mistaken for
+      # collection side effects.  (test_poll_wait.py and
+      # test_isolated_runner_rootless.py are run by cpu-idle-paths and
+      # isolated-apply.)
+      - name: Test whose import-time probe moved to run time
+        run: python -m unittest -v tests.test_stat_gate_shadow
