@@ -120,7 +120,26 @@ class CollectionGuardTest(unittest.TestCase):
         # Blocked, not only reported: the file was never created.
         self.assertFalse(os.path.exists(os.path.join(self.root, "written.txt")))
 
+    def test_checkout_delete_by_relative_path_is_blocked(self):
+        # A relative path without dir_fd is relative to the current
+        # directory (the checkout here); it must still be caught.
+        with open(os.path.join(self.root, "victim.txt"), "w", encoding="utf-8") as fh:
+            fh.write("keep")
+        self._module(
+            """
+            import os
+            os.remove("victim.txt")
+
+            def test_ok():
+                pass
+            """
+        )
+        self.assertCollectionRejected(self._pytest("--collect-only", "-q"), "victim.txt")
+        self.assertTrue(os.path.exists(os.path.join(self.root, "victim.txt")))
+
     def test_write_outside_checkout_at_import_is_allowed(self):
+        # TemporaryDirectory cleanup unlinks entries with dir_fd and a bare
+        # name; the guard must resolve them against that directory.
         self._module(
             """
             import tempfile

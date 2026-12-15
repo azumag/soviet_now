@@ -46,20 +46,25 @@ _PROCESS_EVENTS = frozenset(
 # lookup is already network traffic, before any ``connect``.
 _NETWORK_EVENTS = frozenset({"socket.connect", "socket.getaddrinfo"})
 
-# Path-mutating events whose first argument is the path that changes.  The
-# ``open`` event is handled separately because a read-only open is allowed.
-_PATH_EVENTS = frozenset(
-    {
-        "os.remove",
-        "os.rename",
-        "os.mkdir",
-        "os.rmdir",
-        "os.symlink",
-        "os.link",
-        "os.truncate",
-        "shutil.rmtree",
-    }
-)
+# Path-mutating events, mapped to the argument positions of each path the
+# event changes, paired with the position of the ``dir_fd`` that a relative
+# path is resolved against (None when the event has no dir_fd).  The pairing
+# matters: ``shutil.rmtree`` and ``tempfile`` cleanup call
+# ``os.unlink(name, dir_fd=fd)`` with a bare entry name, which must not be
+# read as relative to the current directory (it would look like a write into
+# the checkout).  For ``os.symlink``/``os.link`` only the new link changes;
+# the first argument is just the target.  The ``open`` event is handled
+# separately because a read-only open is allowed.
+_PATH_EVENTS = {
+    "os.remove": ((0, 1),),
+    "os.rmdir": ((0, 1),),
+    "shutil.rmtree": ((0, 1),),
+    "os.mkdir": ((0, 2),),
+    "os.rename": ((0, 2), (1, 3)),
+    "os.link": ((1, 3),),
+    "os.symlink": ((1, 2),),
+    "os.truncate": ((0, None),),
+}
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 
@@ -76,7 +81,27 @@ class CollectionSideEffectError(RuntimeError):
     """Raised inside a test module that has a side effect at import time."""
 
 
-def _repo_path(path):
+def _fd_directory(fd):
+    """Return the directory an open directory descriptor refers to, or None.
+
+    Linux exposes it as /proc/self/fd/<fd>; macOS through F_GETPATH.  When
+    neither works the path cannot be placed, and the caller lets it pass
+    rather than guessing (a wrong guess would block unrelated writes).
+    """
+    try:
+        return os.readlink("/proc/self/fd/{0}".format(fd))
+    except OSError:
+        pass
+    try:
+        import fcntl
+
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return os.fsdecode(raw.split(b"\0", 1)[0])
+    except (ImportError, AttributeError, OSError):
+        return None
+
+
+def _repo_path(path, dir_fd=None):
     """Return ``path`` as an absolute path if it lies in the checkout, else None.
 
     Writes outside the checkout (for example to a fresh ``tempfile``
@@ -86,9 +111,17 @@ def _repo_path(path):
         # A file descriptor: the path was checked when it was opened.
         return None
     try:
-        absolute = os.path.abspath(os.fsdecode(path))
+        name = os.fsdecode(path)
     except (TypeError, ValueError):
         return None
+    # CPython reports a missing dir_fd as -1 (and AT_FDCWD is negative too):
+    # both mean "relative to the current directory", same as no dir_fd.
+    if isinstance(dir_fd, int) and dir_fd >= 0 and not os.path.isabs(name):
+        base = _fd_directory(dir_fd)
+        if base is None:
+            return None
+        name = os.path.join(base, name)
+    absolute = os.path.abspath(name)
     if os.path.commonpath([absolute, _REPO_ROOT]) != _REPO_ROOT:
         return None
     relative = os.path.relpath(absolute, _REPO_ROOT)
@@ -121,10 +154,14 @@ def _describe(event, args):
         target = _repo_path(args[0])
         return None if target is None else "writes into the checkout ({0})".format(target)
     if event in _PATH_EVENTS:
-        target = _repo_path(args[0])
-        if target is None and event in {"os.rename", "os.symlink", "os.link"} and len(args) > 1:
-            target = _repo_path(args[1])
-        return None if target is None else "changes the checkout ({0}: {1})".format(event, target)
+        for path_index, fd_index in _PATH_EVENTS[event]:
+            if path_index >= len(args):
+                continue
+            dir_fd = args[fd_index] if fd_index is not None and fd_index < len(args) else None
+            target = _repo_path(args[path_index], dir_fd)
+            if target is not None:
+                return "changes the checkout ({0}: {1})".format(event, target)
+        return None
     return None
 
 
