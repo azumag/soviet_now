@@ -87,21 +87,22 @@ def _skip_by_isolation(skip_when: bool, reason: str):
     ``unittest.skipIf(_isolation_actually_works(), ...)`` would run the probe
     process when the module is imported, i.e. during pytest collection, which
     #138 forbids.  This decorator defers the (cached) probe to the moment a
-    test or a class actually runs: a method skips from inside the call, a
-    class skips from setUpClass so none of its tests start.
+    test actually runs: a method skips from inside the call, a class skips
+    each of its tests from setUp.  Skipping per test (not from setUpClass)
+    keeps the report identical to ``unittest.skipUnless`` on a class: every
+    test is counted as run and skipped, so "Ran N tests" does not change.
     """
 
     def decorate(obj):
         if isinstance(obj, type):
-            original = obj.setUpClass
+            original = obj.setUp
 
-            @classmethod
-            def setUpClass(cls):
+            def setUp(self):
                 if _isolation_actually_works() is skip_when:
-                    raise unittest.SkipTest(reason)
-                original.__func__(cls)
+                    self.skipTest(reason)
+                original(self)
 
-            obj.setUpClass = setUpClass
+            obj.setUp = setUp
             return obj
 
         @functools.wraps(obj)
