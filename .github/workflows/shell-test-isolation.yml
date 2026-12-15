@@ -1,0 +1,116 @@
+name: Shell test isolation
+
+# #138: shell tests must not touch the real checkout's runtime data.  On the
+# VM the checkout *is* the production tree, so a test that creates, moves or
+# deletes backups/, tmp/state/ or output/ there damages live data (the old
+# test_radio_archive_push.sh moved the whole backups/ aside and back).
+#
+# Each listed test runs three ways, and the runtime-data sentinels planted
+# before the first run must be byte- and mtime-identical afterwards:
+#   1. normally, in a writable checkout;
+#   2. interrupted with SIGTERM part-way, in a writable checkout;
+#   3. in a read-only checkout (it must still pass).
+# Directory mtimes are compared too, so a file created and removed again
+# inside backups/ is still caught.
+
+on:
+  pull_request:
+    paths:
+      - 'tests/test_podcast_build.sh'
+      - 'tests/test_radio_archive_push.sh'
+      - 'tools/podcast_build.py'
+      - 'tools/radio_archive_push.sh'
+      - 'core/config.sh'
+      - '.github/workflows/shell-test-isolation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/test_podcast_build.sh'
+      - 'tests/test_radio_archive_push.sh'
+      - 'tools/podcast_build.py'
+      - 'tools/radio_archive_push.sh'
+      - 'core/config.sh'
+      - '.github/workflows/shell-test-isolation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TESTS: tests/test_podcast_build.sh tests/test_radio_archive_push.sh
+      SENTINEL_DIRS: backups tmp/state output
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Tools (ffmpeg for podcast --dummy, rsync for the archive mirror)
+        run: |
+          missing=""
+          command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
+          command -v rsync >/dev/null || missing="$missing rsync"
+          if [ -n "$missing" ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q $missing
+          fi
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+      - name: Plant runtime-data sentinels
+        run: |
+          set -euo pipefail
+          for d in $SENTINEL_DIRS; do
+            mkdir -p "$d"
+            printf 'sentinel for %s\n' "$d" > "$d/.sentinel"
+          done
+          # Let directory mtimes settle on a whole second before snapshotting.
+          sleep 1
+          find $SENTINEL_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.before"
+          sha256sum $(for d in $SENTINEL_DIRS; do echo "$d/.sentinel"; done) > "$RUNNER_TEMP/sentinels.sha256"
+          cat "$RUNNER_TEMP/sentinels.before"
+      - name: Run each test normally (writable checkout)
+        run: |
+          set -euo pipefail
+          for t in $TESTS; do
+            echo "::group::$t"
+            timeout 300 bash "$t"
+            echo "::endgroup::"
+          done
+      - name: Interrupt each test with SIGTERM (writable checkout)
+        run: |
+          set -uo pipefail
+          for t in $TESTS; do
+            # Own process group, so TERM reaches the children the test started.
+            setsid bash "$t" > "$RUNNER_TEMP/term.log" 2>&1 &
+            pid=$!
+            sleep 2
+            kill -TERM -- "-$pid" 2>/dev/null || echo "$t finished before TERM"
+            wait "$pid"
+            echo "$t exited with $? after TERM"
+          done
+      - name: Runtime data unchanged after normal and interrupted runs
+        run: |
+          set -euo pipefail
+          find $SENTINEL_DIRS -printf '%p %y %s %T@\n' | sort > "$RUNNER_TEMP/sentinels.after"
+          diff -u "$RUNNER_TEMP/sentinels.before" "$RUNNER_TEMP/sentinels.after"
+          sha256sum -c "$RUNNER_TEMP/sentinels.sha256"
+          git status --porcelain --untracked-files=all -- . \
+            $(for d in $SENTINEL_DIRS; do echo ":(exclude)$d/.sentinel"; done) > "$RUNNER_TEMP/status"
+          if [ -s "$RUNNER_TEMP/status" ]; then
+            echo "tests changed the checkout:"
+            cat "$RUNNER_TEMP/status"
+            exit 1
+          fi
+      - name: Run each test in a read-only checkout
+        run: |
+          set -euo pipefail
+          chmod -R a-w "$GITHUB_WORKSPACE"
+          status=0
+          for t in $TESTS; do
+            echo "::group::$t"
+            timeout 300 bash "$t" || status=1
+            echo "::endgroup::"
+          done
+          chmod -R u+w "$GITHUB_WORKSPACE"
+          exit "$status"
