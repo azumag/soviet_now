@@ -223,12 +223,12 @@ unset PEAK_HOURS_TEST_NOW
 	ELOOP_LIB_DIR="$TMP"
 	# shellcheck disable=SC1090
 	. "$CONFIG_SRC" >/dev/null 2>&1
-	printf '%s|%s|%s|%s|%s\n' \
+	printf '%s|%s|%s|%s|%s|%s\n' \
 		"$PEAK_HOURS_WINDOWS" "$PEAK_HOURS_PRIORITY_AGENT" "$PEAK_HOURS_AGENT_SWAP_ENABLED" \
-		"$RADIO_AGENTS" "$COMMENT_AGENTS" >"$TMP/config_defaults.out"
+		"$RADIO_AGENTS" "$COMMENT_AGENTS" "$PEAK_HOURS_AGENT_PREFERENCE" >"$TMP/config_defaults.out"
 ) 2>/dev/null
 config_got=$(cat "$TMP/config_defaults.out" 2>/dev/null)
-config_expect="10-13,15-19|amd:DeepSeek-V4-Flash|1|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash"
+config_expect="10-13,15-19|amd:DeepSeek-V4-Flash|1|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor"
 [ "$config_got" = "$config_expect" ] && ok "config.sh defaults wired correctly" || not_ok "config.sh defaults wired correctly (got '$config_got')"
 case "$config_got" in *muse-spark-1.2-contributor-free*|*muse-spark-1.3-contributor-free*) not_ok "deprecated Zen muse free models remain in config defaults" ;; *) ok "deprecated Zen muse free models removed from config defaults" ;; esac
 case "$config_got" in *vercel:*) not_ok "Vercel remains in config defaults (got '$config_got')" ;; *) ok "Vercel removed from config defaults" ;; esac
@@ -236,6 +236,8 @@ case "$config_got" in *vercel:*) not_ok "Vercel remains in config defaults (got 
 empty_vercel_chain=$(
 	set +u
 	cd "$TMP" || exit 1
+	unset AI_COMMON_AGENTS PEAK_HOURS_AGENT_PREFERENCE VERCEL_CATEGORY_B_AGENTS
+	VERCEL_CATEGORY_A_AGENTS="vercel:emergency-stop-probe"
 	VERCEL_FREE_AGENTS=""
 	ELOOP_LIB_DIR="$TMP"
 	. "$CONFIG_SRC" >/dev/null 2>&1
@@ -249,6 +251,7 @@ esac
 custom_vercel_chain=$(
 	set +u
 	cd "$TMP" || exit 1
+	unset AI_COMMON_AGENTS PEAK_HOURS_AGENT_PREFERENCE VERCEL_CATEGORY_A_AGENTS VERCEL_CATEGORY_B_AGENTS
 	VERCEL_FREE_AGENTS="vercel:custom-free"
 	ELOOP_LIB_DIR="$TMP"
 	. "$CONFIG_SRC" >/dev/null 2>&1
@@ -262,7 +265,7 @@ esac
 category_b_chain=$(
 	set +u
 	cd "$TMP" || exit 1
-	unset VERCEL_FREE_AGENTS
+	unset VERCEL_FREE_AGENTS AI_COMMON_AGENTS PEAK_HOURS_AGENT_PREFERENCE
 	VERCEL_CATEGORY_A_AGENTS="vercel:a-free"
 	VERCEL_CATEGORY_B_AGENTS="vercel:b-credit"
 	ELOOP_LIB_DIR="$TMP"

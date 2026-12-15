@@ -62,6 +62,14 @@ export OPENCODE_CALLS="$TMP/calls"
   [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - deprecated Zen muse free chain tokens survived config reload (got '$AI_COMMON_AGENTS')"; exit 1; }
 )
 
+# 既定状態（未設定）では vercel:* を拒否する。親環境の値で誤って有効化しないよう、
+# この検証だけは変数を明示的に unset して config.sh を読み直す。
+(
+	unset VERCEL_FREE_AGENTS VERCEL_CATEGORY_A_AGENTS VERCEL_CATEGORY_B_AGENTS AI_COMMON_AGENTS PEAK_HOURS_AGENT_PREFERENCE
+	. "$ROOT/core/config.sh"
+	! _ai_agent_spec_valid vercel:minimax/minimax-m3-free
+) || { echo "not ok - default config must reject vercel agent specs"; exit 1; }
+
 # Vercel枠は既定では無効（2026-12-15）。dispatch/backoff契約の検証には明示的に再有効化する。
 VERCEL_FREE_AGENTS="vercel:minimax/minimax-m3-free,vercel:poolside/laguna-s-2.1-free"
 result=$(_ai_call_opencode_unqueued TEST vercel:minimax/minimax-m3-free "$TMP/prompt" 10)
