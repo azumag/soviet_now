@@ -371,13 +371,21 @@ while true; do
 
             user=$(echo "$user" | tr -d '`$\\{}|;<>&')
 
-            # ビッツ(Cheer)検出: tagsに bits= があればタグ付与
+            # ビッツ(Cheer)検出: tagsに bits= があればタグ付与。
+            # emote-only=1 は Twitch スタンプ/ビッツスタンプだけの反応なので、
+            # コメント応答AIが短文・記号列として誤読しないよう固定タグを残す。
             bits_tag=""
+            emote_tag=""
             if [ -n "$tags" ]; then
                 bits_amount=""
                 bits_amount=$(printf '%s\n' "$tags" | tr ';' '\n' | sed -n 's/^bits=//p' | head -n1)
                 if [ -n "$bits_amount" ]; then
                     bits_tag="[BITS] "
+                fi
+                emote_only=""
+                emote_only=$(printf '%s\n' "$tags" | tr ';' '\n' | sed -n 's/^emote-only=//p' | head -n1)
+                if [ "$emote_only" = "1" ]; then
+                    emote_tag="[EMOTE] "
                 fi
             fi
 
@@ -393,17 +401,17 @@ while true; do
                 *,broadcaster/*|*,moderator/*) _is_mod_or_broadcaster=true ;;
                 esac
             fi
-            clean_line="${bits_tag}${user}: ${msg}"
+            clean_line="${bits_tag}${emote_tag}${user}: ${msg}"
             metadata_flags=""
             # 自分の投稿は作者 identity (IRC の login) を保ったまま self を立てる。
             # カード/予想の通知だけは本文へ prefix を付けない既存整形を維持する。
             if _is_self_author_login "$login_user"; then
                 metadata_flags="self"
                 if _is_card_gacha_result_message "$msg"; then
-                    clean_line="${bits_tag}${msg}"
+                    clean_line="${bits_tag}${emote_tag}${msg}"
                     metadata_flags="self,trusted-card"
                 elif _is_prediction_announce_message "$msg"; then
-                    clean_line="${bits_tag}${msg}"
+                    clean_line="${bits_tag}${emote_tag}${msg}"
                     metadata_flags="self,trusted-prediction"
                 fi
             fi
