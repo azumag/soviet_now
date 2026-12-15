@@ -1657,7 +1657,7 @@ _radio_generate_and_play() {
 		radio_prepass_agents="${RADIO_PREPASS_AGENTS:-opencode:deepseek-v4-flash-free,codex:openrouter/free,opencode-go:deepseek-v4-flash,amd:DeepSeek-V4-Flash}"
 		radio_agents_list="${RADIO_AGENTS:-opencode-go:deepseek-v4-flash,amd:DeepSeek-V4-Flash}"
 		# 後方互換 (soren91モード向け)
-		radio_primary_agent="${RADIO_MAIN_AGENT:-vercel:poolside/laguna-s-2.1-free}"
+		radio_primary_agent="${RADIO_MAIN_AGENT:-amd:DeepSeek-V4-Flash}"
 		radio_second_agent="${RADIO_MAIN_FALLBACK:-amd:DeepSeek-V4-Flash}"
 	fi
 	if [ -n "${RADIO_QUALITY_REPAIR_AGENTS:-}" ]; then

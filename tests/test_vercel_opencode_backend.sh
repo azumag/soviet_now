@@ -50,7 +50,7 @@ export OPENCODE_CALLS="$TMP/calls"
   esac
   [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - common chain was not sanitized"; exit 1; }
   [ "$RADIO_AGENTS" = 'opencode:good' ] || { echo "not ok - radio chain was not sanitized"; exit 1; }
-  [ "${RADIO_MAIN_AGENT-}" = 'vercel:poolside/laguna-s-2.1-free' ] || { echo "not ok - deprecated Zen muse free singleton must fall back to the new default (got '${RADIO_MAIN_AGENT-}')"; exit 1; }
+  [ "${RADIO_MAIN_AGENT-}" = 'amd:DeepSeek-V4-Flash' ] || { echo "not ok - deprecated Zen muse free singleton must fall back to the new default (got '${RADIO_MAIN_AGENT-}')"; exit 1; }
 )
 
 # Deprecated Zen muse free models must be stripped from every chain token,
@@ -62,6 +62,8 @@ export OPENCODE_CALLS="$TMP/calls"
   [ "$AI_COMMON_AGENTS" = 'opencode:good,opencode:tail' ] || { echo "not ok - deprecated Zen muse free chain tokens survived config reload (got '$AI_COMMON_AGENTS')"; exit 1; }
 )
 
+# Vercel枠は既定では無効（2026-12-15）。dispatch/backoff契約の検証には明示的に再有効化する。
+VERCEL_FREE_AGENTS="vercel:minimax/minimax-m3-free,vercel:poolside/laguna-s-2.1-free"
 result=$(_ai_call_opencode_unqueued TEST vercel:minimax/minimax-m3-free "$TMP/prompt" 10)
 [ "$result" = "VERCEL_OK" ] || { echo "not ok - M3 result"; exit 1; }
 grep -qx 'run --agent soren-lite --model vercel/minimax/minimax-m3-free test prompt' "$OPENCODE_CALLS" || { echo "not ok - M3 mapping"; exit 1; }

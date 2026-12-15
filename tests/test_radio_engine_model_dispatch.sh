@@ -75,6 +75,8 @@ grep -q 'amd-token-factory/DeepSeek-V4-Flash' "$STATS_LOG" || fail "amd resolved
 [ "$(grep -c '^winner|' "$STATS_LOG")" = 0 ] || fail "amd must not record an extra winner"
 
 # --- vercel:<provider/model> delegates with slash conversion ---
+# Vercel枠は既定では無効（2026-12-15）。dispatch契約の検証には明示的に再有効化する。
+VERCEL_FREE_AGENTS="vercel:poolside/laguna-s-2.1-free,vercel:custom-free"
 : >"$OPENCODE_CALLS"; : >"$STATS_LOG"
 result=$(_run_opencode_radio vercel:poolside/laguna-s-2.1-free "$TMP/prompt" 2>/dev/null) || fail "vercel dispatch rc"
 [ "$result" = "DISPATCH_OK" ] || fail "vercel dispatch output"
@@ -94,7 +96,7 @@ rc=$?
 [ "$rc" != 0 ] || fail "vercel emergency stop must return nonzero"
 [ ! -s "$OPENCODE_CALLS" ] || fail "vercel emergency stop must not invoke the CLI"
 [ "$(grep -c '^attempt|' "$STATS_LOG")" = 0 ] || fail "vercel emergency stop must not record attempts"
-VERCEL_FREE_AGENTS="$VERCEL_CATEGORY_A_AGENTS,$VERCEL_CATEGORY_B_AGENTS"
+VERCEL_FREE_AGENTS="vercel:poolside/laguna-s-2.1-free,vercel:custom-free"
 
 # --- shared backoff is honored before delegating vercel/amd ---
 : >"$OPENCODE_CALLS"; : >"$STATS_LOG"
