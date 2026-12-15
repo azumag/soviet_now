@@ -66,3 +66,12 @@ jobs:
             echo "$status"
             exit 1
           fi
+      # test_stat_gate_shadow.py had its decide-hash probe moved from import
+      # time to first use for this guard, and no other workflow runs it, so
+      # it is exercised here, after the
+      # checkout check so its own runtime writes cannot be mistaken for
+      # collection side effects.  (test_poll_wait.py and
+      # test_isolated_runner_rootless.py are run by cpu-idle-paths and
+      # isolated-apply.)
+      - name: Test whose import-time probe moved to run time
+        run: python -m unittest -v tests.test_stat_gate_shadow
