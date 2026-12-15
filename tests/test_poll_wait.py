@@ -13,6 +13,7 @@ plus the fallback path and the "no fifo left behind" hygiene that keeps the
 runtime tree clean.
 """
 
+import functools
 import os
 from pathlib import Path
 import re
@@ -230,8 +231,13 @@ RELOAD_GATED_SCRIPTS = (
 )
 
 
+@functools.lru_cache(maxsize=None)
 def _find_modern_bash():
-    """Return a bash >= 4.2 (needed for printf '%(%s)T'), or None."""
+    """Return a bash >= 4.2 (needed for printf '%(%s)T'), or None.
+
+    Probed lazily from setUp and cached: running bash at import time would
+    start a process during pytest collection, which #138 forbids.
+    """
     for candidate in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"):
         if not os.path.exists(candidate):
             continue
@@ -250,14 +256,13 @@ def _find_modern_bash():
     return None
 
 
-MODERN_BASH = _find_modern_bash()
-
 
 class ReloadGateTest(unittest.TestCase):
     """docich#4144: docich_reload_due/mark/retry skip the per-tick re-source."""
 
     def setUp(self):
-        if MODERN_BASH is None:
+        self.bash = _find_modern_bash()
+        if self.bash is None:
             self.skipTest("bash >= 4.2 (printf %(%s)T) is not available")
         self.temp = tempfile.TemporaryDirectory(prefix="reload-gate-")
         self.addCleanup(self.temp.cleanup)
@@ -279,7 +284,7 @@ class ReloadGateTest(unittest.TestCase):
         if env:
             merged.update(env)
         return subprocess.run(
-            [MODERN_BASH, "-c", 'source "$LIB"\nstamp=tmp/state/w.reload_stamp\n' + script],
+            [self.bash, "-c", 'source "$LIB"\nstamp=tmp/state/w.reload_stamp\n' + script],
             env=merged,
             cwd=str(self.root),
             capture_output=True,
