@@ -110,13 +110,16 @@ MODEL_LAST_RESORT="opencode-go:deepseek-v4-flash"
 # muse-spark-1.3-contributor は opencode-go 経由（要 opt-in https://opencode.ai/workspace/wrk_01M04NATCGAVB03SVAEZ4RBV1Y/go）で提供。
 # provider は opencode-go のため prefix は opencode-go:（opencode: だと zen 側の free 枠と衝突し Model not found になる）。
 # deepseek-v4-flash もOpenCode CLIにセッションヘッダーを付けさせるため opencode-go: で呼ぶ。
+# Vercel枠は一旦既定から外す（2026-12-15決定）。Vercelのdispatch/backoff実装と、
+# VERCEL_FREE_AGENTS / VERCEL_CATEGORY_A_AGENTS / VERCEL_CATEGORY_B_AGENTS を
+# 明示設定して再有効化する経路は残す。既定では両カテゴリとも空にする。
 # Aは入出力単価$0かつHTTP 200/本文ありを確認したモデル。Bは月$5 Free Tier対象の
 # 通常単価モデルで、カタログ表示とAPIの対象認識（RestrictedModelsErrorではなく429）を確認。
 # Cは登録せず、A→Bの順で使う。MiniMax M3は品質上の理由で候補から外す。
-VERCEL_CATEGORY_A_AGENTS="${VERCEL_CATEGORY_A_AGENTS-vercel:poolside/laguna-s-2.1-free,vercel:inclusionai/ling-3.0-flash-fin}"
+VERCEL_CATEGORY_A_AGENTS="${VERCEL_CATEGORY_A_AGENTS-}"
 # Bは月$5クレジットを消費するモデル。2026-09-05にGateway HTTP 200を確認し、
 # Aの後ろへ低単価順で置く。Free Tierの短期429時は300秒backoffして次候補へ進む。
-VERCEL_CATEGORY_B_AGENTS="${VERCEL_CATEGORY_B_AGENTS-vercel:zai/glm-5.3-flash,vercel:xiaomi/mimo-v2.5,vercel:alibaba/qwen3.8-flash,vercel:xiaomi/mimo-v2.5-pro}"
+VERCEL_CATEGORY_B_AGENTS="${VERCEL_CATEGORY_B_AGENTS-}"
 _VERCEL_ELIGIBLE_AGENTS="$VERCEL_CATEGORY_A_AGENTS"
 if [ -n "$VERCEL_CATEGORY_B_AGENTS" ]; then
 	[ -z "$_VERCEL_ELIGIBLE_AGENTS" ] || _VERCEL_ELIGIBLE_AGENTS="${_VERCEL_ELIGIBLE_AGENTS},"
@@ -125,7 +128,7 @@ fi
 # 旧変数は一括上書きと緊急停止の互換口として残す。明示的な空文字は停止。
 VERCEL_FREE_AGENTS="${VERCEL_FREE_AGENTS-$_VERCEL_ELIGIBLE_AGENTS}"
 _VERCEL_FREE_CHAIN="${VERCEL_FREE_AGENTS:+${VERCEL_FREE_AGENTS},}"
-AI_COMMON_AGENTS="${AI_COMMON_AGENTS:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
+AI_COMMON_AGENTS="${AI_COMMON_AGENTS:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
 
 # MODEL_IMPROVE_LIST: 改善ループのリスト。共通チェーンから local と openrouter/free を
 # 除き、strategy/ai.sh の run_cmd() がモデル指定を保持できる opencode/opencode-go のみ。
@@ -143,7 +146,7 @@ SOREN_VM_SSH_TARGET="${SOREN_VM_SSH_TARGET:-}"
 
 GAME_COUNT_FILE="game_count.txt"
 
-RADIO_MAIN_AGENT="${RADIO_MAIN_AGENT:-vercel:poolside/laguna-s-2.1-free}"
+RADIO_MAIN_AGENT="${RADIO_MAIN_AGENT:-amd:DeepSeek-V4-Flash}"
 RADIO_MAIN_PREPASS_AGENT="${RADIO_MAIN_PREPASS_AGENT:-amd:DeepSeek-V4-Flash}"
 RADIO_MAIN_FALLBACK="${RADIO_MAIN_FALLBACK:-amd:DeepSeek-V4-Flash}"
 # RADIO_AGENTS: ラジオ生成エージェントのフォールバックリスト（カンマ区切り、優先度順）
@@ -263,10 +266,10 @@ PEAK_HOURS_AGENT_SWAP_ENABLED="${PEAK_HOURS_AGENT_SWAP_ENABLED:-1}"
 # 切替機能自体を止めたいだけなら PEAK_HOURS_AGENT_SWAP_ENABLED=0 を使う。
 PEAK_HOURS_WINDOWS="${PEAK_HOURS_WINDOWS-10-13,15-19}"
 PEAK_HOURS_TZ="${PEAK_HOURS_TZ:-Asia/Tokyo}"
-PEAK_HOURS_PRIORITY_AGENT="${PEAK_HOURS_PRIORITY_AGENT:-vercel:poolside/laguna-s-2.1-free}"
+PEAK_HOURS_PRIORITY_AGENT="${PEAK_HOURS_PRIORITY_AGENT:-amd:DeepSeek-V4-Flash}"
 # ピーク時の優先順序（先頭ほど優先）。最上位から該当する候補へ並べ直す。
-# Vercel M3 Free > AMD DeepSeek > muse contributor(1.3→1.2)。
-PEAK_HOURS_AGENT_PREFERENCE="${PEAK_HOURS_AGENT_PREFERENCE:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor}"
+# AMD DeepSeek > muse-ember-1.1-free > muse contributor(1.3→1.2)。
+PEAK_HOURS_AGENT_PREFERENCE="${PEAK_HOURS_AGENT_PREFERENCE:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor}"
 
 # ===== モデル別バックオフ時間（秒） =====
 # ai_generate_list がエージェント単位で失敗時に用いる。キーは agent から
