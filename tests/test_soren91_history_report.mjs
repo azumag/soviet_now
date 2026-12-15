@@ -10,6 +10,7 @@ import { summarizeDirectory, summarizeGame, summarizeGames } from '../soren91/su
 const summarizerPath = fileURLToPath(new URL('../soren91/summarize_game_history.mjs', import.meta.url));
 
 const row = (turn, state, decision) => JSON.stringify({ turn, state, decision });
+const rowAt = (turn, timestamp, state, decision) => JSON.stringify({ turn, timestamp, state, decision });
 
 function withHistory(fn) {
   const root = mkdtempSync(join(tmpdir(), 'soren91-history-report-'));
@@ -300,6 +301,102 @@ test('turns and rank correlation is reported only for a real sample', () => {
   const small = summarizeGames([game(4, 88), game(10, 40)]);
   assert.equal(small.turnsRankCorrelation, null);
 });
+
+test('history coverage reports the recorded timestamp range for completed games', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    rowAt(0, '2026-12-09T17:00:00.000Z', { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    rowAt(1, '2026-12-09T17:00:05.000Z', { state: 'MOVE', pieces: [] },
+      { x: 1, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'game_0002.jsonl'), [
+    rowAt(0, '2026-12-09T17:10:00.000Z', { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'game_0003.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.historyCoverage.completed, {
+    games: 3,
+    timestampedGames: 2,
+    firstTimestamp: '2026-12-09T17:00:00.000Z',
+    lastTimestamp: '2026-12-09T17:10:00.000Z',
+  });
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('coverage_completed=2026-12-09T17:00:00.000Z..2026-12-09T17:10:00.000Z games=3 timestamped=2'), output);
+  assert.ok(output.includes('games=3 abandoned=0 '), output);
+  assert.ok(output.includes('median_interval_ms='), output);
+  assert.ok(output.includes('turns_rank_corr='), output);
+
+  const json = JSON.parse(execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries, '--json'], { encoding: 'utf8' }));
+  assert.deepEqual(json.historyCoverage.completed, result.historyCoverage.completed);
+}));
+
+test('abandoned history coverage stays separate from completed-game coverage', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    rowAt(0, '2026-12-09T17:00:00.000Z', { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), [
+    rowAt(0, '2026-12-08T12:00:00.000Z', { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+    rowAt(1, '2026-12-08T12:00:08.000Z', { state: 'MOVE', pieces: [] },
+      { x: 1, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.historyCoverage.completed, {
+    games: 1,
+    timestampedGames: 1,
+    firstTimestamp: '2026-12-09T17:00:00.000Z',
+    lastTimestamp: '2026-12-09T17:00:00.000Z',
+  });
+  assert.deepEqual(result.historyCoverage.abandoned, {
+    games: 1,
+    timestampedGames: 1,
+    firstTimestamp: '2026-12-08T12:00:00.000Z',
+    lastTimestamp: '2026-12-08T12:00:08.000Z',
+  });
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('coverage_completed=2026-12-09T17:00:00.000Z..2026-12-09T17:00:00.000Z games=1 timestamped=1'), output);
+  assert.ok(output.includes('coverage_abandoned=2026-12-08T12:00:00.000Z..2026-12-08T12:00:08.000Z games=1 timestamped=1'), output);
+}));
+
+test('missing or malformed timestamps are excluded instead of inventing coverage', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), [
+    JSON.stringify({ turn: 0, timestamp: 'not-a-date', state: { state: 'MOVE', pieces: [] },
+      decision: { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } } }),
+    row(1, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+  writeFileSync(join(history, 'abandoned_0007_123_0.jsonl'), [
+    row(0, { state: 'MOVE', pieces: [] },
+      { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }),
+  ].join('\n'));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.historyCoverage.completed, {
+    games: 1,
+    timestampedGames: 0,
+    firstTimestamp: null,
+    lastTimestamp: null,
+  });
+  assert.deepEqual(result.historyCoverage.abandoned, {
+    games: 1,
+    timestampedGames: 0,
+    firstTimestamp: null,
+    lastTimestamp: null,
+  });
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('coverage_completed=none games=1 timestamped=0'), output);
+  assert.ok(output.includes('coverage_abandoned=none games=1 timestamped=0'), output);
+}));
 
 test('aggregation of zero games reports null rank and zero totals', () => {
   const result = summarizeGames([]);
