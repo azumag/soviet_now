@@ -322,3 +322,124 @@ test('maximum retained snapshot size stays bounded without retaining screenshot 
   assert.ok(Buffer.byteLength(text) < 256 * 1024);
   assert.equal(text.includes('private-game-state'), false);
 });
+
+test('report summarizes capture stage evidence and observation reasons without changing acceptance semantics', async () => {
+  const f = fixture(), { m } = f;
+  m.begin(1, 0); m.dropSent(); m.begin(1, 1);
+  await m.measure('capture', async () => {
+    f.advance(1000);
+    return { captureStageMs: { geometryBefore: 10, screenshot: 900, imageValidate: 1, geometryAfter: 89 } };
+  });
+  m.observe({ perception: { reason: 'stable-slow-advance-temporal-next', queueTransition: 'advanced' } });
+  await f.phase('input', 100); m.dropSent();
+
+  const report = summarizeDropProfiles([f.snapshot()]);
+  const capture = report.captureProfile;
+  assert.equal(capture.measuredIntervals, 1);
+  assert.equal(capture.unmeasuredIntervals, 0);
+  assert.deepEqual(capture.stages.screenshot.intervalSeconds, { mean: 0.9, p50: 0.9, p95: 0.9, max: 0.9 });
+  assert.equal(capture.stages.screenshot.totalSeconds, 0.9);
+  assert.equal(capture.stages.screenshot.shareOfCapturePercent, 90);
+  assert.equal(capture.stages.screenshot.shareOfIntervalPercent, 81.818);
+  assert.equal(capture.stages.geometryAfter.totalSeconds, 0.089);
+  assert.deepEqual(capture.unaccountedCaptureSeconds, { mean: 0, p50: 0, p95: 0, max: 0 });
+
+  const evidence = capture.observationCapture;
+  assert.equal(evidence.measuredIntervals, 1);
+  assert.equal(evidence.unmeasuredIntervals, 0);
+  assert.equal(evidence.retainedRecords, 1);
+  assert.equal(evidence.droppedRecords, 0);
+  assert.equal(evidence.totalObservations, 1);
+  assert.equal(evidence.retainedShare, 1);
+  assert.deepEqual(evidence.queueTransitions, { advanced: 1, same: 0, unknown: 0 });
+  const reason = evidence.reasons['stable-slow-advance'];
+  assert.equal(reason.observations, 1);
+  assert.equal(reason.stageTotalsSeconds.screenshot, 0.9);
+  assert.equal(reason.stageMeanSeconds.geometryAfter, 0.089);
+  assert.deepEqual(reason.captureSeconds, { mean: 1, p50: 1, p95: 1, max: 1 });
+  assert.equal(reason.retainedScreenshotSharePercent, 100);
+  assert.equal(report.acceptedDropsMeasured, false);
+
+  const text = formatDropProfileReport(report);
+  assert.match(text, /capture_stage_evidence measured=1 unmeasured=0/);
+  assert.match(text, /capture_stage\tmean_s\tp50_s\tp95_s\tmax_s\tshare_capture_%\tshare_total_%/);
+  assert.match(text, /screenshot\t0\.900\t0\.900\t0\.900\t0\.900\t90\.000\t81\.818/);
+  assert.match(text, /observation_capture_evidence measured=1 unmeasured=0 retained=1 dropped=0 total_observations=1 retained_share=1\.000/);
+  assert.match(text, /stable-slow-advance\t1\t0\.900\t0\.900\t0\.089\t1\.000\t100\.000/);
+});
+
+test('legacy records without capture evidence stay unmeasured rather than zero-filled', async () => {
+  const f = fixture(), { m } = f;
+  m.begin(1, 0); m.dropSent(); m.begin(1, 1); f.advance(100); m.dropSent();
+  const legacy = structuredClone(f.snapshot());
+  for (const key of ['captureStageMs', 'observationCaptureRecords', 'observationCaptureDropped']) {
+    delete legacy.dropProfile.records[0][key];
+  }
+
+  const capture = summarizeDropProfiles([legacy]).captureProfile;
+  assert.equal(capture.measuredIntervals, 0);
+  assert.equal(capture.unmeasuredIntervals, 1);
+  assert.equal(capture.stages.screenshot.totalSeconds, null);
+  assert.deepEqual(capture.stages.screenshot.intervalSeconds, { mean: null, p50: null, p95: null, max: null });
+  assert.equal(capture.observationCapture.measuredIntervals, 0);
+  assert.equal(capture.observationCapture.unmeasuredIntervals, 1);
+  assert.equal(capture.observationCapture.retainedRecords, 0);
+  assert.equal(capture.observationCapture.retainedShare, null);
+  assert.match(formatDropProfileReport(summarizeDropProfiles([legacy])), /capture_stage_evidence measured=0 unmeasured=1/);
+});
+
+test('malformed capture stage or observation evidence is rejected fail-closed', async () => {
+  const f = fixture(), { m } = f;
+  m.begin(1, 0); m.dropSent(); m.begin(1, 1);
+  await m.measure('capture', async () => {
+    f.advance(100);
+    return { captureStageMs: { geometryBefore: 1, screenshot: 90, imageValidate: 1, geometryAfter: 8 } };
+  });
+  m.observe({ perception: { reason: 'stable', queueTransition: 'same' } });
+  m.dropSent();
+  const good = f.snapshot();
+
+  for (const corrupt of [
+    x => { x.dropProfile.records[0].captureStageMs.screenshot = -1; },
+    x => { x.dropProfile.records[0].captureStageMs.screenshot = '90'; },
+    x => { x.dropProfile.records[0].captureStageMs.screenshot = 2000; },
+    x => { delete x.dropProfile.records[0].captureStageMs; },
+    x => { x.dropProfile.records[0].observationCaptureRecords[0].captureStageMs.screenshot = 500; },
+    x => { delete x.dropProfile.records[0].observationCaptureDropped; },
+    x => { x.dropProfile.records[0].observationCaptureRecords[0].reason = 'private-free-text'; },
+    x => { x.dropProfile.records[0].observationCaptureRecords[0].queueTransition = 'unexpected'; },
+    x => { x.dropProfile.records[0].observationCaptureRecords[0].captureStageMs.screenshot = NaN; },
+    x => { x.dropProfile.records[0].observationCaptureDropped = 1; },
+    x => {
+      const record = x.dropProfile.records[0];
+      record.observations = 2;
+      record.dropAcceptance.observations = 2;
+      record.dropAcceptance.transitionCounts.same = 2;
+      record.observationCaptureRecords.push({ ...record.observationCaptureRecords[0] });
+    },
+    x => {
+      const record = x.dropProfile.records[0];
+      record.observations = 20;
+      record.dropAcceptance.observations = 20;
+      record.dropAcceptance.transitionCounts.same = 20;
+      record.observationCaptureRecords = Array.from({ length: 15 }, (_, index) => ({
+        observation: index + 1, reason: 'stable', queueTransition: 'same',
+        captureStageMs: { geometryBefore: 0, screenshot: 1, imageValidate: 0, geometryAfter: 0 },
+      }));
+      record.observationCaptureDropped = 1;
+    },
+    x => {
+      x.dropProfile.records[0].observationCaptureRecords = Array.from({ length: 17 }, (_, index) => ({
+        observation: index + 1, reason: 'stable', queueTransition: 'same',
+        captureStageMs: { geometryBefore: 0, screenshot: 1, imageValidate: 0, geometryAfter: 0 },
+      }));
+      x.dropProfile.records[0].observations = 17;
+      x.dropProfile.records[0].dropAcceptance.observations = 17;
+      x.dropProfile.records[0].dropAcceptance.transitionCounts.same = 17;
+    },
+  ]) {
+    const bad = structuredClone(good);
+    corrupt(bad);
+    assert.throws(() => summarizeDropProfiles([bad]), /invalid-profile/);
+  }
+});
