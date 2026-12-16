@@ -22,8 +22,8 @@ from lib.soren_stage_ledger import EvidenceError as StageEvidenceError, read_arc
 
 MAX_BYTES = 32 * 1024 * 1024
 HASH = re.compile(r"[0-9a-f]{12,64}\Z")
-CLASSES = {"continue", "significant_win", "provisional_win", "loss", "neutral",
-           "inconclusive", "invalid"}
+CLASSES = {"continue", "significant_win", "provisional_win", "direction_confirmed",
+           "loss", "neutral", "inconclusive", "invalid"}
 VERDICTS = {"ADOPT", "CONTINUE", "ABORT", "REJECT_HARM", "REJECT_FUTILE",
             "REJECT_INCONCLUSIVE"}
 

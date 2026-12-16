@@ -102,6 +102,16 @@ A/B 実行中でも部分投影します（`AB_INDEPENDENT_EVAL_SOURCED`。た�
 パスと同じ変更に入った場合は保持されます）。「A/B 中だから soren 全体の反映が止まる」と
 扱わないでください。
 
+新規 A/B の正準指標は issue #866 の設計に従い `score` です（`AB_GATE_PRIMARY=eval` で
+明示した実験だけ eval）。confirmation rule v3 では独立第2標本を k=25・6日・
+連続3日無試合（最後の試合記録から72時間）の bounded endpoint で閉じ、方向再現
+（mean(B-A)>0 かつ片側 sign-flip p≤0.10）を採用条件にします。endpoint の優先順位は
+k=25 到達、stall、6日 cap の順で、これより前の instadeath/T15/crossings ガードと害/無益停止は
+従来どおり安全側に即時終了します。root drift rebase は新旧 root を混ぜないよう標本と
+confirmation clock を selection からやり直します。この採用は厳格な
+`verified_improvement` ではなく `direction_confirmed` として記録し、stall/clock 異常で
+閉じた標本からは採用しません。既に開始済みの rule_version 1/2 state は旧契約のままです。
+
 ただし gateway は fail-closed で、`AB_INDEPENDENT_*` に分類していないパスはすべて
 保護扱いです。eval-sourced でない非依存ファイル（`prompts/radio_*.md` 等）は、保護扱いの
 パスと同じコミットに入ると共変保持で部分投影から外れます。main は squash merge なので、

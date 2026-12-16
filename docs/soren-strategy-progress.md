@@ -17,8 +17,8 @@ A/Bは拒否する。helper・analyzer・runner・設定まで含む同条件性
 raw/eval/max_typeから推測しない。第一ロシアのみlegacyのt15=0/1も使用する。
 矛盾は未知。`missing_outcome_bounds` は欠測を成功/失敗と置いた上下限で、信頼区間ではない。
 
-保存済み採否JSONは任意入力。`provisional_win` と `significant_win` を区別して表示するが、
-その採否JSONと実験の帰属は未検証とする。過去判定を現行コードで再計算しない。
+保存済み採否JSONは任意入力。`provisional_win` / `significant_win` / `direction_confirmed`
+を区別して表示するが、その採否JSONと実験の帰属は未検証とする。過去判定を現行コードで再計算しない。
 `verified_improvement` は常にfalse。候補選抜と同じ標本を独立した確認実験に数えない。
 
 ## 第二ロシアの観測を永続化するproducer

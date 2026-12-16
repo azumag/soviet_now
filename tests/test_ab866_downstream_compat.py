@@ -30,7 +30,11 @@ def _state_with_new_fields():
             "primary": "score", "primary_sd": 700.0, "primary_sd_source": "measured",
             "primary_calibration": {"sd": 700.0, "n_games": 300},
             "confirmation_required": True, "confirmation_version": 1,
-            "confirmation_rule_version": 2, "confirmation_phase": "confirmation",
+            "confirmation_rule_version": 3, "confirmation_phase": "confirmation",
+            "confirmation_rule": {"version": 3, "max_blocks": 25, "days": 6.0,
+                                  "stall_days": 3, "direction_alpha": 0.10,
+                                  "direction_draws": 10000},
+            "confirmation_started_at": "2026-10-09T10:30:00+09:00",
             "verified_improvement": False, "direction_confirmed": True,
             "direction_detail": {"k": 5, "mean_diff": 120.0, "p_direction": 0.03,
                                  "threshold": 0.10, "primary": "score",
@@ -65,7 +69,8 @@ class DownstreamCompatTest(unittest.TestCase):
             with open(games, "w", encoding="utf-8") as fh:
                 for r in _rows():
                     fh.write(json.dumps(r) + "\n")
-            json.dump(_state_with_new_fields(), open(state, "w"))
+            with open(state, "w", encoding="utf-8") as fh:
+                json.dump(_state_with_new_fields(), fh)
             for tool in ("ab_decide.py", "ab_report.py"):
                 proc = subprocess.run(
                     [sys.executable, os.path.join(ROOT, "tools", tool),

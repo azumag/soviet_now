@@ -224,6 +224,11 @@ while true; do
 	fi
 	echo $$ > "$IMPROVE_DAEMON_PID_FILE"
 
+	# issue #866: confirmation v3 の 6日 cap / 72時間 stall は試合完了が無い時にこそ
+	# 閉じる必要がある。メインループが長時間ゲーム内に居ても、この daemon の poll から
+	# post-game と同じ判定を実行する (finish は ab_gate 内で直列化される)。
+	command -v _ab_confirmation_watchdog_once >/dev/null 2>&1 && _ab_confirmation_watchdog_once || true
+
 	# GAME_NUM / LAST_TURNS をファイルから読む
 	GAME_NUM=$(cat "$GAME_COUNT_FILE" 2>/dev/null || echo 0)
 	LAST_TURNS=$(cat "tmp/state/last_turns.txt" 2>/dev/null || echo 0)

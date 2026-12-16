@@ -55,7 +55,7 @@ prepare_confirmation() {
 	rm -rf tmp/state tmp/history .env
 	mkdir -p tmp/state tmp/history
 	cp alt.py tmp/state/ab_alt_strategy.py
-	printf '{"a_hash":"%s","b_hash":"%s","pattern":"ABBA","games_recorded":108,"regression_disabled_before":"0","confirmation_required":true,"confirmation_phase":"confirmation","verified_improvement":true,"selection_finished_at":"2026-11-14T00:00:00","selection_reason":"adopt","selection_games":148,"selection_games_file":"ab_20261114_000000_selection_games.jsonl"}\n' "$A" "$B" > tmp/state/ab_state.json
+	printf '{"a_hash":"%s","b_hash":"%s","pattern":"ABBA","games_recorded":108,"regression_disabled_before":"0","confirmation_required":true,"confirmation_phase":"confirmation","verified_improvement":true,"selection_finished_at":"2026-11-14T00:00:00","selection_reason":"adopt","selection_games":148,"selection_games_file":"ab_20261114_000000_selection_games.jsonl","confirmation_started_at":"2026-11-14T00:10:00","direction_confirmed":true,"direction_detail":{"mean_diff":100}}\n' "$A" "$B" > tmp/state/ab_state.json
 	printf 'REGRESSION_DISABLED=1\nSOREN_AB_ALT_STRATEGY=tmp/state/ab_alt_strategy.py\nAB_ON_ROOT_DRIFT=rebase\n' > .env
 	export SOREN_AB_ALT_STRATEGY=tmp/state/ab_alt_strategy.py
 	touch tmp/state/improve_daemon.paused
@@ -85,6 +85,9 @@ assert st['confirmation_phase']=='selection', st
 assert st['verified_improvement'] is False, st
 assert 'selection_games' not in st, st
 assert 'selection_games_file' not in st, st
+assert 'confirmation_started_at' not in st, st
+assert 'direction_confirmed' not in st, st
+assert 'direction_detail' not in st, st
 evs=st.get('root_drift_events')
 assert isinstance(evs,list) and len(evs)==1, st
 ev=evs[0]

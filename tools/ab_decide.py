@@ -3,7 +3,7 @@
 
 ab_games.jsonl (tools/ab_report.py と同じ形式) から ABBA ブロック差 d = mean_B − mean_A (非 tainted の
 完全ブロックのみ) を取り、事前登録のルールで verdict を返す。指標は experiment の primary
-(ab_state.json の "primary"。既定は旧来の raw score。新規実験は eval) で、表示 (Strategy
+(ab_state.json の "primary"。既定は旧来の raw score。issue #866 以降の新規実験は score) で、表示 (Strategy
 Comparison / dashboard ヘッダー) と同じ tools/ab_report.py:primary_value を使う。
 
 新規の自動 A/B は issue #132 で実測較正した害停止を使う:
@@ -35,10 +35,16 @@ T15 到達のガードレールは rule v3 から片側 Fisher 検定にする (
 これにより「有意差が無い」こと自体は rollback 理由にしない。一方で taint、即死、
 ガードレール、標本不足は従来どおり採用を阻止する。
 
+confirmation rule v3 (issue #866) では、独立第2標本の間だけ上記 selection の look/max_blocks
+を state 固定の bounded endpoint (既定 k=25 / 6日 / 72時間無試合) へ切り替える。endpoint での
+ADOPT は ``decision_class=direction_confirmed`` (mean(B-A)>0 かつ片側 sign-flip p<=0.10) であり、
+厳格な verified_improvement 契約とは別物として扱う。stall/clock 異常は方向が正でも採用しない。
+
 使い方: python3 tools/ab_decide.py --games tmp/state/ab_games.jsonl --state tmp/state/ab_state.json [--json]
         [--primary eval|score] [--sd 3700]
 """
 import argparse
+from datetime import datetime, timedelta
 import json
 import math
 import os
@@ -64,6 +70,18 @@ Z90 = 1.2816
 Z99 = 2.3263
 DECISION_RULE_VERSION = 2  # これ以上の version は decision_rule を固定値として読む (v3 = T15 Fisher ガード)
 
+# issue #866: confirmation は独立第2標本を bounded endpoint で閉じる。
+# v3 以降の新規 state だけに適用し、selection の群逐次ルールや既存 state は変えない。
+CONFIRMATION_RULE_VERSION = 3
+CONFIRMATION_DEFAULTS = {
+    "looks": (25,),
+    "max_blocks": 25,
+    "days": 6.0,
+    "stall_days": 3,
+    "direction_alpha": 0.10,
+    "direction_draws": 10000,
+}
+
 DEFAULTS = {
     "pattern": "ABBA",
     "sd": 650.0,
@@ -71,6 +89,8 @@ DEFAULTS = {
     # 未記録の旧実験は raw score のまま。
     "primary": "score",
     "alpha": 0.05,
+    # permutation 精度。判定規則ではなく数値近似の分解能で、既定は従来通り。
+    "sign_flip_draws": 10000,
     "looks": (19, 37),
     "max_blocks": 37,
     "min_blocks": 6,
@@ -107,11 +127,77 @@ _RULE_KEYS = (
 )
 
 
+def _positive_int(value, default):
+    try:
+        n = int(value)
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _positive_float(value, default):
+    try:
+        n = float(value)
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _int_tuple(value, default):
+    try:
+        out = tuple(int(x) for x in value)
+        return out if out and all(x > 0 for x in out) else tuple(default)
+    except (TypeError, ValueError):
+        return tuple(default)
+
+
+def _apply_confirmation_rule(c, state):
+    """confirmation v3 の endpoint 規則を state から読む。
+
+    selection の decision_rule を上書きするのは confirmation phase だけ。
+    confirmation_required が無い旧 state、rule_version 1/2 の state は既存契約のまま。
+    """
+    c["confirmation_direction_endpoint"] = False
+    c["confirmation_rule_version"] = 0
+    if state.get("confirmation_required") is not True:
+        return c
+    if str(state.get("confirmation_phase") or "") != "confirmation":
+        return c
+    try:
+        version = int(state.get("confirmation_rule_version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    c["confirmation_rule_version"] = version
+    if version < CONFIRMATION_RULE_VERSION:
+        return c
+    rule = state.get("confirmation_rule")
+    if not isinstance(rule, dict):
+        rule = {}
+    c["looks"] = _int_tuple(rule.get("looks", CONFIRMATION_DEFAULTS["looks"]), CONFIRMATION_DEFAULTS["looks"])
+    c["max_blocks"] = _positive_int(rule.get("max_blocks", CONFIRMATION_DEFAULTS["max_blocks"]),
+                                    CONFIRMATION_DEFAULTS["max_blocks"])
+    c["confirmation_days"] = _positive_float(rule.get("days", CONFIRMATION_DEFAULTS["days"]),
+                                             CONFIRMATION_DEFAULTS["days"])
+    c["confirmation_stall_days"] = _positive_int(rule.get("stall_days", CONFIRMATION_DEFAULTS["stall_days"]),
+                                                 CONFIRMATION_DEFAULTS["stall_days"])
+    try:
+        alpha = float(rule.get("direction_alpha", CONFIRMATION_DEFAULTS["direction_alpha"]))
+    except (TypeError, ValueError):
+        alpha = CONFIRMATION_DEFAULTS["direction_alpha"]
+    c["confirmation_direction_alpha"] = min(1.0, max(0.0, alpha))
+    c["confirmation_direction_draws"] = _positive_int(rule.get("direction_draws", CONFIRMATION_DEFAULTS["direction_draws"]),
+                                                      CONFIRMATION_DEFAULTS["direction_draws"])
+    c["confirmation_started_at"] = state.get("confirmation_started_at")
+    c["confirmation_direction_endpoint"] = True
+    return c
+
+
 def config_from_state(state):
     """ab_state.json から判定規則を解決する。
 
     versioned decision_rule がある新規実験は開始時に固定した値だけを使う。
     rule が無い state は既に走っている旧実験とみなし、旧 k>=6/UCB90 を維持する。
+    confirmation v3 では、第2標本に限り別途固定した bounded endpoint を使う。
     """
     c = dict(DEFAULTS)
     c["pattern"] = state.get("pattern") or c["pattern"]
@@ -133,15 +219,68 @@ def config_from_state(state):
                 c[key] = rule[key]
         c["legacy_rule"] = False
         c["decision_rule_version"] = version
-        return c
+        return _apply_confirmation_rule(c, state)
     c.update(LEGACY_HARM_RULE)
     c["legacy_rule"] = True
     c["decision_rule_version"] = 1
-    return c
+    return _apply_confirmation_rule(c, state)
 
 
 def _rows_for(rows, arm):
     return [r for r in rows if r.get("arm") == arm and not r.get("tainted")]
+
+
+def _parse_local_datetime(value):
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+def _row_datetime(row):
+    return _parse_local_datetime(row.get("ts"))
+
+
+def _confirmation_endpoint(rows, c):
+    """confirmation v3 の事前登録 endpoint を返す。
+
+    戻り値は None / (endpoint, detail)。block 上限だけでなく、時間上限と stall guard を
+    state に固定した値で評価する。時刻は CLI から注入した ``now`` を使い、直接呼び出しの
+    純関数テストでは deterministic な時刻を渡せるようにする。
+    """
+    if not c.get("confirmation_direction_endpoint"):
+        return None
+    # blocks() は完全ブロックだけを数える。ここでの k は decide() 側で別途計算するため、
+    # endpoint helper は時刻系だけを判定し、block 上限は decide() 側で先に見る。
+    now = _parse_local_datetime(c.get("now"))
+    if now is None:
+        return None
+    start = _parse_local_datetime(c.get("confirmation_started_at"))
+    if start is None:
+        return ("invalid_confirmation_clock", "confirmation_started_at is missing or invalid")
+    if start > now:
+        return ("invalid_confirmation_clock", "confirmation_started_at is in the future")
+    last_activity = start
+    for row in rows:
+        ts = _row_datetime(row)
+        if ts is not None and ts > last_activity:
+            last_activity = ts
+    stall_days = _positive_int(c.get("confirmation_stall_days"), CONFIRMATION_DEFAULTS["stall_days"])
+    inactive_seconds = (now - last_activity).total_seconds()
+    if inactive_seconds >= stall_days * 86400:
+        return ("stall", "no game recorded for %.3f consecutive day(s)" % (inactive_seconds / 86400.0))
+    days = _positive_float(c.get("confirmation_days"), CONFIRMATION_DEFAULTS["days"])
+    if now - start >= timedelta(days=days):
+        return ("time_cap", "confirmation elapsed %.3f days >= %.3f" % ((now - start).total_seconds() / 86400.0, days))
+    return None
 
 
 def decide(rows, cfg=None):
@@ -182,6 +321,8 @@ def decide(rows, cfg=None):
         "ucb90": futility_ucb,
         "tainted": tainted, "primary": primary, "sd": c["sd"], "p": None,
         "alpha_look": None, "mde": None, "reasons": [], "decision_class": "continue",
+        "confirmation_endpoint": None, "confirmation_endpoint_detail": None,
+        "p_direction": None,
     }
 
     def ret(v, why, decision_class=None):
@@ -205,8 +346,6 @@ def decide(rows, cfg=None):
             out["p_instadeath"] = p_dead
             if p_dead is not None and p_dead < c["instadeath_alpha"]:
                 return ret("ABORT", "instadeath B=%d/%d vs A=%d/%d p=%.3f" % (dead_b, n_b_all, dead_a, n_a_all, p_dead), "loss")
-    if k < c["min_blocks"]:
-        return ret("CONTINUE", "k=%d < min_blocks %d" % (k, c["min_blocks"]))
     if k >= int(c["harm_min_blocks"]) and harm_ucb is not None and harm_ucb < 0:
         return ret(
             "REJECT_HARM",
@@ -221,8 +360,84 @@ def decide(rows, cfg=None):
                 k, float(c["futility_z"]), futility_ucb, futility_threshold),
             "loss",
         )
+
+    # issue #866 confirmation v3: 第2標本は block/time/stall の事前登録 endpoint で
+    # 1回だけ判定する。通常の look 採用や「正なら暫定採用」には進まず、方向再現
+    # (mean>0 かつ片側 sign-flip p<=alpha) を採用条件にする。stall/clock 異常は
+    # 方向が正でも採用せず inconclusive で閉じる。
+    endpoint = None
+    if c.get("confirmation_direction_endpoint"):
+        if k >= int(c["max_blocks"]):
+            endpoint = ("max_blocks", "confirmation reached bounded max_blocks=%d" % int(c["max_blocks"]))
+        else:
+            endpoint = _confirmation_endpoint(rows, c)
+    if endpoint:
+        endpoint_name, endpoint_detail = endpoint
+        alpha_dir = float(c.get("confirmation_direction_alpha", CONFIRMATION_DEFAULTS["direction_alpha"]))
+        p_dir = ab_report.sign_flip_p(d, draws=_positive_int(c.get("confirmation_direction_draws"), 10000), alternative="greater") if k >= 2 else None
+        out.update({
+            "confirmation_endpoint": endpoint_name,
+            "confirmation_endpoint_detail": endpoint_detail,
+            "p_direction": p_dir,
+            "direction_alpha": alpha_dir,
+        })
+        if endpoint_name == "stall":
+            return ret(
+                "REJECT_INCONCLUSIVE",
+                "confirmation endpoint=stall: %s; no adoption from stalled sample" % endpoint_detail,
+                "inconclusive",
+            )
+        if endpoint_name == "invalid_confirmation_clock":
+            return ret(
+                "REJECT_INCONCLUSIVE",
+                "confirmation endpoint=invalid_clock: %s" % endpoint_detail,
+                "invalid",
+            )
+        guard_ok, guard_why = _guardrails(a_rows, b_rows, c.get("t15_guard_alpha"))
+        if not guard_ok:
+            out["reasons"].append("guardrail: " + guard_why)
+        enough_data = n_min >= c["min_n_per_arm"] and k >= c["min_blocks_adopt"]
+        if not enough_data:
+            return ret(
+                "REJECT_INCONCLUSIVE",
+                "confirmation endpoint=%s with insufficient data k=%d n_min=%d" % (endpoint_name, k, n_min),
+                "inconclusive",
+            )
+        if not guard_ok:
+            return ret(
+                "REJECT_INCONCLUSIVE",
+                "confirmation endpoint=%s guardrail failed: %s" % (endpoint_name, guard_why),
+                "loss",
+            )
+        if m is not None and m > 0 and p_dir is not None and p_dir <= alpha_dir:
+            return ret(
+                "ADOPT",
+                "confirmation endpoint=%s direction reproduced: mean %.0f > 0, one-sided p=%.3f <= %.3f" % (
+                    endpoint_name, m, p_dir, alpha_dir),
+                "direction_confirmed",
+            )
+        if m is None:
+            decision_class = "inconclusive"
+        elif m == 0:
+            decision_class = "neutral"
+        elif m < 0:
+            decision_class = "loss"
+        else:
+            decision_class = "inconclusive"
+        return ret(
+            "REJECT_INCONCLUSIVE",
+            "confirmation endpoint=%s direction not reproduced: mean=%s one-sided p=%s alpha=%.3f" % (
+                endpoint_name,
+                "-" if m is None else "%.0f" % m,
+                "-" if p_dir is None else "%.3f" % p_dir,
+                alpha_dir),
+            decision_class,
+        )
+
+    if k < c["min_blocks"]:
+        return ret("CONTINUE", "k=%d < min_blocks %d" % (k, c["min_blocks"]))
     if k in looks and n_min >= c["min_n_per_arm"] and k >= c["min_blocks_adopt"]:
-        p = ab_report.sign_flip_p(d)
+        p = ab_report.sign_flip_p(d, draws=_positive_int(c.get("sign_flip_draws"), 10000))
         alpha_look = group_sequential_alpha(c["alpha"], len(looks))
         mde = ab_report.mde(c["sd"], n_min)
         out.update({"p": p, "alpha_look": alpha_look, "mde": mde})
@@ -319,7 +534,8 @@ def main():
         primary = ab_report.LEGACY_PRIMARY
     sd = args.sd if args.sd is not None else ab_report.state_primary_sd(state, primary)
     cfg = config_from_state(state)
-    cfg.update({"pattern": state.get("pattern") or cfg["pattern"], "sd": sd, "primary": primary})
+    cfg.update({"pattern": state.get("pattern") or cfg["pattern"], "sd": sd, "primary": primary,
+                "now": datetime.now()})
     rule_overrides = (args.looks is not None) or (args.max_blocks is not None) or (args.futility_delta is not None)
     if rule_overrides and not cfg.get("legacy_rule"):
         ap.error("versioned decision_rule is frozen; start a new experiment instead of overriding it")

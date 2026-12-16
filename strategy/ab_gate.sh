@@ -217,10 +217,11 @@ _ab_start_from_bundle_locked() {
 	# 実験の正準指標と判定規則を開始時に固定する。途中の .env 変更で事前登録を
 	# 書き換えない。旧 state は tools/ab_decide.py が legacy としてそのまま再生する。
 	primary=$(_ab_env_value AB_GATE_PRIMARY)
-	# issue #866: score を主要指標に選べる (eval|score のみ受理。typo は eval へ。
-	# 未知値を state に書くと state_primary が黙って legacy score へ倒すため)。
-	case "$primary" in "" | eval | score) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → eval"; primary="eval" ;; esac
-	[ -n "$primary" ] || primary="eval"
+	# issue #866: 新規実験の既定 primary は score (eval は旧スケール混在の再較正が必要なため)。
+	# eval|score のみ受理し、typo は安全側の score へ。未知値を state に書くと
+	# state_primary が黙って legacy score へ倒すため、ここで正規化する。
+	case "$primary" in "" | eval | score) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → score"; primary="score" ;; esac
+	[ -n "$primary" ] || primary="score"
 	primary_sd=$(_ab_env_value AB_GATE_SD)
 	# issue #866: AB_GATE_SD 未指定なら開始時に帳簿から per-game SD を実測較正する
 	# (tools/ab_calibrate.py。eval は現行 objective schema version の行のみ使用し、
@@ -324,7 +325,7 @@ st = {"a_hash": sys.argv[2], "b_hash": sys.argv[3], "pattern": sys.argv[4], "alt
       "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "games_recorded": 0, "game_num_start": _count(sys.argv[6]),
       "pause_preexisting": int(sys.argv[7]), "regression_disabled_before": sys.argv[8], "alt_helpers": int(sys.argv[9]),
       # 判定・表示が使う正準指標 (eval | score) と per-game SD。全ツールがこれを読む。
-      "primary": (sys.argv[10] if len(sys.argv) > 10 else "") or "eval",
+      "primary": (sys.argv[10] if len(sys.argv) > 10 else "") or "score",
       "primary_sd": _num(sys.argv[11] if len(sys.argv) > 11 else ""),
       # issue #866: SD の出所を明示 (env 明示 / 帳簿実測 / 未較正で指標別既定)。
       "primary_sd_source": sys.argv[15] if len(sys.argv) > 15 else "",
@@ -339,7 +340,7 @@ PY
 	./set_toggle.sh REGRESSION_DISABLED=1 >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_ALT_STRATEGY=$AB_ALT_FILE" >/dev/null 2>&1 &&
 		./set_toggle.sh "SOREN_AB_PATTERN=$pattern" >/dev/null 2>&1 || { log "[AB] set_toggle 失敗"; return 1; }
-	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} primary=$primary sd=${primary_sd:-default}($primary_sd_source) rule=v2:k10/UCB99"
+	log "[AB] start A=${a:0:12} (root) B=${b:0:12} ($src) pattern=$pattern helpers=${helpers_src:-none} bundle A=${bundle_a:-?} B=${bundle_b:-?} primary=$primary sd=${primary_sd:-default}($primary_sd_source) rule=v3:k10/UCB99"
 	command -v _ab_status_publish_async >/dev/null 2>&1 && _ab_status_publish_async "start"
 	return 0
 }
@@ -717,7 +718,8 @@ PY
 }
 
 # 試合後 (post_game_bookkeeping 末尾): 逐次判定して終了条件なら finish。
-_ab_gate_after_game() {
+# monitor からも呼べるよう、本体は symlink lock で直列化する。
+_ab_gate_after_game_body() {
 	_ab_gate_enabled || return 0
 	[ -f "$AB_STATE_FILE" ] || return 0
 	if [ -f "$AB_ABORT_FILE" ]; then
@@ -725,7 +727,7 @@ _ab_gate_after_game() {
 		_ab_finish A "abort:$(_ab_state_get abort_reason)" || true
 		return 0
 	fi
-	local looks maxb fut rulev out verdict k m harm harm_z fut_ucb fut_z
+	local looks maxb fut rulev out verdict k m harm harm_z fut_ucb fut_z decision_class endpoint
 	rulev=$(_ab_state_get decision_rule_version)
 	# versioned state は開始時に固定した decision_rule だけを使う。既に走っている
 	# legacy state は旧挙動を変えないため、従来どおり現在の env override を渡す。
@@ -744,23 +746,64 @@ _ab_gate_after_game() {
 	harm_z=$(printf '%s' "$out" | python3 -c "import sys,json; print('%.4f'%json.load(sys.stdin).get('harm_z',0))" 2>/dev/null)
 	fut_ucb=$(printf '%s' "$out" | python3 -c "import sys,json; v=json.load(sys.stdin).get('futility_ucb'); print('-' if v is None else '%.0f'%v)" 2>/dev/null)
 	fut_z=$(printf '%s' "$out" | python3 -c "import sys,json; print('%.4f'%json.load(sys.stdin).get('futility_z',0))" 2>/dev/null)
-	log "[AB-GATE] k=$k mean(B-A)=$m harm_ucb(z=$harm_z)=$harm futility_ucb(z=$fut_z)=$fut_ucb verdict=$verdict"
+	decision_class=$(printf '%s' "$out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('decision_class',''))" 2>/dev/null)
+	endpoint=$(printf '%s' "$out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('confirmation_endpoint') or '')" 2>/dev/null)
+	log "[AB-GATE] k=$k mean(B-A)=$m harm_ucb(z=$harm_z)=$harm futility_ucb(z=$fut_z)=$fut_ucb verdict=$verdict class=$decision_class endpoint=${endpoint:-none}"
 	case "$verdict" in
 	ADOPT)
 		if _ab_gate_dry_run; then
 			log "[AB-GATE] (dry-run) would ADOPT B"
 		else
-			_ab_finish B "ADOPT k=$k mean=$m" || true
+			_ab_finish B "ADOPT k=$k mean=$m class=$decision_class endpoint=$endpoint" || true
 		fi
 		;;
 	REJECT_HARM | REJECT_FUTILE | REJECT_INCONCLUSIVE | ABORT)
 		if _ab_gate_dry_run; then
 			log "[AB-GATE] (dry-run) would finish A ($verdict)"
 		else
-			_ab_finish A "$verdict k=$k mean=$m harm_ucb=$harm futility_ucb=$fut_ucb" || true
+			_ab_finish A "$verdict k=$k mean=$m harm_ucb=$harm futility_ucb=$fut_ucb class=$decision_class endpoint=$endpoint" || true
 		fi
 		;;
 	*) : ;;
 	esac
+	return 0
+}
+
+
+# post-game と monitor watchdog が同じ verdict を二重 finish しないよう直列化する。
+# symlink lock は作成と owner pid の公開が atomic。lock 保持中の呼び出しは副作用なしで
+# 抜け、stale lock は owner pid が死んでいる時だけ回収する。
+_ab_gate_after_game() {
+	local lockpath owner rc
+	lockpath="${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock"
+	mkdir -p "$(dirname "$lockpath")" 2>/dev/null || true
+	if ! ln -s "$$" "$lockpath" 2>/dev/null; then
+		owner=$(readlink "$lockpath" 2>/dev/null || true)
+		case "$owner" in ''|*[!0-9]*) owner="" ;; esac
+		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+			return 0
+		fi
+		rm -f "$lockpath"
+		ln -s "$$" "$lockpath" 2>/dev/null || return 0
+	fi
+	_ab_gate_after_game_body "$@"
+	rc=$?
+	rm -f "$lockpath"
+	return "$rc"
+}
+
+
+# confirmation v3 の time/stall endpoint は試合完了 hook だけでは発火できない。
+# 独立 daemon / runtime monitor から定期的に呼び、post-game と同じ判定を行う。
+# finish の二重実行は _ab_gate_after_game の symlink lock が防ぐ。
+_ab_confirmation_watchdog_once() {
+	command -v _ab_gate_after_game >/dev/null 2>&1 || return 0
+	[ -f "${AB_STATE_FILE:-tmp/state/ab_state.json}" ] || return 0
+	local phase rulev
+	phase=$(_ab_state_get confirmation_phase 2>/dev/null || true)
+	rulev=$(_ab_state_get confirmation_rule_version 2>/dev/null || true)
+	if [ "$phase" = "confirmation" ] && [ "${rulev:-0}" -ge 3 ] 2>/dev/null; then
+		_ab_gate_after_game || true
+	fi
 	return 0
 }
