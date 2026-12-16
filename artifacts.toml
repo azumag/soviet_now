@@ -222,6 +222,14 @@ rebuild = "yes"
 retention = "prunable"
 
 [[artifact]]
+pattern = ".pytest_cache"
+owner = "runtime"
+class = "generated"
+source_of_truth = "build"
+rebuild = "yes"
+retention = "prunable"
+
+[[artifact]]
 pattern = "*.sh"
 owner = "runtime"
 class = "source"
@@ -248,6 +256,14 @@ retention = "keep"
 [[artifact]]
 pattern = "*.json"
 owner = "runtime"
+class = "config"
+source_of_truth = "git"
+rebuild = "n/a"
+retention = "keep"
+
+[[artifact]]
+pattern = "pytest.ini"
+owner = "repo"
 class = "config"
 source_of_truth = "git"
 rebuild = "n/a"
