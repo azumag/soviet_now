@@ -1,4 +1,5 @@
 """tools/ab_decide.py: 逐次判定ルール (害の早期停止 / 無益停止 / 採用 / 結論なし / abort) と v738 A/B の再生。"""
+from datetime import datetime
 import json
 import os
 import random
@@ -38,6 +39,46 @@ def _constant_rows(effect, n_blocks, pattern="ABBA"):
             rows.append({"idx": idx, "arm": ch, "score": v, "eval": v + 5000, "turns": 90, "tainted": False})
             idx += 1
     return rows
+
+
+def _rows_from_block_diffs(diffs, start="2026-01-01T00:00:00"):
+    """完全 ABBA ブロック差を正確に作る。確認 endpoint の判定を決定論的に検証するため。"""
+    rows = []
+    idx = 0
+    for k, diff in enumerate(diffs):
+        base = 1600.0 + k
+        for ch in "ABBA":
+            v = base + (diff if ch == "B" else 0.0)
+            rows.append({
+                "idx": idx, "arm": ch, "score": v, "eval": v + 5000,
+                "turns": 90, "tainted": False, "ts": start,
+            })
+            idx += 1
+    return rows
+
+
+def _confirmation_state(rule_version=3, started="2026-01-01T00:00:00", phase="confirmation"):
+    return {
+        "pattern": "ABBA",
+        "decision_rule_version": 3,
+        "decision_rule": {"version": 3},
+        "confirmation_required": True,
+        "confirmation_phase": phase,
+        "confirmation_rule_version": rule_version,
+        "confirmation_rule": {
+            "version": 3, "looks": [25], "max_blocks": 25,
+            "days": 6.0, "stall_days": 3,
+            "direction_alpha": 0.10, "direction_draws": 500,
+        },
+        "confirmation_started_at": started,
+    }
+
+
+def _confirmation_cfg(rule_version=3, now="2026-01-02T00:00:00", started="2026-01-01T00:00:00", phase="confirmation"):
+    cfg = dec.config_from_state(_confirmation_state(rule_version=rule_version, started=started, phase=phase))
+    cfg.update({"primary": "score", "sd": 650.0, "now": datetime.fromisoformat(now),
+                "sign_flip_draws": 500})
+    return cfg
 
 
 class AbDecideTest(unittest.TestCase):
@@ -194,6 +235,106 @@ class AbDecideTest(unittest.TestCase):
         self.assertEqual(v["verdict"], "REJECT_INCONCLUSIVE", v)
         self.assertNotEqual(v["decision_class"], "provisional_win", v)
         self.assertTrue(any("guardrail" in x for x in v["reasons"]), v)
+
+    def test_confirmation_v3_waits_for_bounded_endpoint_even_with_large_effect(self):
+        rows = _rows_from_block_diffs([100.0] * 24)
+        v = dec.decide(rows, _confirmation_cfg())
+        self.assertEqual(v["k"], 24)
+        self.assertEqual(v["verdict"], "CONTINUE", v)
+        self.assertIsNone(v["confirmation_endpoint"])
+
+    def test_confirmation_v3_direction_adopts_at_25_block_endpoint(self):
+        rows = _rows_from_block_diffs([100.0] * 25)
+        v = dec.decide(rows, _confirmation_cfg())
+        self.assertEqual(v["verdict"], "ADOPT", v)
+        self.assertEqual(v["decision_class"], "direction_confirmed", v)
+        self.assertEqual(v["confirmation_endpoint"], "max_blocks", v)
+        self.assertGreater(v["mean_diff"], 0)
+        self.assertLessEqual(v["p_direction"], 0.10)
+
+    def test_confirmation_v3_positive_but_unreplicated_direction_is_inconclusive(self):
+        # mean は正 (+10.4) だが符号の再現が弱く、片側 sign-flip p>0.10。
+        diffs = [100.0 if i % 3 == 0 else -40.0 for i in range(25)]
+        rows = _rows_from_block_diffs(diffs)
+        v = dec.decide(rows, _confirmation_cfg())
+        self.assertEqual(v["verdict"], "REJECT_INCONCLUSIVE", v)
+        self.assertEqual(v["decision_class"], "inconclusive", v)
+        self.assertGreater(v["mean_diff"], 0)
+        self.assertGreater(v["p_direction"], 0.10)
+
+    def test_confirmation_v3_time_cap_evaluates_once_before_25_blocks(self):
+        rows = _rows_from_block_diffs([100.0] * 15, start="2026-01-05T00:00:00")
+        v = dec.decide(rows, _confirmation_cfg(now="2026-01-07T00:00:01", started="2026-01-01T00:00:00"))
+        self.assertEqual(v["confirmation_endpoint"], "time_cap", v)
+        self.assertEqual(v["verdict"], "ADOPT", v)
+        self.assertEqual(v["decision_class"], "direction_confirmed", v)
+
+    def test_confirmation_v3_stall_never_adopts_even_when_direction_is_positive(self):
+        rows = _rows_from_block_diffs([100.0] * 15, start="2026-01-02T00:00:00")
+        v = dec.decide(rows, _confirmation_cfg(now="2026-01-06T00:00:00", started="2026-01-01T00:00:00"))
+        self.assertEqual(v["confirmation_endpoint"], "stall", v)
+        self.assertEqual(v["verdict"], "REJECT_INCONCLUSIVE", v)
+        self.assertEqual(v["decision_class"], "inconclusive", v)
+
+    def test_confirmation_v3_future_confirmation_clock_is_invalid_and_never_adopts(self):
+        rows = _rows_from_block_diffs([100.0] * 15, start="2026-01-02T00:00:00")
+        v = dec.decide(rows, _confirmation_cfg(now="2026-01-02T00:00:00", started="2026-01-03T00:00:00"))
+        self.assertEqual(v["confirmation_endpoint"], "invalid_confirmation_clock", v)
+        self.assertEqual(v["verdict"], "REJECT_INCONCLUSIVE", v)
+        self.assertEqual(v["decision_class"], "invalid", v)
+
+    def test_confirmation_v3_stall_requires_full_inactive_days(self):
+        # 最後の activity から 72時間未満では暦日差だけで stall にしない。
+        rows = _rows_from_block_diffs([100.0] * 15, start="2026-01-02T12:00:00")
+        v = dec.decide(rows, _confirmation_cfg(now="2026-01-05T11:59:59", started="2026-01-01T00:00:00"))
+        self.assertEqual(v["verdict"], "CONTINUE", v)
+        self.assertIsNone(v["confirmation_endpoint"], v)
+
+    def test_confirmation_v2_keeps_legacy_unbounded_contract(self):
+        rows = _rows_from_block_diffs([100.0] * 25)
+        v = dec.decide(rows, _confirmation_cfg(rule_version=2))
+        self.assertEqual(v["verdict"], "CONTINUE", v)
+        self.assertIsNone(v["confirmation_endpoint"])
+
+    def test_confirmation_v3_two_stage_aa_false_positive_rate_smoke(self):
+        """selection→confirmation の合成 A/A smoke。
+
+        固定 seed 100 試行・500 permutation draws で、selection ADOPT は 37/100、
+        その後 confirmation endpoint で direction_confirmed 採用になるのは 3/100
+        (selection 到達条件付きでは 3/37 ≈ 8.1%) を実測する。v3 では
+        verified_improvement を立てないため偽 verified は設計上 0 であり、
+        ここで測るのは弱い方向採用の誤発火率。
+        """
+        selection_cfg = _confirmation_cfg(phase="selection")
+        confirmation_cfg = _confirmation_cfg(phase="confirmation")
+        selection_adopts = 0
+        direction_adopts = 0
+        trials = 100
+        for seed in range(trials):
+            selection_rows = _rows(0, 37, seed=seed)
+            selection = None
+            for k in range(1, 38):
+                selection = dec.decide(selection_rows[: k * 4], selection_cfg)
+                if selection["verdict"] != "CONTINUE":
+                    break
+            if selection["verdict"] != "ADOPT":
+                continue
+            selection_adopts += 1
+            confirmation_rows = _rows(0, 25, seed=100000 + seed)
+            confirmation = None
+            for k in range(1, 26):
+                confirmation = dec.decide(confirmation_rows[: k * 4], confirmation_cfg)
+                if confirmation["verdict"] != "CONTINUE":
+                    break
+            if (confirmation["verdict"] == "ADOPT"
+                    and confirmation["decision_class"] == "direction_confirmed"):
+                direction_adopts += 1
+        self.assertEqual(selection_adopts, 37,
+                         "fixed-seed selection A/A smoke regression: %d/%d" % (selection_adopts, trials))
+        self.assertEqual(direction_adopts, 3,
+                         "fixed-seed two-stage A/A smoke regression: direction hits=%d/%d" % (direction_adopts, trials))
+        self.assertLessEqual(direction_adopts / trials, 0.05)
+        self.assertLessEqual(direction_adopts / selection_adopts, 0.11)
 
     def test_replay_v738_history_rejects_harm_early_under_frozen_legacy_rule(self):
         path = os.path.join(ROOT, "tests", "fixtures", "ab_history_v738_games.jsonl")

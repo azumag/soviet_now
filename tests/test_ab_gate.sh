@@ -73,7 +73,7 @@ _ab_gate_before_game
 [ -f tmp/state/ab_state.json ] && ok || ng "start created state ($(lastlog))"
 grep -q "^REGRESSION_DISABLED=1" .env && grep -q "^SOREN_AB_ALT_STRATEGY=tmp/state/ab_alt_strategy.py" .env && ok || ng "toggles set: $(grep -E '^(REGRESSION|SOREN_AB)' .env | tr '\n' ' ')"
 [ "$(_ab_state_get b_hash)" = "$B" ] && [ "$(_ab_state_get a_hash)" = "$A" ] && ok || ng "state hashes"
-[ "$(_ab_state_get primary)" = "eval" ] && ok || ng "state must record the canonical primary (got $(_ab_state_get primary))"
+[ "$(_ab_state_get primary)" = "score" ] && ok || ng "state must record the canonical primary (got $(_ab_state_get primary))"
 python3 - <<'PY' && ok || ng "state must freeze calibrated decision rule"
 import json
 st=json.load(open("tmp/state/ab_state.json"))
@@ -228,6 +228,36 @@ _ab_finish B "lint test" >/dev/null 2>&1 && ok || ng "lint-fail finish rc"
 python3 -c "import json;rows=[json.loads(l) for l in open('tmp/history/ab_history.jsonl')];assert rows[-1]['winner']=='A' and 'semantic_lint_fail' in rows[-1].get('reason',''),rows[-1]" && ok || ng "lint abort must record semantic_lint_fail"
 grep -q "best_x = 0.0909" strategy.py && ! grep -q "bad_defect" strategy.py && ok || ng "root preserved on lint fail"
 grep -qx "$BADV" tmp/state/rejected_hashes.txt && ok || ng "lint-fail B hash recorded as rejected"
+
+# 6.7) monitor watchdog と post-game が同時に判定しても symlink lock で一回だけ走る。
+# watchdog 側は lock 取得できなければ no-op、lock が解放されれば次回は実行できる。
+printf '' > tmp/state/gate_lock_calls
+_ab_gate_after_game_body() { echo call >> tmp/state/gate_lock_calls; sleep 1; }
+_ab_gate_after_game & lock_bg=$!
+sleep 0.1 2>/dev/null || sleep 1
+_ab_gate_after_game
+wait "$lock_bg"
+_ab_gate_after_game
+[ "$(grep -c . tmp/state/gate_lock_calls)" = "2" ] && ok || ng "after_game lock must skip overlap but recover (calls=$(grep -c . tmp/state/gate_lock_calls))"
+[ ! -e tmp/state/.ab_gate_after_game.lock ] && ok || ng "after_game lock must be removed"
+
+# 6.8) confirmation v3 の time/stall endpoint 用 watchdog は confirmation 中だけ
+# post-game と同じ判定入口へ進み、独立 daemon / runtime monitor の両方から呼ばれる。
+printf '%s
+' '{"confirmation_required":true,"confirmation_phase":"confirmation","confirmation_rule_version":3}' > tmp/state/ab_state.json
+printf '' > tmp/state/watchdog_calls
+_ab_gate_after_game() { echo call >> tmp/state/watchdog_calls; }
+_ab_confirmation_watchdog_once
+[ "$(grep -c . tmp/state/watchdog_calls)" = "1" ] && ok || ng "watchdog must evaluate v3 confirmation"
+python3 - <<'PY'
+import json
+p='tmp/state/ab_state.json'; st=json.load(open(p)); st['confirmation_phase']='selection'; json.dump(st,open(p,'w'))
+PY
+_ab_confirmation_watchdog_once
+[ "$(grep -c . tmp/state/watchdog_calls)" = "1" ] && ok || ng "watchdog must skip selection phase"
+grep -q '_ab_confirmation_watchdog_once' "$ROOT/improve_daemon.sh" && ok || ng "improve daemon must run confirmation watchdog"
+grep -q '_ab_confirmation_watchdog_once' "$ROOT/monitor_improve_runtime.sh" && ok || ng "runtime monitor must run confirmation watchdog"
+rm -f tmp/state/ab_state.json
 
 # 7) gate off → before/after are no-ops
 sed -i.bak 's/^AB_GATE_ENABLED=.*/AB_GATE_ENABLED=0/' .env

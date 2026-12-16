@@ -2,9 +2,12 @@
 # strategy/ab_confirmation.sh - A/B の selection と独立 confirmation を分離する。
 #
 # 新しく開始した A/B だけを対象にする。第1標本で ADOPT になっても B を root へ
-# 適用せず、その標本を履歴へ退避して games_recorded=0 から同じ事前登録規則で
-# 第2標本を集める。第2標本も ADOPT のときだけ既存 _ab_finish B へ進む。
-# 既に走っている state（confirmation_required が無い）は従来挙動を維持する。
+# 適用せず、その標本を履歴へ退避して games_recorded=0 から独立した第2標本を集める。
+# confirmation rule v3 (issue #866) では第2標本を k=25 / 6日 / 72時間 stall の bounded
+# endpoint で閉じ、方向再現 (mean>0 かつ片側 sign-flip p<=0.10) があれば B 採用へ進む。
+# これは verified_improvement の厳格契約ではないため、v3 では verified を立てず
+# direction_confirmed に記録する。既に走っている state（confirmation_required が無い、
+# または rule_version 1/2）は従来挙動を維持する。
 
 _ab_confirmation_truthy() {
 	case "${1:-}" in
@@ -22,10 +25,19 @@ st = json.load(open(p, encoding="utf-8"))
 # setdefault にして、明示的な将来の opt-out / migration を上書きしない。
 st.setdefault("confirmation_required", True)
 st.setdefault("confirmation_version", 1)
-# issue #866: v2 = 厳格 verified_improvement に加えて direction_confirmed
-# (確認標本の方向再現: mean>0 かつ片側 sign-flip p<=0.10) を記録する。
-# 旧 state は version 未記録/1 のまま測定しない (契約を途中変更しない)。
-st.setdefault("confirmation_rule_version", 2)
+# issue #866: v2 = direction_confirmed を記録するだけ。v3 = confirmation を
+# bounded endpoint (k=25 / 6日 / 72時間 stall) で閉じ、方向再現を採用条件にする。
+# 旧 state は version 未記録/1/2 のまま変更しない (契約を途中変更しない)。
+st.setdefault("confirmation_rule_version", 3)
+st.setdefault("confirmation_rule", {
+    "version": 3,
+    "looks": [25],
+    "max_blocks": 25,
+    "days": 6.0,
+    "stall_days": 3,
+    "direction_alpha": 0.10,
+    "direction_draws": 10000,
+})
 st.setdefault("confirmation_phase", "selection")
 st.setdefault("verified_improvement", False)
 st.setdefault("direction_confirmed", False)
@@ -67,15 +79,42 @@ _ab_confirmation_repo_root() {
 # tools/ab_direction.py に委譲し、失敗時はフィールドを立てずに進む (fail-open
 # でなく未測定のまま — verified 側の判定は変えない)。
 _ab_confirmation_record_direction() {
+	local finish_reason="${1:-}"
 	[ -f "$AB_STATE_FILE" ] || return 0
+	case "$finish_reason" in
+		*endpoint=stall*|*endpoint=invalid_confirmation_clock*)
+			log "[AB-CONFIRM] $finish_reason → direction_confirmed は測定せず false のまま"
+			return 0
+			;;
+	esac
 	local rulev phase
 	rulev=$(_ab_state_get confirmation_rule_version)
 	case "$rulev" in "" | 0 | 1) return 0 ;; esac
 	phase=$(_ab_state_get confirmation_phase)
 	[ "$phase" = "confirmation" ] || return 0
-	local out
+	local out alpha draws
+	# v3 で state に固定した事前登録値を使う。未記録の v2 state は従来の 0.10/10000。
+	alpha=$(python3 - "$AB_STATE_FILE" <<'PY' 2>/dev/null || echo 0.10
+import json,sys
+try:
+    rule=json.load(open(sys.argv[1],encoding='utf-8')).get('confirmation_rule') or {}
+    print(rule.get('direction_alpha',0.10))
+except Exception:
+    print(0.10)
+PY
+)
+	draws=$(python3 - "$AB_STATE_FILE" <<'PY' 2>/dev/null || echo 10000
+import json,sys
+try:
+    rule=json.load(open(sys.argv[1],encoding='utf-8')).get('confirmation_rule') or {}
+    print(rule.get('direction_draws',10000))
+except Exception:
+    print(10000)
+PY
+)
 	out=$(python3 "$(_ab_confirmation_repo_root)/tools/ab_direction.py" \
-		--games "$AB_GAMES_FILE" --state "$AB_STATE_FILE" --json 2>/dev/null) || {
+		--games "$AB_GAMES_FILE" --state "$AB_STATE_FILE" --json \
+		--threshold "$alpha" --draws "$draws" 2>/dev/null) || {
 		log "[AB-CONFIRM] direction 測定失敗 → direction_confirmed は未測定のまま"
 		return 0
 	}
@@ -94,6 +133,7 @@ st["direction_detail"] = {
     "k": d.get("k"), "mean_diff": d.get("mean_diff"),
     "p_direction": d.get("p_direction"), "threshold": d.get("threshold"),
     "primary": d.get("primary"), "rule_version": d.get("rule_version"),
+    "confirmation_rule_version": st.get("confirmation_rule_version"),
 }
 tmp = p + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
@@ -129,9 +169,11 @@ try:
     n = sum(1 for line in open(selection_file, encoding="utf-8") if line.strip())
 except Exception:
     n = 0
+now = time.strftime("%Y-%m-%dT%H:%M:%S")
 st.update({
     "confirmation_phase": "confirmation",
-    "selection_finished_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    "selection_finished_at": now,
+    "confirmation_started_at": now,
     "selection_reason": reason,
     "selection_games": n,
     "selection_games_file": os.path.basename(selection_file),
@@ -197,7 +239,7 @@ _ab_finish() {
 	# 記録してから既存 finish へ渡す。selection phase の A 終了は対象外。
 	phase=$(_ab_state_get confirmation_phase)
 	if [ "$phase" = "confirmation" ]; then
-		_ab_confirmation_record_direction || true
+		_ab_confirmation_record_direction "$reason" || true
 	fi
 	if [ "$winner" != "B" ]; then
 		_ab_finish_without_confirmation "$@"
@@ -215,7 +257,21 @@ _ab_finish() {
 			return $?
 			;;
 		confirmation)
-			# verified_improvement は独立 confirmation を通った場合に限る。
+			local rulev
+			rulev=$(_ab_state_get confirmation_rule_version)
+			if [ "$rulev" -ge 3 ] 2>/dev/null; then
+				# v3 の採用根拠は bounded endpoint での方向再現。verified_improvement
+				# (両標本が厳格な full ADOPT) を名乗らず、direction_confirmed だけを残す。
+				if _ab_finish_without_confirmation B "DIRECTION_CONFIRMED independent: $reason"; then
+					log "[AB-CONFIRM] bounded direction confirmation passed → B adopt (verified remains false)"
+					return 0
+				else
+					rc=$?
+					log "[AB-CONFIRM] direction confirmation は勝ったが B apply/finish 失敗"
+					return "$rc"
+				fi
+			fi
+			# v1/v2: verified_improvement は独立 confirmation を通った場合に限る。
 			# underlying apply が失敗したら state が残るので false へ戻す。
 			_ab_confirmation_set_verified 1 "$reason" || return 1
 			if _ab_finish_without_confirmation B "CONFIRMED independent: $reason"; then

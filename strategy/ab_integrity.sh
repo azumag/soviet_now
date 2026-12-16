@@ -131,7 +131,7 @@ st["rebase_reason"] = "root_drift"
 # 旧 root への selection 結果は新 root へ引き継げないため測定を最初からやり直す。
 for k in ("confirmation_phase", "selection_finished_at", "selection_reason",
           "selection_games", "selection_games_file", "verified_improvement",
-          "confirmation_passed_at", "confirmation_reason",
+          "confirmation_passed_at", "confirmation_reason", "confirmation_started_at",
           "direction_confirmed", "direction_evaluated_at", "direction_detail"):
     st.pop(k, None)
 if st.get("confirmation_required"):

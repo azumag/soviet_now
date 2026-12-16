@@ -66,7 +66,10 @@ import json,sys
 st=json.load(open(sys.argv[1]))
 assert st["confirmation_required"] is True
 assert st["confirmation_version"] == 1
-assert st["confirmation_rule_version"] == 2
+assert st["confirmation_rule_version"] == 3
+assert st["confirmation_rule"]["max_blocks"] == 25
+assert st["confirmation_rule"]["stall_days"] == 3
+assert st["confirmation_rule"]["direction_alpha"] == 0.10
 assert st["confirmation_phase"] == "selection"
 assert st["verified_improvement"] is False
 assert st["direction_confirmed"] is False
@@ -87,16 +90,17 @@ assert st["confirmation_phase"] == "confirmation"
 assert st["games_recorded"] == 0
 assert st["selection_games"] == 4
 assert st["verified_improvement"] is False
+assert st.get("confirmation_started_at")
 assert open(sys.argv[2]).read() == ""
 PY
 sel=$(find "$AB_HISTORY_DIR" -name 'ab_*_selection_games.jsonl' | head -1)
 [ -n "$sel" ] && [ "$(grep -c . "$sel")" -eq 4 ] && ok || ng "selection sample archived"
 
-# confirmation B勝利だけ verified=true として underlying finishへ進む。
+# v2 confirmation B勝利だけ verified=true として underlying finishへ進む。
 printf '%s\n' '{"arm":"A"}' '{"arm":"B"}' > "$AB_GAMES_FILE"
 python3 - "$AB_STATE_FILE" <<'PY'
 import json,sys
-p=sys.argv[1]; st=json.load(open(p)); st["games_recorded"]=2; json.dump(st,open(p,"w"))
+p=sys.argv[1]; st=json.load(open(p)); st["games_recorded"]=2; st["confirmation_rule_version"]=2; json.dump(st,open(p,"w"))
 PY
 _ab_finish B "ADOPT k=19 mean=180" && ok || ng "confirmation finish B"
 [ "$AB_CALLS" -eq 1 ] && [ "$AB_LAST_WINNER" = B ] && ok || ng "confirmation must call underlying B once"
@@ -151,6 +155,54 @@ st=json.load(open(sys.argv[1]))
 assert st["direction_confirmed"] is True, st.get("direction_detail")
 assert st["direction_detail"]["rule_version"] == 2
 assert st["direction_detail"]["mean_diff"] > 0
+PY
+
+# v3 の B 採用は bounded direction confirmation として underlying finish へ進むが、
+# verified_improvement は厳格契約ではないので false のままにする。
+python3 - "$AB_STATE_FILE" <<'PY'
+import json,sys
+p=sys.argv[1]; st=json.load(open(p))
+st["confirmation_phase"]="confirmation"; st["confirmation_rule_version"]=3
+st["verified_improvement"]=False; st.pop("confirmation_passed_at",None)
+json.dump(st,open(p,"w"))
+PY
+AB_FINISH_RC=0
+AB_CALLS=0; AB_LAST_WINNER=""; AB_LAST_REASON=""
+_ab_finish B "ADOPT k=25 mean=120 class=direction_confirmed endpoint=max_blocks" && ok || ng "v3 direction finish B"
+[ "$AB_CALLS" -eq 1 ] && [ "$AB_LAST_WINNER" = B ] && ok || ng "v3 direction must call underlying B once"
+printf '%s' "$AB_LAST_REASON" | grep -q '^DIRECTION_CONFIRMED independent:' && ok || ng "v3 direction reason prefix"
+python3 - "$AB_STATE_FILE" <<'PY' && ok || ng "v3 adoption must not set verified"
+import json,sys
+st=json.load(open(sys.argv[1]))
+assert st["verified_improvement"] is False
+assert "confirmation_passed_at" not in st
+PY
+
+# stall endpoint で閉じた標本は、方向が正でも direction_confirmed を記録しない。
+python3 - "$AB_STATE_FILE" <<'PY'
+import json,sys
+p=sys.argv[1]; st=json.load(open(p))
+st["direction_confirmed"]=False
+st.pop("direction_detail",None); st.pop("direction_evaluated_at",None)
+json.dump(st,open(p,"w"))
+PY
+AB_CALLS=0
+_ab_finish A "REJECT_INCONCLUSIVE k=8 mean=100 class=inconclusive endpoint=stall" && ok || ng "stall A finish"
+python3 - "$AB_STATE_FILE" <<'PY' && ok || ng "stall endpoint must suppress direction measurement"
+import json,sys
+st=json.load(open(sys.argv[1]))
+assert st["direction_confirmed"] is False
+assert "direction_detail" not in st
+PY
+
+# invalid clock endpoint でも direction を記録しない。
+AB_CALLS=0
+_ab_finish A "REJECT_INCONCLUSIVE k=0 mean=- class=invalid endpoint=invalid_confirmation_clock" && ok || ng "invalid-clock A finish"
+python3 - "$AB_STATE_FILE" <<'PY' && ok || ng "invalid clock endpoint must suppress direction measurement"
+import json,sys
+st=json.load(open(sys.argv[1]))
+assert st["direction_confirmed"] is False
+assert "direction_detail" not in st
 PY
 
 # rule_version 未満の旧 state は direction を測定しない (契約を途中変更しない)。

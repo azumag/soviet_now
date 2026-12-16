@@ -43,6 +43,10 @@ fi
 echo $$ > "$LOCKDIR/pid"
 trap 'rm -rf "$LOCKDIR"' EXIT
 
+# issue #866: confirmation v3 の time/stall endpoint は試合が止まっている時こそ必要。
+# post-game だけでは 0 試合日に発火しないため、watchdog から同じ判定関数を呼ぶ。
+command -v _ab_confirmation_watchdog_once >/dev/null 2>&1 && _ab_confirmation_watchdog_once || true
+
 _monitor_log() {
 	printf '[%s] [monitor] %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG_FILE" >&2
 }
