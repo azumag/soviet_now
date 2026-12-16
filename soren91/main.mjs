@@ -46,6 +46,7 @@ import {
   loadDirectOverlayConfig,
   revealStagePanels,
 } from '../lib/direct_overlay.mjs';
+import { installAnimationFrameLimit } from '../browser_frame_limiter.mjs';
 import { buildDirectBroadcastOverlayState } from '../lib/direct_broadcast_overlay.mjs';
 // calibration.mjs, screenshot_analyzer.mjs は動的ロード (ホットリロード対応)
 async function loadModule(name) {
@@ -166,6 +167,16 @@ const DEFAULT_STANDALONE_CDP_PORT = 9223;
 const DEFAULT_CHROME_AUDIO_OUTPUT_LABEL = 'BlackHole 2ch';
 const DEFAULT_VIEWPORT_WIDTH = 1280;
 const DEFAULT_VIEWPORT_HEIGHT = 720;
+// Match the normal game's Linux rendering policy when soren91 shares the same
+// browser process. Unity's WebGL loop otherwise renders the unityroom tab at
+// the native Xvfb cadence even while the tab is backgrounded. Zero disables
+// the limiter (the macOS default); the accepted range mirrors soviet_local.
+const GAME_RENDER_FPS_LIMIT = (() => {
+  const fallback = process.platform === 'linux' ? 30 : 0;
+  const parsed = Number(process.env.SOREN_GAME_RENDER_FPS ?? fallback);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(60, Math.max(15, Math.round(parsed)));
+})();
 const SOREN91_DIR = dirname(fileURLToPath(import.meta.url));
 const SOREN91_MODE_FLAG_FILE = join(SOREN91_DIR, '..', 'tmp', '.soren91_mode_active');
 const SOREN91_MAIN_PID_FILE = 'tmp/main.pid';
@@ -899,6 +910,11 @@ async function reportAudioOutputRoute(page, audioOutputLabel) {
   }
 }
 
+async function installRenderFrameLimiter(page) {
+  if (GAME_RENDER_FPS_LIMIT <= 0) return;
+  await page.addInitScript(installAnimationFrameLimit, { renderFps: GAME_RENDER_FPS_LIMIT });
+}
+
 async function installAudioGainLimiter(page, multiplier) {
   if (!Number.isFinite(multiplier) || multiplier < 0) {
     return;
@@ -1158,6 +1174,7 @@ async function gotoGamePageWithRecovery({ page, context, gameUrl, isSharedMode, 
         await retryPage.setViewportSize({ width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT });
       } catch {}
     }
+    await installRenderFrameLimiter(retryPage);
     await installAudioGainLimiter(retryPage, audioGainMultiplier);
     if (audioOutputLabel) await grantSpeakerSelection(retryPage, gameUrl);
     await installAudioOutputRouter(retryPage, audioOutputLabel);
@@ -1295,6 +1312,7 @@ async function main() {
       } catch {}
     }
     activeGamePage = gamePage;
+    await installRenderFrameLimiter(gamePage);
     await installAudioGainLimiter(gamePage, audioGainMultiplier);
     if (audioOutputLabel) await grantSpeakerSelection(gamePage, gameUrl);
     await installAudioOutputRouter(gamePage, audioOutputLabel);
