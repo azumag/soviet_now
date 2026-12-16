@@ -10,6 +10,16 @@ export function installAnimationFrameLimit(cfg) {
   const clearTimerHandle = typeof window.clearTimeout === 'function'
     ? (handle) => window.clearTimeout(handle)
     : (handle) => clearTimeout(handle);
+  const wallNow = () => {
+    if (window.performance && typeof window.performance.now === 'function') {
+      return window.performance.now();
+    }
+    if (typeof performance !== 'undefined' && performance
+        && typeof performance.now === 'function') {
+      return performance.now();
+    }
+    return Date.now();
+  };
   const callbacks = new Map();
   const intervalMs = 1000 / cfg.renderFps;
   // Let a setTimeout wake us just before the next render deadline and use the
@@ -26,6 +36,7 @@ export function installAnimationFrameLimit(cfg) {
   let timerKind = '';
   let nextRenderAt = Number.NEGATIVE_INFINITY;
   let lastTimestamp = Number.NaN;
+  let pumpStartedAt = Number.NaN;
   let statsStartedAt = 0;
   let statsFrames = 0;
   window.__sorenRenderStats = {
@@ -71,6 +82,7 @@ export function installAnimationFrameLimit(cfg) {
     // interval after an alternate-game pause.
     nextRenderAt = Number.NEGATIVE_INFINITY;
     lastTimestamp = Number.NaN;
+    pumpStartedAt = Number.NaN;
     if (nativeHandle === 0 && callbacks.size > 0) {
       nativeHandle = nativeRequestAnimationFrame(pump);
     }
@@ -87,7 +99,10 @@ export function installAnimationFrameLimit(cfg) {
       nativeHandle = nativeRequestAnimationFrame(pump);
       return;
     }
-    const remainingMs = nextRenderAt - lastTimestamp;
+    const elapsedMs = Number.isFinite(pumpStartedAt)
+      ? Math.max(0, wallNow() - pumpStartedAt)
+      : 0;
+    const remainingMs = nextRenderAt - lastTimestamp - elapsedMs;
     if (remainingMs > LEAD_MS) {
       timerKind = 'frame';
       timerHandle = setTimer(() => {
@@ -108,11 +123,16 @@ export function installAnimationFrameLimit(cfg) {
   const pump = (timestamp) => {
     nativeHandle = 0;
     lastTimestamp = timestamp;
+    pumpStartedAt = wallNow();
     if (window.__sorenRenderPaused) {
       // Keep Unity's pending callback queued while an alternate game owns the
       // shared stream stage. Lifecycle freeze alone does not stop WebGL work
       // under Xvfb/SwiftShader.
       schedulePausePoll();
+      if (callbacks.size === 0) {
+        lastTimestamp = Number.NaN;
+        pumpStartedAt = Number.NaN;
+      }
       return;
     }
     if (!Number.isFinite(nextRenderAt)) nextRenderAt = timestamp;
@@ -143,7 +163,12 @@ export function installAnimationFrameLimit(cfg) {
         try { callback(timestamp); } catch (error) { setTimeout(() => { throw error; }, 0); }
       }
     }
-    if (callbacks.size > 0) scheduleNativePump();
+    if (callbacks.size > 0) {
+      scheduleNativePump();
+    } else {
+      lastTimestamp = Number.NaN;
+      pumpStartedAt = Number.NaN;
+    }
   };
   window.requestAnimationFrame = (callback) => {
     const handle = nextHandle++;
@@ -156,6 +181,8 @@ export function installAnimationFrameLimit(cfg) {
     if (callbacks.size === 0) {
       clearTimer();
       clearNative();
+      lastTimestamp = Number.NaN;
+      pumpStartedAt = Number.NaN;
     }
   };
   window.__sorenRenderLimiterInstalled = true;
