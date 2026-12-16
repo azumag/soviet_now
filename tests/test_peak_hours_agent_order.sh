@@ -228,7 +228,7 @@ unset PEAK_HOURS_TEST_NOW
 		"$RADIO_AGENTS" "$COMMENT_AGENTS" "$PEAK_HOURS_AGENT_PREFERENCE" >"$TMP/config_defaults.out"
 ) 2>/dev/null
 config_got=$(cat "$TMP/config_defaults.out" 2>/dev/null)
-config_expect="10-13,15-19|amd:DeepSeek-V4-Flash|1|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor"
+config_expect="10-13,15-19|amd:DeepSeek-V4-Flash|1|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash|amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor"
 [ "$config_got" = "$config_expect" ] && ok "config.sh defaults wired correctly" || not_ok "config.sh defaults wired correctly (got '$config_got')"
 case "$config_got" in *muse-spark-1.2-contributor-free*|*muse-spark-1.3-contributor-free*) not_ok "deprecated Zen muse free models remain in config defaults" ;; *) ok "deprecated Zen muse free models removed from config defaults" ;; esac
 case "$config_got" in *vercel:*) not_ok "Vercel remains in config defaults (got '$config_got')" ;; *) ok "Vercel removed from config defaults" ;; esac
@@ -281,8 +281,8 @@ common_order=$(printf '%s' "$config_got" | cut -d'|' -f4)
 muse_pos=${common_order%%opencode-go:muse-spark-1.3-contributor*}
 amd_pos=${common_order%%amd:DeepSeek-V4-Flash*}
 case "$common_order" in
-	"amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1-free,"*) ok "muse-ember-1.1-free follows AMD DeepSeek" ;;
-	*) not_ok "muse-ember-1.1-free follows AMD DeepSeek (got '$common_order')" ;;
+	"amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1,"*) ok "muse-ember-1.1 follows AMD DeepSeek" ;;
+	*) not_ok "muse-ember-1.1 follows AMD DeepSeek (got '$common_order')" ;;
 esac
 [ "${#amd_pos}" -lt "${#muse_pos}" ] \
 	&& ok "paid chain: AMD DeepSeek precedes muse" \
