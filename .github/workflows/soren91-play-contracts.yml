@@ -34,9 +34,11 @@ on:
       - 'soren91/critical_turn_screenshots.mjs'
       - 'lib/mute_flag.py'
       - 'lib/mute_flag_reader.mjs'
+      - 'browser_frame_limiter.mjs'
       - 'soviet_local.mjs'
       - 'soren91_control.sh'
       - 'tests/test_soren91_mute_flag.py'
+      - 'tests/test_browser_frame_limiter.mjs'
       - 'tests/test_soren91_*.mjs'
       - 'tests/test_soren91_*.py'
       - 'soren91/package*.json'
@@ -74,9 +76,11 @@ on:
       - 'soren91/critical_turn_screenshots.mjs'
       - 'lib/mute_flag.py'
       - 'lib/mute_flag_reader.mjs'
+      - 'browser_frame_limiter.mjs'
       - 'soviet_local.mjs'
       - 'soren91_control.sh'
       - 'tests/test_soren91_mute_flag.py'
+      - 'tests/test_browser_frame_limiter.mjs'
       - 'tests/test_soren91_*.mjs'
       - 'tests/test_soren91_*.py'
       - 'soren91/package*.json'
@@ -114,6 +118,7 @@ jobs:
           python3 -m py_compile lib/mute_flag.py
           python3 -m py_compile tests/test_soren91_mute_flag.py
           node --check soren91/main.mjs
+          node --check browser_frame_limiter.mjs
           node --check soviet_local.mjs
           node --check lib/mute_flag_reader.mjs
           node --check soren91/realtime_io.mjs
@@ -134,5 +139,6 @@ jobs:
           node --check soren91/critical_turn_screenshots.mjs
       - name: Run play and existing Soren91 regressions
         run: |
+          node --test tests/test_browser_frame_limiter.mjs
           node --test tests/test_soren91_*.mjs
           python3 -m unittest tests.test_soren91_runtime_metrics tests.test_soren91_mute_flag
