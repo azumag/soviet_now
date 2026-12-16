@@ -77,6 +77,7 @@ assert "古いPIDはSoren91所有確認後だけ停止する" grep -q '_soren91_
 assert "Soren91を共通ゲームエリアへ配置する" grep -q 'installDirectGameStage' "$ROOT_DIR/soren91/main.mjs"
 assert "Soren91中は通常ゲーム描画を凍結する" grep -q "setNormalGameLifecycle(browser, 'frozen')" "$ROOT_DIR/soren91/main.mjs"
 assert "Soren91中は通常canvasと描画ループを止めてCPUを間引く" grep -q '__sorenRenderPaused = true' "$ROOT_DIR/soren91/main.mjs"
+assert "Soren91タブ自体も共有ブラウザでrender fpsを制限する" grep -q 'installRenderFrameLimiter(gamePage)' "$ROOT_DIR/soren91/main.mjs"
 assert "音声復帰を実測できれば通常枠を再起動しない" grep -q 'AudioContext running+BlackHole を実測、bridge再起動を省略' "$ROOT_DIR/soren91_control.sh"
 assert "Soren91の既定内部解像度は480x270" grep -q 'SOREN91_VIEWPORT_WIDTH="${SOREN91_VIEWPORT_WIDTH:-480}"' "$ROOT_DIR/core/config.sh"
 assert "公開ゲームからVMローカルoverlayへ直接fetchしない" grep -q 'installInlineDirectBroadcastOverlay' "$ROOT_DIR/soren91/main.mjs"
