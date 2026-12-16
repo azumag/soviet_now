@@ -513,7 +513,7 @@ class TopPanelModeTest(unittest.TestCase):
         # #970: the unified renderer moved to a long-lived module; it must still
         # render the dashboard in-process (no `python3 status_dashboard.py`).
         renderer = (REPO_ROOT / "lib" / "soren_overlay_render.py").read_text()
-        self.assertIn("python3 status_dashboard.py", legacy)
+        self.assertIn("print(status_dashboard.render_dashboard_text())", legacy)
         self.assertIn("from status_dashboard import render_dashboard_text", renderer)
         self.assertIn("stats_raw = normalize_overlay_text(render_dashboard_text())", renderer)
         self.assertNotIn("python3 status_dashboard.py", unified)

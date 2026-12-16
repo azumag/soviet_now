@@ -90,7 +90,7 @@ _overlay_render_args() {
 render_once() {
 	_ensure_overlay_dirs
 	_overlay_render_args
-	_overlay_render_env python3 lib/soren_overlay_render.py once "${_OVERLAY_ARGS[@]}"
+	_overlay_render_env python3 lib/overlay_soren_render_entry.py once "${_OVERLAY_ARGS[@]}"
 	printf 'generated:%s\n' "$out_file"
 }
 
@@ -131,7 +131,7 @@ watch)
 	EVENT_OVERLAY_COMMENT_GEN_STATE="${COMMENT_GEN_STATE_FILE:-tmp/state/.comment_gen_state}" \
 	EVENT_OVERLAY_RADIO_STATE="${RADIO_STATE_FILE:-tmp/state/.radio_state}" \
 	HIDE_STATUS_DASHBOARD_OBSERVER_SECTION=0 \
-	python3 lib/soren_overlay_render.py serve "$interval" "${_OVERLAY_ARGS[@]}" &
+	python3 lib/overlay_soren_render_entry.py serve "$interval" "${_OVERLAY_ARGS[@]}" &
 	_overlay_render_pid=$!
 	trap '_overlay_stop_renderer' TERM INT EXIT
 	wait "$_overlay_render_pid"
