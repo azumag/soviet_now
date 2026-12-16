@@ -17,6 +17,7 @@
 - `game`、`fromTurn`、`toTurn` は既存mainの0始まりターン番号。
 - `endedAtMs` は記録の照合用Unix時刻。経過時間そのものは既存の単調時計で測る。
 - `durationMs` と同一区間の `stageMs`、処理回数 `phaseCalls`、観測回数、HOLD送信回数、errorループ数、固定分類の観測理由。
+- 成功captureの内訳 `captureStageMs`（`geometryBefore` / `screenshot` / `imageValidate` / `geometryAfter`）と、boundedな `observationCaptureRecords`（最大16件、sanitized observation reason / queue transition との対応）。生画像・path・自由文error・state payloadは保存しない。
 - 各試合の最初の投下は始点のみ。試合間待機・次の投下に至らなかった末尾区間は完了サンプルにしない。
 - 完了サンプルは試合をまたいで直近128区間を保持する。`totalSamples` / `evictedSamples` を明示する。再起動で新しいsessionになるため、停止・再起動前に既存スナップショットを正規経路で採取する。
 - 既存の保存先・原子的な0600書込み・保存周期を使用する。追加のデーモン・timer・ネットワーク送信はない。ただしJSON拡大による保存負荷はゼロではない。
@@ -25,7 +26,7 @@
 
 | フィールド | 含むもの |
 |---|---|
-| capture | mainの通常観測の撮影・転送・保存。複数回なら区間内で合算 |
+| capture | mainの通常観測の撮影・転送・保存。複数回なら区間内で合算。内訳は `captureStageMs` の固定4段階で、合計が `capture` より小さい残差はwrapper overheadや欠測として扱う |
 | analyze | 通常観測の画像解析・状態判定とモジュール読込 |
 | ranking | 既存の順位確認ラッパー全体。その中の追加撮影や待機も含む |
 | decide | 戦略読込と判断。HOLD判断後の再判断も合算 |
@@ -59,7 +60,8 @@ node soren91/summarize_drop_profile.mjs --json snapshot-1.json snapshot-2.json
 
 既存の古いJSONに `dropProfile` がなければ終了コード1で未取得扱い。完了区間が0件なら秒数はN/A、終了コード2。欠落・除外数は必ず報告し、欠測を0秒で補わない。
 通常表示はフェーズごとの平均・中央値・95パーセンタイル・最大・構成比・平均呼出し回数に加え、post-send queue transition の件数・確認latency・`advanced`/`same`/`unknown` 集計を示す。これは既存観測から得た非ブロッキング証拠であり、権威あるゲーム受理率ではない。
-JSONには投下ごとの内訳、HOLDあり/なし、試合別、前回投下のターン番号が10未満/以上の集計も含む。後者はmainの投下後順位確認条件と対応する。`queueAdvanceEvidence` も同じ粒度で集計し、`dropAcceptance` を持たない旧区間は unmeasured として数える。壊れた証拠は0件へ補正せず拒否する。
+`captureStageMs` を持つ区間では固定4段階の区間統計、capture内構成比、全体構成比、`capture` 総時間との残差を示す。`observationCaptureRecords` を持つ区間では retained/dropped/観測coverage、queue transition、reasonごとのscreenshot・geometryAfter・capture内訳時間を示す。retained shareは分析可能な観測だけの割合であり、欠測やevicted分を0秒として補わない。
+JSONには投下ごとの内訳、HOLDあり/なし、試合別、前回投下のターン番号が10未満/以上の集計も含む。後者はmainの投下後順位確認条件と対応する。`queueAdvanceEvidence` も同じ粒度で集計し、`dropAcceptance` を持たない旧区間は unmeasured として数える。`captureStageMs` や `observationCaptureRecords` を持たない旧区間も同様に unmeasured として分離し、壊れた証拠・不正な固定分類・重複観測・上限超過・外側capture時間と矛盾する内訳は0件へ補正せず拒否する。
 `latestDropAtMs` を実際の運転時刻と照合する。ファイル更新が新しくても、保持された最後の投下が古いことがある。
 
 ## 本番ベースラインの採取条件
@@ -79,4 +81,4 @@ node --test tests/test_soren91_drop_profile.mjs
 node --test tests/test_soren91_*.mjs
 ```
 
-新規テストでは、投下後順位確認の次区間への帰属、再観測、HOLD、実sleep、重複計上、区間をまたぐmeasure、試合境界、残差、保存上限、秘匿、書込失敗、重複排除、不整合と欠測、読取専用CLIを確認する。
+新規テストでは、投下後順位確認の次区間への帰属、再観測、HOLD、実sleep、重複計上、区間をまたぐmeasure、試合境界、残差、保存上限、秘匿、書込失敗、重複排除、不整合と欠測、capture内訳と観測理由の集計、malformed/non-reconciling capture evidence のfail-closed、読取専用CLIを確認する。
