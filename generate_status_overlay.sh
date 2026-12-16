@@ -37,7 +37,9 @@ render_once() {
 import os
 os.environ['HIDE_STATUS_DASHBOARD_OBSERVER_SECTION'] = '1'
 import status_dashboard
+from lib.overlay_docich_corner_bridge import install_docich_corner_bridge
 from lib.overlay_machine_rows import install_machine_row_preservation
+install_docich_corner_bridge(status_dashboard)
 install_machine_row_preservation(status_dashboard)
 print(status_dashboard.render_dashboard_text())
 PYRENDER

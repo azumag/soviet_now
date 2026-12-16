@@ -57,6 +57,7 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             "generate_soren_overlay.sh",
             "lib/soren_overlay_render.py",
             "lib/overlay_soren_render_entry.py",
+            "lib/overlay_docich_corner_bridge.py",
             "lib/overlay_machine_rows.py",
             "status_dashboard.py",
             "viewer_chat_monitor.sh",
