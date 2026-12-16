@@ -62,8 +62,8 @@ class SorenOverlayIdleCpuContracts(unittest.TestCase):
         """#970: no per-tick interpreter/heredoc, no shell `sleep` child."""
         text = GEN.read_text(encoding="utf-8")
         self.assertNotIn("<<'PY'", text)
-        self.assertIn('python3 lib/soren_overlay_render.py serve "$interval"', text)
-        self.assertIn('python3 lib/soren_overlay_render.py once "${_OVERLAY_ARGS[@]}"', text)
+        self.assertIn('python3 lib/overlay_soren_render_entry.py serve "$interval"', text)
+        self.assertIn('python3 lib/overlay_soren_render_entry.py once "${_OVERLAY_ARGS[@]}"', text)
         self.assertNotIn('sleep "$interval"', text)
         # The supervised worker cmdline must stay `generate_soren_overlay.sh watch`.
         start_all = (ROOT / "start_all.sh").read_text(encoding="utf-8")
@@ -78,7 +78,7 @@ class SorenOverlayIdleCpuContracts(unittest.TestCase):
         watch = GEN.read_text(encoding="utf-8").split("watch)", 1)[1].split("start)", 1)[0]
         # Background the interpreter itself (no helper-function subshell) and
         # record its PID so the trap can stop it.
-        self.assertIn("python3 lib/soren_overlay_render.py serve", watch)
+        self.assertIn("python3 lib/overlay_soren_render_entry.py serve", watch)
         self.assertIn("_overlay_render_pid=$!", watch)
         self.assertIn("trap '_overlay_stop_renderer' TERM INT EXIT", watch)
         self.assertIn('wait "$_overlay_render_pid"', watch)

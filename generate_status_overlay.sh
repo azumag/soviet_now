@@ -33,7 +33,15 @@ tmux_session="soren_status_overlay"
 render_once() {
 	mkdir -p "$(dirname "$out_file")"
 	local raw=""
-	raw=$(HIDE_STATUS_DASHBOARD_OBSERVER_SECTION=1 python3 status_dashboard.py 2>/dev/null || true)
+	raw=$(python3 - <<'PYRENDER' 2>/dev/null || true
+import os
+os.environ['HIDE_STATUS_DASHBOARD_OBSERVER_SECTION'] = '1'
+import status_dashboard
+from lib.overlay_machine_rows import install_machine_row_preservation
+install_machine_row_preservation(status_dashboard)
+print(status_dashboard.render_dashboard_text())
+PYRENDER
+)
 	STATUS_OVERLAY_RAW="$raw" python3 - "$out_file" "$width" "$height" <<'PY'
 import html
 import os

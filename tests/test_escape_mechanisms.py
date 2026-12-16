@@ -8404,7 +8404,7 @@ class TestImproveOverlay(unittest.TestCase):
         self.assertIn('STATUS_OVERLAY_OBS_TRANSFORM_ENABLED:-1', config)
         self.assertIn('STATUS_OVERLAY_WIDTH="${STATUS_OVERLAY_WIDTH:-560}"', config)
         self.assertIn('STATUS_OVERLAY_HEIGHT="${STATUS_OVERLAY_HEIGHT:-820}"', config)
-        self.assertIn("python3 status_dashboard.py", overlay)
+        self.assertIn("print(status_dashboard.render_dashboard_text())", overlay)
         self.assertIn("[ -f .env ] && set -a && . ./.env && set +a", overlay)
         self.assertIn("ansi_to_html", overlay)
         self.assertIn("STATUS_OVERLAY_RAW", overlay)
