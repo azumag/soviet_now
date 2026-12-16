@@ -6,9 +6,15 @@ import { installAnimationFrameLimit } from '../browser_frame_limiter.mjs';
 
 function fakeBrowserWindow() {
   let nextNativeHandle = 1;
+  let nextTimerId = 1;
+  let now = 0;
   const nativeCallbacks = new Map();
+  const timers = new Map();
+  let nativeRequestCount = 0;
+  let nativeFrameCount = 0;
   const fakeWindow = {
     requestAnimationFrame(callback) {
+      nativeRequestCount += 1;
       const handle = nextNativeHandle++;
       nativeCallbacks.set(handle, callback);
       return handle;
@@ -16,23 +22,69 @@ function fakeBrowserWindow() {
     cancelAnimationFrame(handle) {
       nativeCallbacks.delete(handle);
     },
+    setTimeout(callback, delay) {
+      const id = nextTimerId++;
+      const ms = Math.max(0, Number(delay) || 0);
+      timers.set(id, { at: now + ms, callback });
+      return id;
+    },
+    clearTimeout(handle) {
+      timers.delete(handle);
+    },
   };
+  function runDueTimers(limit) {
+    for (;;) {
+      let nextId = null;
+      let nextTimer = null;
+      for (const [id, timer] of timers) {
+        if (timer.at > limit) continue;
+        if (!nextTimer || timer.at < nextTimer.at || (timer.at === nextTimer.at && id < nextId)) {
+          nextId = id;
+          nextTimer = timer;
+        }
+      }
+      if (!nextTimer) break;
+      timers.delete(nextId);
+      now = nextTimer.at;
+      nextTimer.callback();
+    }
+  }
   return {
     fakeWindow,
-    runNativeFrame(timestamp) {
-      const ready = [...nativeCallbacks.values()];
-      nativeCallbacks.clear();
-      for (const callback of ready) callback(timestamp);
+    get nativeRequestCount() {
+      return nativeRequestCount;
+    },
+    get nativeFrameCount() {
+      return nativeFrameCount;
     },
     pendingNativeFrames: () => nativeCallbacks.size,
+    pendingTimers: () => timers.size,
+    runNativeFrame(timestamp) {
+      runDueTimers(timestamp);
+      now = timestamp;
+      const ready = [...nativeCallbacks.values()];
+      nativeCallbacks.clear();
+      if (ready.length > 0) nativeFrameCount += 1;
+      for (const callback of ready) callback(timestamp);
+    },
   };
 }
 
-test('30fps limiter batches callbacks and releases the other native frames', () => {
+function withFakeWindow(fn) {
   const savedWindow = globalThis.window;
   const browser = fakeBrowserWindow();
   globalThis.window = browser.fakeWindow;
   try {
+    return fn(browser);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
+}
+
+
+test('30fps limiter batches callbacks and releases the other native frames', () => {
+  withFakeWindow((browser) => {
     installAnimationFrameLimit({ renderFps: 30 });
     const renderedAt = [];
     const loop = (timestamp) => {
@@ -52,17 +104,12 @@ test('30fps limiter batches callbacks and releases the other native frames', () 
     assert.equal(window.__sorenRenderStats.limitedToFps, 30);
     assert.ok(window.__sorenRenderStats.measuredFps >= 29);
     assert.ok(window.__sorenRenderStats.measuredFps <= 31);
-  } finally {
-    if (savedWindow === undefined) delete globalThis.window;
-    else globalThis.window = savedWindow;
-  }
+    assert.ok(browser.nativeRequestCount < browser.nativeFrameCount + 10);
+  });
 });
 
-test('30fps limiter carries its deadline on a 100Hz Xvfb cadence', () => {
-  const savedWindow = globalThis.window;
-  const browser = fakeBrowserWindow();
-  globalThis.window = browser.fakeWindow;
-  try {
+test('30fps limiter carries its deadline on a 100Hz Xvfb cadence while cutting native rAF requests', () => {
+  withFakeWindow((browser) => {
     installAnimationFrameLimit({ renderFps: 30 });
     const renderedAt = [];
     const loop = (timestamp) => {
@@ -71,54 +118,192 @@ test('30fps limiter carries its deadline on a 100Hz Xvfb cadence', () => {
     };
     window.requestAnimationFrame(loop);
 
+    let nativeTicks = 0;
     for (let timestamp = 100; timestamp <= 2200; timestamp += 10) {
       browser.runNativeFrame(timestamp);
+      nativeTicks += 1;
     }
 
     assert.ok(renderedAt.length >= 62 && renderedAt.length <= 65, `frames=${renderedAt.length}`);
     assert.equal(window.__sorenRenderStats.limitedToFps, 30);
     assert.ok(window.__sorenRenderStats.measuredFps >= 29);
     assert.ok(window.__sorenRenderStats.measuredFps <= 31);
-  } finally {
-    if (savedWindow === undefined) delete globalThis.window;
-    else globalThis.window = savedWindow;
-  }
+    const legacyRequests = nativeTicks;
+    const legacyWasted = Math.max(0, legacyRequests - renderedAt.length);
+    assert.ok(browser.nativeRequestCount < nativeTicks * 0.75,
+      `nativeRequests=${browser.nativeRequestCount} nativeTicks=${nativeTicks}`);
+    assert.ok(browser.nativeRequestCount - renderedAt.length < legacyWasted * 0.6,
+      `wasted=${browser.nativeRequestCount - renderedAt.length} legacyWasted=${legacyWasted}`);
+  });
+});
+
+test('20fps limiter keeps 20fps on a 100Hz Xvfb cadence while cutting native rAF requests', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 20 });
+    const renderedAt = [];
+    const loop = (timestamp) => {
+      renderedAt.push(timestamp);
+      if (timestamp < 4100) window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+
+    let nativeTicks = 0;
+    for (let timestamp = 100; timestamp <= 4100; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+      nativeTicks += 1;
+    }
+
+    assert.ok(renderedAt.length >= 79 && renderedAt.length <= 83, `frames=${renderedAt.length}`);
+    for (let index = 1; index < renderedAt.length; index += 1) {
+      assert.ok(renderedAt[index] - renderedAt[index - 1] >= 49.8,
+        `interval=${renderedAt[index] - renderedAt[index - 1]}`);
+    }
+    assert.equal(window.__sorenRenderStats.limitedToFps, 20);
+    assert.ok(window.__sorenRenderStats.measuredFps >= 19);
+    assert.ok(window.__sorenRenderStats.measuredFps <= 21);
+    const legacyWasted = Math.max(0, nativeTicks - renderedAt.length);
+    assert.ok(browser.nativeRequestCount < nativeTicks * 0.55,
+      `nativeRequests=${browser.nativeRequestCount} nativeTicks=${nativeTicks}`);
+    assert.ok(browser.nativeRequestCount - renderedAt.length < legacyWasted * 0.4,
+      `wasted=${browser.nativeRequestCount - renderedAt.length} legacyWasted=${legacyWasted}`);
+  });
 });
 
 test('cancelling the last callback cancels the native frame too', () => {
-  const savedWindow = globalThis.window;
-  const browser = fakeBrowserWindow();
-  globalThis.window = browser.fakeWindow;
-  try {
+  withFakeWindow((browser) => {
     installAnimationFrameLimit({ renderFps: 30 });
     const handle = window.requestAnimationFrame(() => assert.fail('cancelled callback ran'));
     assert.equal(browser.pendingNativeFrames(), 1);
+    assert.equal(browser.pendingTimers(), 0);
     window.cancelAnimationFrame(handle);
     assert.equal(browser.pendingNativeFrames(), 0);
+    assert.equal(browser.pendingTimers(), 0);
+    const requestsBefore = browser.nativeRequestCount;
     browser.runNativeFrame(100);
-  } finally {
-    if (savedWindow === undefined) delete globalThis.window;
-    else globalThis.window = savedWindow;
-  }
+    assert.equal(browser.nativeRequestCount, requestsBefore);
+  });
 });
 
-test('alternate-game pause retains the Unity callback without dispatching it', () => {
-  const savedWindow = globalThis.window;
-  const browser = fakeBrowserWindow();
-  globalThis.window = browser.fakeWindow;
-  try {
+test('cancelling the last callback clears a pending delay timer', () => {
+  withFakeWindow((browser) => {
     installAnimationFrameLimit({ renderFps: 30 });
     let calls = 0;
-    window.__sorenRenderPaused = true;
-    window.requestAnimationFrame(() => { calls += 1; });
+    let handle = 0;
+    const loop = () => {
+      calls += 1;
+      handle = window.requestAnimationFrame(loop);
+    };
+    handle = window.requestAnimationFrame(loop);
     browser.runNativeFrame(100);
-    browser.runNativeFrame(140);
-    assert.equal(calls, 0);
-    window.__sorenRenderPaused = false;
-    browser.runNativeFrame(180);
     assert.equal(calls, 1);
-  } finally {
-    if (savedWindow === undefined) delete globalThis.window;
-    else globalThis.window = savedWindow;
-  }
+    assert.equal(browser.pendingTimers(), 1);
+    assert.equal(browser.pendingNativeFrames(), 0);
+
+    window.cancelAnimationFrame(handle);
+    assert.equal(browser.pendingTimers(), 0);
+    assert.equal(browser.pendingNativeFrames(), 0);
+    const requestsBefore = browser.nativeRequestCount;
+    for (let timestamp = 110; timestamp <= 500; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+    }
+    assert.equal(calls, 1);
+    assert.equal(browser.nativeRequestCount, requestsBefore);
+  });
+});
+
+test('alternate-game pause parks native rAF and resumes queued callbacks', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 30 });
+    let calls = 0;
+    const loop = () => {
+      calls += 1;
+      window.requestAnimationFrame(loop);
+    };
+    window.__sorenRenderPaused = true;
+    window.requestAnimationFrame(loop);
+    assert.equal(browser.pendingNativeFrames(), 0);
+    assert.equal(browser.pendingTimers(), 1);
+    const requestsWhilePaused = browser.nativeRequestCount;
+    for (let timestamp = 100; timestamp <= 450; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+    }
+    assert.equal(calls, 0);
+    assert.equal(browser.nativeRequestCount, requestsWhilePaused);
+    assert.equal(browser.pendingNativeFrames(), 0);
+
+    window.__sorenRenderPaused = false;
+    browser.runNativeFrame(500);
+    assert.equal(calls, 1);
+    assert.equal(browser.nativeRequestCount, requestsWhilePaused + 1);
+  });
+});
+
+test('cancelling the last callback clears a pending pause poll timer', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 30 });
+    window.__sorenRenderPaused = true;
+    const handle = window.requestAnimationFrame(() => assert.fail('cancelled callback ran'));
+    assert.equal(browser.pendingNativeFrames(), 0);
+    assert.equal(browser.pendingTimers(), 1);
+    window.cancelAnimationFrame(handle);
+    assert.equal(browser.pendingNativeFrames(), 0);
+    assert.equal(browser.pendingTimers(), 0);
+    const requestsBefore = browser.nativeRequestCount;
+    for (let timestamp = 100; timestamp <= 300; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+    }
+    assert.equal(browser.nativeRequestCount, requestsBefore);
+  });
+});
+
+test('pause set during an active loop stops native rAF until resume', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 30 });
+    let calls = 0;
+    const loop = () => {
+      calls += 1;
+      window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+    browser.runNativeFrame(100);
+    assert.equal(calls, 1);
+    assert.equal(browser.pendingTimers(), 1);
+
+    window.__sorenRenderPaused = true;
+    const requestsBefore = browser.nativeRequestCount;
+    for (let timestamp = 110; timestamp <= 300; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+    }
+    assert.equal(calls, 1);
+    assert.equal(browser.nativeRequestCount, requestsBefore);
+    assert.equal(browser.pendingNativeFrames(), 0);
+
+    window.__sorenRenderPaused = false;
+    browser.runNativeFrame(330);
+    assert.equal(calls, 2);
+  });
+});
+
+test('resuming after a stall dispatches one frame without a catch-up burst', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 30 });
+    let calls = 0;
+    const loop = () => {
+      calls += 1;
+      window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+    for (let timestamp = 100; timestamp <= 1000; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+    }
+    const beforeStall = calls;
+    browser.runNativeFrame(2000);
+    assert.equal(calls - beforeStall, 1);
+    for (let timestamp = 2010; timestamp <= 2100; timestamp += 10) {
+      const before = calls;
+      browser.runNativeFrame(timestamp);
+      assert.ok(calls - before <= 1);
+    }
+    assert.ok(calls - beforeStall <= 5);
+  });
 });

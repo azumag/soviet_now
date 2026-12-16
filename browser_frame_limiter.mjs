@@ -4,11 +4,28 @@ export function installAnimationFrameLimit(cfg) {
   if (!cfg || cfg.renderFps <= 0 || window.__sorenRenderLimiterInstalled) return;
   const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
   const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  const setTimer = typeof window.setTimeout === 'function'
+    ? (callback, delay) => window.setTimeout(callback, delay)
+    : (callback, delay) => setTimeout(callback, delay);
+  const clearTimerHandle = typeof window.clearTimeout === 'function'
+    ? (handle) => window.clearTimeout(handle)
+    : (handle) => clearTimeout(handle);
   const callbacks = new Map();
   const intervalMs = 1000 / cfg.renderFps;
+  // Let a setTimeout wake us just before the next render deadline and use the
+  // native rAF only for the final alignment. One native frame at Xvfb's ~100Hz
+  // cadence is 10ms; 12ms leaves one frame of margin without spinning every
+  // native frame while waiting for a 30/20 fps deadline.
+  const LEAD_MS = 12;
+  // While an alternate game owns the shared stage, keep the queued Unity
+  // callback dormant and check only at a low frequency for the pause release.
+  const PAUSE_POLL_MS = 100;
   let nextHandle = 1;
   let nativeHandle = 0;
+  let timerHandle = null;
+  let timerKind = '';
   let nextRenderAt = Number.NEGATIVE_INFINITY;
+  let lastTimestamp = Number.NaN;
   let statsStartedAt = 0;
   let statsFrames = 0;
   window.__sorenRenderStats = {
@@ -16,19 +33,89 @@ export function installAnimationFrameLimit(cfg) {
     measuredFps: 0,
     lastFrameAt: 0,
   };
+
+  const clearTimer = () => {
+    if (timerHandle !== null) {
+      clearTimerHandle(timerHandle);
+      timerHandle = null;
+    }
+    timerKind = '';
+  };
+
+  const clearNative = () => {
+    if (nativeHandle !== 0) {
+      nativeCancelAnimationFrame(nativeHandle);
+      nativeHandle = 0;
+    }
+  };
+
+  const schedulePausePoll = () => {
+    clearNative();
+    if (callbacks.size === 0) return;
+    if (timerKind === 'pause' && timerHandle !== null) return;
+    clearTimer();
+    timerKind = 'pause';
+    timerHandle = setTimer(pausePoll, PAUSE_POLL_MS);
+  };
+
+  const pausePoll = () => {
+    timerHandle = null;
+    timerKind = '';
+    if (callbacks.size === 0) return;
+    if (window.__sorenRenderPaused) {
+      schedulePausePoll();
+      return;
+    }
+    // Discard the old deadline and resume the queued Unity callback on the
+    // next native frame instead of making the game wait out an artificial
+    // interval after an alternate-game pause.
+    nextRenderAt = Number.NEGATIVE_INFINITY;
+    lastTimestamp = Number.NaN;
+    if (nativeHandle === 0 && callbacks.size > 0) {
+      nativeHandle = nativeRequestAnimationFrame(pump);
+    }
+  };
+
+  const scheduleNativePump = () => {
+    if (callbacks.size === 0) return;
+    if (window.__sorenRenderPaused) {
+      schedulePausePoll();
+      return;
+    }
+    if (nativeHandle !== 0 || timerHandle !== null) return;
+    if (!Number.isFinite(nextRenderAt) || !Number.isFinite(lastTimestamp)) {
+      nativeHandle = nativeRequestAnimationFrame(pump);
+      return;
+    }
+    const remainingMs = nextRenderAt - lastTimestamp;
+    if (remainingMs > LEAD_MS) {
+      timerKind = 'frame';
+      timerHandle = setTimer(() => {
+        timerHandle = null;
+        timerKind = '';
+        if (callbacks.size === 0 || nativeHandle !== 0) return;
+        if (window.__sorenRenderPaused) {
+          schedulePausePoll();
+          return;
+        }
+        nativeHandle = nativeRequestAnimationFrame(pump);
+      }, Math.max(1, Math.floor(remainingMs - LEAD_MS)));
+      return;
+    }
+    nativeHandle = nativeRequestAnimationFrame(pump);
+  };
+
   const pump = (timestamp) => {
     nativeHandle = 0;
-    if (!Number.isFinite(nextRenderAt)) nextRenderAt = timestamp;
+    lastTimestamp = timestamp;
     if (window.__sorenRenderPaused) {
       // Keep Unity's pending callback queued while an alternate game owns the
       // shared stream stage. Lifecycle freeze alone does not stop WebGL work
       // under Xvfb/SwiftShader.
-      nextRenderAt = timestamp + intervalMs;
-      if (callbacks.size > 0 && !nativeHandle) {
-        nativeHandle = nativeRequestAnimationFrame(pump);
-      }
+      schedulePausePoll();
       return;
     }
+    if (!Number.isFinite(nextRenderAt)) nextRenderAt = timestamp;
     if (timestamp + 0.5 >= nextRenderAt) {
       // Advance the accumulated deadline instead of restarting the interval at
       // the native frame timestamp.  On Xvfb the native RAF cadence can be
@@ -56,21 +143,19 @@ export function installAnimationFrameLimit(cfg) {
         try { callback(timestamp); } catch (error) { setTimeout(() => { throw error; }, 0); }
       }
     }
-    if (callbacks.size > 0 && !nativeHandle) {
-      nativeHandle = nativeRequestAnimationFrame(pump);
-    }
+    if (callbacks.size > 0) scheduleNativePump();
   };
   window.requestAnimationFrame = (callback) => {
     const handle = nextHandle++;
     callbacks.set(handle, callback);
-    if (!nativeHandle) nativeHandle = nativeRequestAnimationFrame(pump);
+    scheduleNativePump();
     return handle;
   };
   window.cancelAnimationFrame = (handle) => {
     callbacks.delete(handle);
-    if (callbacks.size === 0 && nativeHandle) {
-      nativeCancelAnimationFrame(nativeHandle);
-      nativeHandle = 0;
+    if (callbacks.size === 0) {
+      clearTimer();
+      clearNative();
     }
   };
   window.__sorenRenderLimiterInstalled = true;
