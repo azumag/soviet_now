@@ -31,6 +31,9 @@ function fakeBrowserWindow() {
     clearTimeout(handle) {
       timers.delete(handle);
     },
+    performance: {
+      now: () => now,
+    },
   };
   function runDueTimers(limit) {
     for (;;) {
@@ -59,9 +62,13 @@ function fakeBrowserWindow() {
     },
     pendingNativeFrames: () => nativeCallbacks.size,
     pendingTimers: () => timers.size,
+    advanceClock(ms) {
+      now += Number(ms) || 0;
+      return now;
+    },
     runNativeFrame(timestamp) {
       runDueTimers(timestamp);
-      now = timestamp;
+      now = Math.max(now, timestamp);
       const ready = [...nativeCallbacks.values()];
       nativeCallbacks.clear();
       if (ready.length > 0) nativeFrameCount += 1;
@@ -208,6 +215,12 @@ test('cancelling the last callback clears a pending delay timer', () => {
     }
     assert.equal(calls, 1);
     assert.equal(browser.nativeRequestCount, requestsBefore);
+
+    browser.advanceClock(5000);
+    browser.runNativeFrame(5600);
+    window.requestAnimationFrame(() => {});
+    assert.equal(browser.pendingTimers(), 0);
+    assert.equal(browser.pendingNativeFrames(), 1);
   });
 });
 
@@ -305,5 +318,74 @@ test('resuming after a stall dispatches one frame without a catch-up burst', () 
       assert.ok(calls - before <= 1);
     }
     assert.ok(calls - beforeStall <= 5);
+  });
+});
+
+test('20fps limiter subtracts heavy synchronous callback work from the timer wait', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 20 });
+    const renderedAt = [];
+    const loop = (timestamp) => {
+      renderedAt.push(timestamp);
+      browser.advanceClock(20);
+      if (timestamp < 4100) window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+
+    let nativeTicks = 0;
+    for (let timestamp = 100; timestamp <= 4100; timestamp += 10) {
+      browser.runNativeFrame(timestamp);
+      nativeTicks += 1;
+    }
+
+    assert.ok(renderedAt.length >= 79 && renderedAt.length <= 83, `frames=${renderedAt.length}`);
+    assert.ok(window.__sorenRenderStats.measuredFps >= 19);
+    assert.ok(window.__sorenRenderStats.measuredFps <= 21);
+    const legacyWasted = Math.max(0, nativeTicks - renderedAt.length);
+    assert.ok(browser.nativeRequestCount < nativeTicks * 0.55,
+      `nativeRequests=${browser.nativeRequestCount} nativeTicks=${nativeTicks}`);
+    assert.ok(browser.nativeRequestCount - renderedAt.length < legacyWasted * 0.4,
+      `wasted=${browser.nativeRequestCount - renderedAt.length} legacyWasted=${legacyWasted}`);
+  });
+});
+
+test('20fps limiter schedules the next native rAF directly when callback work reaches the lead margin', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 20 });
+    const renderedAt = [];
+    const loop = (timestamp) => {
+      renderedAt.push(timestamp);
+      browser.advanceClock(42);
+      if (timestamp < 110) window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+
+    browser.runNativeFrame(100);
+
+    assert.deepEqual(renderedAt, [100]);
+    assert.equal(browser.pendingTimers(), 0);
+    assert.equal(browser.pendingNativeFrames(), 1);
+  });
+});
+
+test('idle callbacks reset timestamp state so the next request does not wait for an old deadline', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 20 });
+    let calls = 0;
+    window.requestAnimationFrame(() => {
+      calls += 1;
+    });
+    browser.runNativeFrame(100);
+    assert.equal(calls, 1);
+    assert.equal(browser.pendingTimers(), 0);
+    assert.equal(browser.pendingNativeFrames(), 0);
+
+    browser.advanceClock(5000);
+    browser.runNativeFrame(5100);
+    window.requestAnimationFrame(() => {
+      calls += 1;
+    });
+    assert.equal(browser.pendingTimers(), 0);
+    assert.equal(browser.pendingNativeFrames(), 1);
   });
 });
