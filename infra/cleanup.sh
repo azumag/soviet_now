@@ -108,6 +108,18 @@ cleanup_tmp_files() {
 	# --- AI dispatch デバッグログ: 2日より古いものを削除 ---
 	[ -d "${TMP_DEBUG_DIR:-tmp/debug}/ai_dispatch" ] && find "${TMP_DEBUG_DIR:-tmp/debug}/ai_dispatch" -type f -mtime +2 -delete 2>/dev/null
 
+	# --- ai_stats JSONL: 保持期間超過を削除 (docich#3110 残件) ---
+	# 日次 JSONL は1件あたり小さいが retention が無く長期蓄積する。
+	# ENOSPC 相関や障害調査に足る期間 (既定14日) だけ残して bounded にする。
+	# 保持日数が正の整数でない場合は fail-closed で何も削除しない。
+	local _ai_stats_days="${AI_STATS_RETENTION_DAYS:-14}"
+	case "$_ai_stats_days" in
+		''|*[!0-9]*) _ai_stats_days="" ;;
+	esac
+	if [ -n "$_ai_stats_days" ] && [ "$_ai_stats_days" -gt 0 ] && [ -d "${TMP_STATE_DIR:-tmp/state}/ai_stats" ]; then
+		find "${TMP_STATE_DIR:-tmp/state}/ai_stats" -type f -name '*.jsonl' -mtime "+${_ai_stats_days}" -delete 2>/dev/null
+	fi
+
 	# --- ラジオWebグラウンディングキャッシュ: TTL 6時間なので1日より古いものを削除 ---
 	[ -d "tmp/.radio_grounding_cache" ] && find "tmp/.radio_grounding_cache" -type f -mtime +1 -delete 2>/dev/null
 	[ -d "tmp/cache/radio_grounding" ] && find "tmp/cache/radio_grounding" -type f -mtime +1 -delete 2>/dev/null
