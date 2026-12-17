@@ -26,6 +26,12 @@ function reasonCategory(decision) {
   return head || 'unknown';
 }
 
+function escapeKind(category) {
+  if (category === 'recognition-hold-fallback') return 'recognition';
+  if (category === 'board-moving-escape' || category.startsWith('board-moving-escape:')) return 'board-moving';
+  return null;
+}
+
 function percentile(sorted, value) {
   if (!sorted.length) return null;
   return sorted[Math.ceil(sorted.length * value) - 1];
@@ -90,6 +96,8 @@ export function summarizeGame(rows, summary = null) {
   const states = {};
   let moves = 0;
   let escapes = 0;
+  let recognitionEscapes = 0;
+  let boardMovingEscapes = 0;
   let terminalEscapes = 0;
   let risk2 = 0;
   let holds = 0;
@@ -132,10 +140,13 @@ export function summarizeGame(rows, summary = null) {
     }
     const category = reasonCategory(decision);
     reasons[category] = (reasons[category] ?? 0) + 1;
-    const escape = category === 'recognition-hold-fallback';
+    const escapeType = escapeKind(category);
+    const escape = escapeType !== null;
     const move = !escape && Number.isFinite(decision.x);
     if (escape) {
       escapes += 1;
+      if (escapeType === 'recognition') recognitionEscapes += 1;
+      if (escapeType === 'board-moving') boardMovingEscapes += 1;
       if (state.lossOverlay === true) terminalEscapes += 1;
     } else if (move) {
       moves += 1;
@@ -160,6 +171,8 @@ export function summarizeGame(rows, summary = null) {
     turns: rows.length,
     moves,
     escapes,
+    recognitionEscapes,
+    boardMovingEscapes,
     terminalEscapes,
     risk2,
     holds,
@@ -238,11 +251,11 @@ function coverageFor(games) {
 export function summarizeGames(games) {
   const ranks = games.map(game => game.rank).filter(Number.isSafeInteger).sort((a, b) => a - b);
   const totals = games.reduce((acc, game) => {
-    for (const key of ['turns', 'moves', 'escapes', 'terminalEscapes', 'risk2', 'holds', 'canHoldFalseRows', 'lossOverlayFrames']) {
+    for (const key of ['turns', 'moves', 'escapes', 'recognitionEscapes', 'boardMovingEscapes', 'terminalEscapes', 'risk2', 'holds', 'canHoldFalseRows', 'lossOverlayFrames']) {
       acc[key] += game[key];
     }
     return acc;
-  }, { turns: 0, moves: 0, escapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, canHoldFalseRows: 0, lossOverlayFrames: 0 });
+  }, { turns: 0, moves: 0, escapes: 0, recognitionEscapes: 0, boardMovingEscapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, canHoldFalseRows: 0, lossOverlayFrames: 0 });
   const detectionStats = games.reduce((acc, game) => mergeDetectionStats(acc, game.detectionStats), {});
   const typeEvidenceStats = games.reduce((acc, game) => mergeTypeEvidenceStats(acc, game.typeEvidenceStats), {});
   const typeEvidence = games.reduce((acc, game) => {
@@ -391,6 +404,7 @@ function formatTable(result) {
   lines.push(`coverage_abandoned=${formatCoverage(result.historyCoverage?.abandoned)}`);
   lines.push(`games=${result.games} abandoned=${result.abandonedGames.length} rank_p50=${result.rankP50 ?? 'n/a'} turns=${t.turns} `
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
+    + `recognition_escapes=${t.recognitionEscapes} board_moving_escapes=${t.boardMovingEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
     + `can_hold_false_rows=${t.canHoldFalseRows} hold_proxy_rate=${result.holdProxyRate} `
     + `median_interval_ms=${result.medianDropIntervalMs ?? 'n/a'} `
