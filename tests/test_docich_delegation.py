@@ -242,6 +242,57 @@ class PythonDelegationTests(unittest.TestCase):
             self.assertEqual(fence_result.stdout, "")
 
 
+class ResolverSubdirTests(unittest.TestCase):
+    def test_custom_subdir_selects_helper_below_alternate_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            target = docich / "lib" / "nested" / "normalize_speech_text.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("# custom helper\n", encoding="utf-8")
+            local_file = ROOT / "lib" / "normalize_speech_text.py"
+            for subdir in (("lib", "nested"),):
+                with self.subTest(subdir=subdir):
+                    self.assertEqual(
+                        queue_helper.resolve_docich_helper(
+                            local_file.name,
+                            local_file=local_file,
+                            env={"DOCICH_ROOT": str(docich)},
+                            subdir=subdir,
+                        ),
+                        target.resolve(),
+                    )
+
+    def test_invalid_subdir_values_fail_open(self):
+        local_file = ROOT / "lib" / "normalize_speech_text.py"
+        invalid_subdirs = [
+            (),
+            ("",),
+            (".",),
+            ("..",),
+            ("a/b",),
+            ("a\\b",),
+            ("/tmp",),
+            ("\0",),
+            ["lib"],
+            ("lib", 1),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            target = docich / "lib" / local_file.name
+            target.parent.mkdir(parents=True)
+            target.write_text("# helper\n", encoding="utf-8")
+            for subdir in invalid_subdirs:
+                with self.subTest(subdir=repr(subdir)):
+                    self.assertIsNone(
+                        queue_helper.resolve_docich_helper(
+                            local_file.name,
+                            local_file=local_file,
+                            env={"DOCICH_ROOT": str(docich)},
+                            subdir=subdir,
+                        )
+                    )
+
+
 class ShellDelegationTests(unittest.TestCase):
     def test_shell_queue_prefers_valid_docich_and_preserves_source_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

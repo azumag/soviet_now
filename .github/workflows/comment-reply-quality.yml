@@ -26,6 +26,17 @@ on:
       - 'tests/test_outbound_queue_youtube_split.py'
       - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
+      - 'voicevox_tts.sh'
+      - 'google_tts.sh'
+      - 'coeiroink_tts.sh'
+      - 'english_tts.sh'
+      - 'bilingual_comment_tts.sh'
+      - 'enqueue_audio_trigger.sh'
+      - 'workers/audio_worker.sh'
+      - 'lib/closed_captions.sh'
+      - 'lib/poll_wait.sh'
+      - 'lib/normalize_speech_text.py'
+      - 'tests/test_docich_audio_delegation.py'
       - 'tests/test_runtime_audio_fence.py'
       - 'tests/test_comment*'
       - 'tests/test_bug_dispatch*'
@@ -66,6 +77,17 @@ on:
       - 'tests/test_outbound_queue_youtube_split.py'
       - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
+      - 'voicevox_tts.sh'
+      - 'google_tts.sh'
+      - 'coeiroink_tts.sh'
+      - 'english_tts.sh'
+      - 'bilingual_comment_tts.sh'
+      - 'enqueue_audio_trigger.sh'
+      - 'workers/audio_worker.sh'
+      - 'lib/closed_captions.sh'
+      - 'lib/poll_wait.sh'
+      - 'lib/normalize_speech_text.py'
+      - 'tests/test_docich_audio_delegation.py'
       - 'tests/test_runtime_audio_fence.py'
       - 'tests/test_comment*'
       - 'tests/test_bug_dispatch*'
@@ -101,6 +123,12 @@ jobs:
         run: python3 -m unittest -v tests.test_runtime_audio_fence tests.test_radio_game_context
       - name: Docich delegation regressions
         run: python3 -m unittest -v tests.test_docich_delegation
+      - name: Docich audio delegation regressions
+        run: python3 -m unittest -v tests.test_docich_audio_delegation
+      - name: Docich audio delegation syntax
+        run: |
+          bash -n workers/audio_worker.sh say_enqueue.sh voicevox_tts.sh google_tts.sh coeiroink_tts.sh english_tts.sh bilingual_comment_tts.sh enqueue_audio_trigger.sh lib/closed_captions.sh lib/poll_wait.sh
+          python3 -m py_compile lib/docich_queue_helper.py lib/normalize_speech_text.py
       - name: Weather-corner shared audio consumer
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"

@@ -18,6 +18,7 @@ def resolve_docich_helper(
     local_file: str | os.PathLike[str],
     env: Mapping[str, str] | None = None,
     default_root: str | os.PathLike[str] = DEFAULT_DOCICH_ROOT,
+    subdir: tuple[str, ...] = ("src", "docich"),
 ) -> Path | None:
     """Return the validated docich helper path, or None for local fallback."""
     if not isinstance(filename, str):
@@ -33,6 +34,21 @@ def resolve_docich_helper(
     ):
         return None
 
+    if not isinstance(subdir, tuple) or not subdir:
+        return None
+    for part in subdir:
+        if (
+            not isinstance(part, str)
+            or not part
+            or part in (".", "..")
+            or "\0" in part
+            or "/" in part
+            or "\\" in part
+            or Path(part).is_absolute()
+            or os.path.isabs(part)
+        ):
+            return None
+
     environ = os.environ if env is None else env
     if "DOCICH_ROOT" in environ:
         root_raw = environ["DOCICH_ROOT"]
@@ -45,7 +61,7 @@ def resolve_docich_helper(
         root = Path(root_raw).resolve(strict=True)
         if not root.is_dir():
             return None
-        candidate = root / "src" / "docich" / filename
+        candidate = root.joinpath(*subdir, filename)
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return None
