@@ -19,6 +19,10 @@ on:
       - 'tests/test_weather_audio_consumer.py'
       - 'docs/weather-audio-consumer.md'
       - 'lib/outbound_queue.sh'
+      - 'lib/docich_queue_helper.py'
+      - 'lib/outbound_queue_order.py'
+      - 'lib/outbound_queue_state.py'
+      - 'tests/test_docich_delegation.py'
       - 'tests/test_outbound_queue_youtube_split.py'
       - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
@@ -55,6 +59,10 @@ on:
       - 'tests/test_weather_audio_consumer.py'
       - 'docs/weather-audio-consumer.md'
       - 'lib/outbound_queue.sh'
+      - 'lib/docich_queue_helper.py'
+      - 'lib/outbound_queue_order.py'
+      - 'lib/outbound_queue_state.py'
+      - 'tests/test_docich_delegation.py'
       - 'tests/test_outbound_queue_youtube_split.py'
       - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
@@ -91,6 +99,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_outbound_queue_youtube_split.py -v
       - name: Hanjuku runtime-bound narration
         run: python3 -m unittest -v tests.test_runtime_audio_fence tests.test_radio_game_context
+      - name: Docich delegation regressions
+        run: python3 -m unittest -v tests.test_docich_delegation
       - name: Weather-corner shared audio consumer
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"

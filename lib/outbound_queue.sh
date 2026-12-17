@@ -1,17 +1,76 @@
-# ADR 0006 PR10: prefer docich canonical queue; fail open locally.
-_docich_outbound_queue="${DOCICH_ROOT:-/home/ubuntu/docich}/lib/outbound_queue.sh"
-if [ -f "$_docich_outbound_queue" ] && [ "$_docich_outbound_queue" != "${BASH_SOURCE[0]}" ]; then
-	. "$_docich_outbound_queue"
-	return 0 2>/dev/null || exit 0
-fi
-unset _docich_outbound_queue
-
 # lib/outbound_queue.sh - outbound chat queue helpers
 #
 # 全 worker は配信チャットに直接投稿せず、この queue にメッセージを積む。
 # 送信は chat_worker が一元的に行う。twitch_chat_daemon.sh は IRC ingest 専用。
 
-_OUTBOUND_QUEUE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_OUTBOUND_QUEUE_LIB_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
+
+# Resolve a docich queue without following a symlink outside DOCICH_ROOT.
+# This intentionally duplicates the small path contract in shell: sourcing the
+# queue must not depend on the Python delegation helper being present.
+_outbound_queue_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
+}
+
+_outbound_queue_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
+}
+
+_outbound_docich_queue=""
+_outbound_docich_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+if [ -n "$_outbound_docich_root_raw" ]; then
+	_outbound_docich_root=$(cd -P "$_outbound_docich_root_raw" 2>/dev/null && pwd -P) || _outbound_docich_root=""
+	if [ -n "$_outbound_docich_root" ]; then
+		_outbound_docich_candidate="$_outbound_docich_root/lib/outbound_queue.sh"
+		_outbound_docich_resolved=$(_outbound_queue_resolve_path "$_outbound_docich_candidate") || _outbound_docich_resolved=""
+		_outbound_docich_root_prefix="${_outbound_docich_root%/}/"
+		case "$_outbound_docich_resolved" in
+		"$_outbound_docich_root_prefix"*) ;;
+		*) _outbound_docich_resolved="" ;;
+		esac
+		_outbound_local_resolved=$(_outbound_queue_resolve_path "$_OUTBOUND_QUEUE_LIB_DIR/outbound_queue.sh") || _outbound_local_resolved=""
+		_outbound_docich_identity=""
+		_outbound_local_identity=""
+		if [ -n "$_outbound_docich_resolved" ] && [ -f "$_outbound_docich_resolved" ]; then
+			_outbound_docich_identity=$(_outbound_queue_file_identity "$_outbound_docich_resolved") || _outbound_docich_identity=""
+		fi
+		if [ -n "$_outbound_local_resolved" ] && [ -f "$_outbound_local_resolved" ]; then
+			_outbound_local_identity=$(_outbound_queue_file_identity "$_outbound_local_resolved") || _outbound_local_identity=""
+		fi
+		if [ -n "$_outbound_docich_resolved" ] && [ -f "$_outbound_docich_resolved" ] && [ -r "$_outbound_docich_resolved" ] \
+			&& [ "$_outbound_docich_resolved" != "$_outbound_local_resolved" ] \
+			&& [ -n "$_outbound_docich_identity" ] && [ -n "$_outbound_local_identity" ] \
+			&& [ "$_outbound_docich_identity" != "$_outbound_local_identity" ]; then
+			_outbound_docich_queue="$_outbound_docich_resolved"
+		fi
+	fi
+fi
+if [ -n "$_outbound_docich_queue" ]; then
+	if . "$_outbound_docich_queue"; then
+		_outbound_docich_source_rc=0
+	else
+		_outbound_docich_source_rc=$?
+	fi
+	if [ "$_outbound_docich_source_rc" -ne 0 ]; then
+		return "$_outbound_docich_source_rc" 2>/dev/null || exit "$_outbound_docich_source_rc"
+	fi
+	return 0 2>/dev/null || exit 0
+fi
+unset _outbound_docich_queue _outbound_docich_root_raw _outbound_docich_root _outbound_docich_candidate _outbound_docich_resolved _outbound_docich_root_prefix _outbound_local_resolved _outbound_docich_identity _outbound_local_identity
+
 OUTBOUND_CHAT_QUEUE_ORDER_PY="${OUTBOUND_CHAT_QUEUE_ORDER_PY:-$_OUTBOUND_QUEUE_LIB_DIR/outbound_queue_order.py}"
 OUTBOUND_CHAT_QUEUE_STATE_PY="${OUTBOUND_CHAT_QUEUE_STATE_PY:-$_OUTBOUND_QUEUE_LIB_DIR/outbound_queue_state.py}"
 OUTBOUND_CHAT_RUNTIME_FENCE_PY="${OUTBOUND_CHAT_RUNTIME_FENCE_PY:-$_OUTBOUND_QUEUE_LIB_DIR/runtime_audio_fence.py}"
@@ -415,24 +474,34 @@ enqueue_chat_message() {
 	fi
 
 	if [ -f "$OUTBOUND_CHAT_QUEUE_STATE_PY" ]; then
-		local helper_result
-		helper_result=$(python3 "$OUTBOUND_CHAT_QUEUE_STATE_PY" enqueue \
+		local helper_result helper_rc
+		if helper_result=$(python3 "$OUTBOUND_CHAT_QUEUE_STATE_PY" enqueue \
 			--queue-dir "$OUTBOUND_CHAT_QUEUE_DIR" \
 			--message "$message" \
 			--source "$source" \
 			--priority "$priority" \
 			--delivery-key "$delivery_key" \
-			--pause-marker "${OUTBOUND_CHAT_PAUSE_MARKER:-tmp/state/chat_worker.paused}" 2>/dev/null || true)
+			--pause-marker "${OUTBOUND_CHAT_PAUSE_MARKER:-tmp/state/chat_worker.paused}" 2>/dev/null); then
+			helper_rc=0
+		else
+			helper_rc=$?
+		fi
 		case "$helper_result" in
 		accepted|coalesced|deferred)
-			OUTBOUND_CHAT_ENQUEUE_RESULT="$helper_result"
-			return 0
+			if [ "$helper_rc" -eq 0 ]; then
+				OUTBOUND_CHAT_ENQUEUE_RESULT="$helper_result"
+				return 0
+			fi
 			;;
 		rejected)
 			OUTBOUND_CHAT_ENQUEUE_RESULT=rejected
-			return 1
+			[ "$helper_rc" -ne 0 ] || helper_rc=1
+			return "$helper_rc"
 			;;
 		esac
+		OUTBOUND_CHAT_ENQUEUE_RESULT=rejected
+		[ "$helper_rc" -ne 0 ] || helper_rc=1
+		return "$helper_rc"
 	fi
 
 	# Legacy fallback for a stripped-down checkout without the Python state
@@ -495,15 +564,34 @@ outbound_queue_consume_once() {
 		owner="${OUTBOUND_CHAT_OWNER:-chat_worker}:${BASHPID:-$$}"
 		lease_sec="${OUTBOUND_CHAT_LEASE_SEC:-120}"
 		case "$lease_sec" in ''|*[!0-9.]*) lease_sec=120 ;; esac
-		claim_out=$(python3 "$OUTBOUND_CHAT_QUEUE_STATE_PY" claim \
+		local claim_rc
+		if claim_out=$(python3 "$OUTBOUND_CHAT_QUEUE_STATE_PY" claim \
 			--queue-dir "$OUTBOUND_CHAT_QUEUE_DIR" \
 			--owner "$owner" \
-			--lease-sec "$lease_sec" 2>/dev/null || true)
+			--lease-sec "$lease_sec" 2>/dev/null); then
+			claim_rc=0
+		else
+			claim_rc=$?
+		fi
+		if [ "$claim_rc" -ne 0 ]; then
+			return "$claim_rc"
+		fi
 		[ -n "$claim_out" ] || return 1
 		basename="$claim_out"
 	else
-		local msg_file
-		msg_file=$(python3 "$OUTBOUND_CHAT_QUEUE_ORDER_PY" "$OUTBOUND_CHAT_PENDING_DIR" 2>/dev/null || true)
+		local msg_file order_rc=0
+		if [ -f "$OUTBOUND_CHAT_QUEUE_ORDER_PY" ]; then
+			if msg_file=$(python3 "$OUTBOUND_CHAT_QUEUE_ORDER_PY" "$OUTBOUND_CHAT_PENDING_DIR" 2>/dev/null); then
+				order_rc=0
+			else
+				order_rc=$?
+			fi
+			if [ "$order_rc" -ne 0 ]; then
+				return "$order_rc"
+			fi
+		else
+			msg_file=""
+		fi
 		if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
 			msg_file=$(ls -1t "$OUTBOUND_CHAT_PENDING_DIR"/*.msg 2>/dev/null | tail -1)
 		fi
@@ -850,7 +938,13 @@ _enqueue_audio_text_unlocked() {
 	trpg:*) source_game="trpg-view" ;;
 	esac
 	if [ -n "$runtime_fence" ]; then
-		encoded_fence=$(python3 "$OUTBOUND_CHAT_RUNTIME_FENCE_PY" encode "$runtime_fence") || return 1
+		local encode_rc
+		if encoded_fence=$(python3 "$OUTBOUND_CHAT_RUNTIME_FENCE_PY" encode "$runtime_fence"); then
+			encode_rc=0
+		else
+			encode_rc=$?
+		fi
+		[ "$encode_rc" -eq 0 ] || return "$encode_rc"
 		fence_game=$(printf '%s' "$encoded_fence" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("game",""))' 2>/dev/null) || return 1
 		[ -n "$source_game" ] || return 1
 		[ "$fence_game" = "$source_game" ] || return 1

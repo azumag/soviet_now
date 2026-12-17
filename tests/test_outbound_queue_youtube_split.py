@@ -191,6 +191,7 @@ class TestOutboundQueueYoutubeMirrorSplit(unittest.TestCase):
         # A failed splitter may emit data before failing; no partial output is sent.
         self.write_script("bin/python3", "printf 'partial splitter output\\n'; exit 42\n")
         self.env["PATH"] = str(self.work / "bin") + os.pathsep + self.env["PATH"]
+        self.env["OUTBOUND_CHAT_QUEUE_ORDER_PY"] = str(self.work / "missing_outbound_queue_order.py")
         result = self.consume()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_sent_once()
