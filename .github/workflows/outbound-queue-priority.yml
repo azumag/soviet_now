@@ -6,6 +6,9 @@ on:
       - 'lib/outbound_queue.sh'
       - 'lib/outbound_queue_order.py'
       - 'lib/outbound_queue_state.py'
+      - 'lib/docich_queue_helper.py'
+      - 'lib/runtime_audio_fence.py'
+      - 'tests/test_docich_delegation.py'
       - 'tests/test_outbound_queue_priority.py'
       - 'tests/test_outbound_queue_protocol.py'
       - 'tests/test_outbound_enqueue_lock_race.py'
@@ -16,6 +19,9 @@ on:
       - 'lib/outbound_queue.sh'
       - 'lib/outbound_queue_order.py'
       - 'lib/outbound_queue_state.py'
+      - 'lib/docich_queue_helper.py'
+      - 'lib/runtime_audio_fence.py'
+      - 'tests/test_docich_delegation.py'
       - 'tests/test_outbound_queue_priority.py'
       - 'tests/test_outbound_queue_protocol.py'
       - 'tests/test_outbound_enqueue_lock_race.py'
@@ -33,6 +39,8 @@ jobs:
           persist-credentials: false
       - name: Run priority ordering regression tests
         run: python3 -m unittest tests.test_outbound_queue_priority tests.test_outbound_queue_protocol
+      - name: Run docich delegation regression tests
+        run: python3 -m unittest -v tests.test_docich_delegation
       - name: Run enqueue lock race regression tests
         run: python3 -m unittest -v tests.test_outbound_enqueue_lock_race
       - name: Check shell syntax

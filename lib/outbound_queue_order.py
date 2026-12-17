@@ -9,21 +9,32 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from pathlib import Path
+import sys
 
-def _docich_delegate():
-    path = Path(os.getenv("DOCICH_ROOT", "/home/ubuntu/docich")) / "src" / "docich" / Path(__file__).name
+
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        if not path.is_file() or path.resolve() == Path(__file__).resolve():
+        if not helper_path.is_file():
             return None
-        spec = importlib.util.spec_from_file_location("docich_delegate_" + Path(__file__).stem, path)
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
         if spec is None or spec.loader is None:
             return None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
-    except Exception:
+    except OSError:
         return None
 
+
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(Path(__file__).name, local_file=__file__)
+
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
 import re
 import sys
@@ -84,11 +95,11 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-_delegate = _docich_delegate()
-if _delegate is not None:
-    for _name in ['pending_sort_key', 'select_next_pending', 'main']:
-        if callable(getattr(_delegate, _name, None)):
-            globals()[_name] = getattr(_delegate, _name)
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
