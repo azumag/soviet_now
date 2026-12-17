@@ -1,4 +1,12 @@
 # ADR 0006 PR10: prefer docich canonical queue; fail open locally.
+# Terminal delivery filenames carry trusted platform/batch identity, never on-air.
+_comment_audio_terminal_batch_key() {
+	local name="${1##*/}"
+	if [[ "$name" =~ ^comment_terminal_(twitch|youtube|kick)_([a-f0-9]{32,64})_[0-9]+_[0-9]+\.(txt|playing)$ ]]; then
+		printf '%s:%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	fi
+}
+
 _docich_outbound_queue="${DOCICH_ROOT:-/home/ubuntu/docich}/lib/outbound_queue.sh"
 if [ -f "$_docich_outbound_queue" ] && [ "$_docich_outbound_queue" != "${BASH_SOURCE[0]}" ]; then
 	. "$_docich_outbound_queue"
