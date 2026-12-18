@@ -7,6 +7,19 @@ on:
       - 'broadcast/comment_quality.sh'
       - 'broadcast/comment_runtime_policy.sh'
       - 'broadcast/radio_engine.sh'
+      - 'broadcast/radio_state.sh'
+      - 'broadcast/radio_persona.sh'
+      - 'broadcast/radio_themes.sh'
+      - 'broadcast/radio_news.sh'
+      - 'broadcast/radio_news_context.sh'
+      - 'broadcast/radio_news_priority.sh'
+      - 'broadcast/radio_quality.sh'
+      - 'broadcast/radio_factcheck.sh'
+      - 'broadcast/radio_corners.sh'
+      - 'broadcast/radio_celebration.sh'
+      - 'workers/radio_worker.sh'
+      - 'fetch_radio_grounding.py'
+      - 'tests/test_docich_radio_delegation.py'
       - 'core/helpers.sh'
       - 'eloop_lib.sh'
       - 'prompts/comment*.md'
@@ -58,6 +71,19 @@ on:
       - 'broadcast/comment_quality.sh'
       - 'broadcast/comment_runtime_policy.sh'
       - 'broadcast/radio_engine.sh'
+      - 'broadcast/radio_state.sh'
+      - 'broadcast/radio_persona.sh'
+      - 'broadcast/radio_themes.sh'
+      - 'broadcast/radio_news.sh'
+      - 'broadcast/radio_news_context.sh'
+      - 'broadcast/radio_news_priority.sh'
+      - 'broadcast/radio_quality.sh'
+      - 'broadcast/radio_factcheck.sh'
+      - 'broadcast/radio_corners.sh'
+      - 'broadcast/radio_celebration.sh'
+      - 'workers/radio_worker.sh'
+      - 'fetch_radio_grounding.py'
+      - 'tests/test_docich_radio_delegation.py'
       - 'core/helpers.sh'
       - 'eloop_lib.sh'
       - 'prompts/comment*.md'
@@ -129,6 +155,12 @@ jobs:
         run: |
           bash -n workers/audio_worker.sh say_enqueue.sh voicevox_tts.sh google_tts.sh coeiroink_tts.sh english_tts.sh bilingual_comment_tts.sh enqueue_audio_trigger.sh lib/closed_captions.sh lib/poll_wait.sh
           python3 -m py_compile lib/docich_queue_helper.py lib/normalize_speech_text.py
+      - name: Docich radio delegation regressions
+        run: python3 -m unittest -v tests.test_docich_radio_delegation
+      - name: Docich radio delegation syntax
+        run: |
+          bash -n workers/radio_worker.sh broadcast/radio_state.sh broadcast/radio_engine.sh broadcast/radio_persona.sh broadcast/radio_themes.sh broadcast/radio_news.sh broadcast/radio_news_context.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_factcheck.sh broadcast/radio_corners.sh broadcast/radio_celebration.sh
+          python3 -m py_compile fetch_radio_grounding.py
       - name: Weather-corner shared audio consumer
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"
