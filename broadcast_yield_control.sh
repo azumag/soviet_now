@@ -5,9 +5,15 @@
 # ために存在し、本番の自動経路からは呼ばれない。
 #
 # Usage:
-#   ./broadcast_yield_control.sh activate <corner> [ttl_sec]
+#   ./broadcast_yield_control.sh activate <corner> [ttl_sec] [pip_mode] [pip_rect]
 #   ./broadcast_yield_control.sh deactivate
 #   ./broadcast_yield_control.sh status
+#
+# pip_mode は hidden（既定）または show。show のとき pip_rect（例:
+# "320x180@960,540"）が必須で、両者は yield 状態ファイルに保存され、段階 3 の
+# PiP 制御経路（tools/pip_control.mjs）が参照する。activate/deactivate は
+# それぞれ best-effort で PiP 収束を呼ぶ（失敗しても yield 制御自体は成功。
+# deactivate・非活性への収束は必ずフルサイズ復帰を試みる）。
 #
 # activate 時の副作用（ADR §5.2）:
 #   - 状態ファイルを書く（expires_at は ttl_sec 後。既定 6 時間の安全弁）
@@ -30,16 +36,23 @@ case "$CMD" in
 activate)
 	corner="${2:-unknown}"
 	ttl="${3:-21600}"
+	pip_mode="${4:-${SOREN_YIELD_PIP_MODE:-hidden}}"
+	pip_rect="${5:-${SOREN_YIELD_PIP_RECT:-}}"
 	mkdir -p "$(dirname "$STATE_FILE")"
-	python3 - "$STATE_FILE" "$corner" "$ttl" <<'PY'
+	python3 - "$STATE_FILE" "$corner" "$ttl" "$pip_mode" "$pip_rect" <<'PY'
 import json, os, sys, tempfile, time
-path, corner, ttl = sys.argv[1], sys.argv[2], int(sys.argv[3])
+path, corner, ttl, pip_mode, pip_rect = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
 state = {
     "active": True,
     "corner": corner,
     "since": int(time.time()),
     "expires_at": int(time.time()) + ttl,
 }
+# 段階 3: pip_mode=show のときだけ矩形を状態へ載せる。hidden や不正値では
+# PiP 用のキーを残さない（fail-closed: pip 側は show+正当 rect のときだけ動く）。
+if pip_mode == "show" and pip_rect:
+    state["pip_mode"] = "show"
+    state["pip_rect"] = pip_rect
 fd, name = tempfile.mkstemp(prefix=os.path.basename(path), dir=os.path.dirname(path) or ".")
 with os.fdopen(fd, "w") as fh:
     json.dump(state, fh, ensure_ascii=False)
@@ -75,6 +88,16 @@ if isinstance(state, dict):
 PY
 		broadcast_yield_audit "current_prediction" "projection_suppressed"
 	fi
+	# 段階 3: pip_mode=show なら PiP へ、それ以外は必ずフルサイズへ収束。
+	# best-effort: CDP/X11 が掴めなくても yield の activate 自体は成功とする
+	# （PiP の失敗は見た目の問題であり、配信面の抑制契約を壊さない）。
+	if command -v node >/dev/null 2>&1 && [ -f tools/pip_control.mjs ]; then
+		if node tools/pip_control.mjs ensure >/dev/null 2>&1; then
+			broadcast_yield_audit "pip_control" "ensure_on_activate"
+		else
+			broadcast_yield_audit "pip_control" "ensure_on_activate_failed"
+		fi
+	fi
 	echo "broadcast_yield: activated (corner=$corner ttl=${ttl}s)"
 	;;
 deactivate)
@@ -98,6 +121,16 @@ if isinstance(state, dict) and "broadcast_suppressed" in state:
     os.replace(name, path)
 PY
 	fi
+	# 段階 3: 非 yield への復帰では必ずフルサイズへ戻す。状態ファイルは
+	# 既に消えているため ensure の収束先は fullscreen（中途半端なサイズの
+	# 残留を禁止する契約）。best-effort: 失敗しても deactivate は成功とする。
+	if command -v node >/dev/null 2>&1 && [ -f tools/pip_control.mjs ]; then
+		if node tools/pip_control.mjs ensure >/dev/null 2>&1; then
+			broadcast_yield_audit "pip_control" "restore_on_deactivate"
+		else
+			broadcast_yield_audit "pip_control" "restore_on_deactivate_failed"
+		fi
+	fi
 	echo "broadcast_yield: deactivated"
 	;;
 status)
@@ -109,7 +142,7 @@ status)
 	fi
 	;;
 *)
-	echo "Usage: $0 activate <corner> [ttl_sec] | deactivate | status" >&2
+	echo "Usage: $0 activate <corner> [ttl_sec] [pip_mode] [pip_rect] | deactivate | status" >&2
 	exit 2
 	;;
 esac
