@@ -1,9 +1,29 @@
 #!/bin/bash
 # Chat-only clip delivery definitions; safe to source at a worker tick boundary.
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/broadcast_yield.sh" 2>/dev/null || true
 # No startup, signal, environment or pause-state changes occur while sourcing.
 
 # --- Clip queue 消化 ---
 _process_clip_queue() {
+    # broadcast yield (ADR 0009 §5.2): バックグラウンド中のゲームイベント由来エントリは
+    # クリップにするとコーナー映像を切り出す事故になるため作成せず破棄する。
+    # record_* は independent receipt のゲーム非依存イベントなので対象外とし、
+    # yield 中の処理自体も止めて解除後に回す（ツール側の retry/attempts を消費しない）。
+    if broadcast_yield_active 2>/dev/null; then
+        # ゲームイベント由来の滞留エントリは yield 解除後に処理するとコーナー映像を
+        # 切り出す事故になるため、この時点で破棄する。record_* は対象外。
+        local yield_queue_file
+        for yield_queue_file in "$CLIP_QUEUE_DIR"/*.json; do
+            [ -f "$yield_queue_file" ] || continue
+            case "$(basename "$yield_queue_file")" in
+            record_*) continue ;;
+            esac
+            rm -f "$yield_queue_file" 2>/dev/null &&                 broadcast_yield_audit "chat_clip_queue" "entry_dropped" "$(basename "$yield_queue_file")"
+        done
+        broadcast_yield_audit "chat_clip_queue" "processing_suppressed"
+        return 0
+    fi
     # Record events have an independent durable receipt, never a numeric Soren
     # game marker. The adapter reuses twitch_clip.sh and its existing credentials.
     TWITCH_CLIP_ENABLED="${TWITCH_CLIP_ENABLED:-0}" EXPLORE_MODE="${EXPLORE_MODE:-0}" python3 ./tools/record_clip_queue.py "$CLIP_QUEUE_DIR" 2>>"$TMP_DEBUG_DIR/twitch_clip.log" || true

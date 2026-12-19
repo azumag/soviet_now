@@ -3,6 +3,9 @@
 # 全 worker は配信チャットに直接投稿せず、この queue にメッセージを積む。
 # 送信は chat_worker が一元的に行う。twitch_chat_daemon.sh は IRC ingest 専用。
 
+# broadcast yield suppression gate (ADR 0009 §5.2)
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/broadcast_yield.sh" 2>/dev/null || true
 _OUTBOUND_QUEUE_LIB_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
 
 # Resolve a docich queue without following a symlink outside DOCICH_ROOT.
@@ -465,6 +468,14 @@ enqueue_chat_message() {
 
 	if [ -z "$message" ]; then
 		return 1
+	fi
+
+	# broadcast yield (ADR 0009 §5.2): バックグラウンド中はチャット通知を積まない。
+	# pause と同じく deferred 扱いで呼び出し側を壊さない。
+	if broadcast_yield_active 2>/dev/null; then
+		broadcast_yield_audit "outbound_chat" "enqueue_suppressed" "$source"
+		OUTBOUND_CHAT_ENQUEUE_RESULT=deferred
+		return 0
 	fi
 
 	# chat pause 中は投稿を止めるだけでなく、キューに積まない（蓄積防止）
@@ -1004,6 +1015,12 @@ _enqueue_audio_text_unlocked() {
 
 enqueue_audio_text() {
 	COMMENT_AUDIO_ENQUEUE_RESULT=rejected
+	# broadcast yield (ADR 0009 §5.2): バックグラウンド中は実況 TTS 投入を抑制。
+	if broadcast_yield_active 2>/dev/null; then
+		broadcast_yield_audit "comment_audio" "enqueue_text_suppressed"
+		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
+		return 0
+	fi
 	if ! _comment_audio_lock_acquire; then
 		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
 		return 0
@@ -1089,6 +1106,12 @@ _enqueue_audio_file_unlocked() {
 
 enqueue_audio_file() {
 	COMMENT_AUDIO_ENQUEUE_RESULT=rejected
+	# broadcast yield (ADR 0009 §5.2): バックグラウンド中は実況 TTS 投入を抑制。
+	if broadcast_yield_active 2>/dev/null; then
+		broadcast_yield_audit "comment_audio" "enqueue_file_suppressed"
+		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
+		return 0
+	fi
 	if ! _comment_audio_lock_acquire; then
 		COMMENT_AUDIO_ENQUEUE_RESULT=deferred
 		return 0

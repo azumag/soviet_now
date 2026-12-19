@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { broadcastYieldActive, broadcastYieldAudit } from './lib/broadcast_yield.mjs';
 
 
 function clampInteger(raw, fallback, min, max) {
@@ -201,11 +202,48 @@ export class ExternalGameAudio {
     }
   }
 
+  // --- broadcast yield suppression (ADR 0009 §5.2) ---
+  // yield 活性中はゲーム固有 BGM/SE を鳴らさない。既定 OFF（状態ファイル無し）のとき
+  // broadcastYieldActive は常に false で、既存挙動は一切変わらない。
+  _yieldSuppressed() {
+    return broadcastYieldActive();
+  }
+
+  _noteYieldTransition(active) {
+    if (this._yieldActiveSeen === active) return;
+    this._yieldActiveSeen = active;
+    if (active) {
+      broadcastYieldAudit('external_game_audio', 'audio_suppressed');
+      this.logger.warn('[GAME-AUDIO] broadcast yield active; suppressing game audio');
+    } else {
+      broadcastYieldAudit('external_game_audio', 'audio_resumed');
+      this.logger.warn('[GAME-AUDIO] broadcast yield cleared; resuming game audio');
+    }
+  }
+
+  // yield 開始を能動的に反映する: 再生中の BGM/SE を止め、解除後は health check が
+  // BGM を自動で再確保する。observeState から 2 秒間隔で呼ばれる。
+  _enforceYieldSuppression() {
+    const active = this._yieldSuppressed();
+    this._noteYieldTransition(active);
+    if (!active) return;
+    this._clearBgmRestart();
+    if (this.bgmChild) this._stopBgm();
+    if (this.seChildren.size) {
+      for (const child of this.seChildren) {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+      this.seChildren.clear();
+    }
+  }
+
   _startBgmHealthTimer() {
     this._stopBgmHealthTimer();
     if (!this.isEnabled()) return;
     this.bgmHealthTimer = this.setIntervalFn(() => {
       if (this.stopped || this.muted) return;
+      this._enforceYieldSuppression();
+      if (this._yieldSuppressed()) return;
       if (!this.bgmChild && !this.bgmRestartTimer) {
         this.logger.warn('[GAME-AUDIO] BGM health check: missing, re-ensuring');
         this._ensureBgm(this.desiredBgmMode);
@@ -239,6 +277,11 @@ export class ExternalGameAudio {
   _ensureBgm(mode = this.desiredBgmMode) {
     this.desiredBgmMode = mode;
     if (!this.isEnabled() || this.muted || this.stopped) return;
+    if (this._yieldSuppressed()) {
+      this._noteYieldTransition(true);
+      broadcastYieldAudit('external_game_audio', 'bgm_suppressed', mode);
+      return;
+    }
     const filePath = this._bgmFile(mode);
     if (!filePath) return;
     if (this.bgmChild && this.activeBgmMode === mode) return;
@@ -326,6 +369,10 @@ export class ExternalGameAudio {
 
   _playSe(filePath, label) {
     if (!this.isEnabled() || this.muted || this.stopped || !filePath) return;
+    if (this._yieldSuppressed()) {
+      broadcastYieldAudit('external_game_audio', 'se_suppressed', label);
+      return;
+    }
     const child = this._spawnFfplay(filePath, {
       loop: false,
       volume: this.config.seVolumePct,
@@ -402,6 +449,11 @@ export class ExternalGameAudio {
 
   observeState(state) {
     if (!this.isEnabled() || !state) return;
+    // yield 反映の遅延を 2 秒以内に抑える（health timer の 30 秒待ちは長すぎる）
+    if (!this._lastYieldCheckAt || Date.now() - this._lastYieldCheckAt > 2000) {
+      this._lastYieldCheckAt = Date.now();
+      this._enforceYieldSuppression();
+    }
     const previous = this.lastState;
     this.lastState = state;
 

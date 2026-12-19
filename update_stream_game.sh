@@ -46,6 +46,13 @@
 #            4=API エラー, 5=verify 不一致
 cd "$(dirname "$0")"
 
+# broadcast yield (ADR 0009 §5.2): バックグラウンド中は配信メタデータ更新を抑制。
+# コーナーが配信を所有している間にゲーム側がタイトル/カテゴリを上書きする事故を防ぐ。
+if [ -f lib/broadcast_yield.sh ]; then
+	source lib/broadcast_yield.sh
+	broadcast_yield_suppress_or_exit "update_stream_game"
+fi
+
 # docich diagnostics reads tmp/state and tmp/logs through a fixed traversal that
 # refuses group/other writable directories and files. Keep everything this
 # script creates private regardless of the caller's umask (cron/CLI/unit).

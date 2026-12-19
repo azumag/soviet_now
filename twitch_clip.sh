@@ -4,6 +4,11 @@
 # twitch_clip.sh - Twitchクリップ自動作成 + チャット投稿
 # Usage: ./twitch_clip.sh "イベントメッセージ" [イベント種別] [内部receiptファイル]
 cd "$(dirname "$0")"
+# broadcast yield (ADR 0009 §5.2): バックグラウンド中はクリップ作成を抑制
+if [ -f lib/broadcast_yield.sh ]; then
+	source lib/broadcast_yield.sh
+	broadcast_yield_suppress_or_exit "twitch_clip"
+fi
 source lib/outbound_queue.sh 2>/dev/null || true
 
 # 毎回 .env を読み直す。Twitch トークンは定期自動更新で .env 側が差し替わるため、

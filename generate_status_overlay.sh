@@ -11,6 +11,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+source lib/broadcast_yield.sh 2>/dev/null || true
+
 [ -f .env ] && set -a && . ./.env && set +a
 
 # shellcheck source=/dev/null
@@ -31,6 +33,11 @@ log_file="tmp/debug/status_overlay.log"
 tmux_session="soren_status_overlay"
 
 render_once() {
+	# broadcast yield (ADR 0009 §5.2): バックグラウンド中は描画をスキップ。
+	if broadcast_yield_active 2>/dev/null; then
+		broadcast_yield_audit "generate_status_overlay" "render_suppressed"
+		return 0
+	fi
 	mkdir -p "$(dirname "$out_file")"
 	local raw=""
 	raw=$(python3 - <<'PYRENDER' 2>/dev/null || true
