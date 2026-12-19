@@ -20,6 +20,18 @@
 # 方針に関わらず stale_base_b_merged として退役する。rebase すると A=B の同一腕
 # 実験になり元の A との比較を失うため。元 A との比較は ab_retroactive.sh
 # start --b <旧 a_hash> で別 A/B として立てる。
+#
+# 共有コアの drift (2026-12-20 追加、docich gateway の A/B デプロイ hold 廃止に伴う):
+# decide hash は strategy ファイルの decide() 系だけを見るため、analyze_board.py /
+# strategy_runner.py / strategy_helpers / 解析器モードが deploy で実験途中に変わっても
+# 従来は検出できず、同一標本に異世代の試合が混ざり判定が汚染された。active 判定が
+# 通る試合では policy bundle (tools/policy_bundle.py) を state の a_policy_bundle と
+# 比較し、drift していれば AB_ON_ROOT_DRIFT と同じ方針で仕切り直す:
+#   retire (既定): stale_core_drift として退役。
+#   rebase       : a_hash/b_hash はそのままに両腕の bundle を新世代へ張り替え、
+#                  測定を最初からやり直す。旧標本は ab_<ts>_games_coredrift.jsonl へ。
+# 配信・音声・overlay・Twitch 予想・yield 等の非コア変更は bundle に入らないため
+# 実験はリセットされない (無駄な仕切り直しを防ぐ)。
 
 _ab_integrity_retire_stale() {
 	local kind="$1" observed="$2" expected="$3"
@@ -151,6 +163,111 @@ PY
 	return 0
 }
 
+# 共有コア (analyze_board.py / strategy_runner.py / strategy_helpers / 解析器モード) の
+# drift で測定を仕切り直す。root drift の rebase と違い a_hash/b_hash は不変で、
+# 両腕の policy bundle だけを新世代へ張り替える (コアは両腕共通のため)。
+# 旧標本は rootdrift と同じく tmp/history へ保全し、判定標本には混ぜない。
+_ab_integrity_rebase_core() {
+	local observed="$1" expected="$2"
+	[ -f "$AB_STATE_FILE" ] || return 1
+
+	local history="${AB_HISTORY_DIR:-tmp/history}" ts
+	ts=$(date +%Y%m%d_%H%M%S)
+	mkdir -p "$history" || return 1
+
+	# 旧コアの標本は保全するが live ledger からは外す (判定へ混ぜない)。
+	if [ -f "$AB_GAMES_FILE" ]; then
+		mv "$AB_GAMES_FILE" "$history/ab_${ts}_games_coredrift.jsonl" || return 1
+	fi
+	: >"$AB_GAMES_FILE" || return 1
+
+	# 共有コアは両腕で共通なので B 側の bundle も同じ世代へ張り替える。
+	local bundle_b=""
+	if [ -f "$AB_ALT_FILE" ]; then
+		bundle_b=$(python3 tools/policy_bundle.py --strategy "$AB_ALT_FILE" 2>/dev/null || echo "")
+	fi
+	python3 - "$AB_STATE_FILE" "$observed" "$expected" "$bundle_b" "$history/ab_${ts}_games_coredrift.jsonl" <<'PY' || return 1
+import json, os, sys, time
+p, observed, expected, bundle_b, drift_file = sys.argv[1:6]
+st = json.load(open(p, encoding="utf-8"))
+events = st.get("core_drift_events")
+if not isinstance(events, list):
+    events = []
+events.append({
+    "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    "from": expected,
+    "to": observed,
+    "games": int(st.get("games_recorded") or 0),
+    "phase": st.get("confirmation_phase") or "selection",
+    "selection_games_file": st.get("selection_games_file") or "",
+    "archived_games": os.path.basename(drift_file),
+})
+st["core_drift_events"] = events
+st["a_policy_bundle"] = observed
+if bundle_b:
+    st["b_policy_bundle"] = bundle_b
+st["games_recorded"] = 0
+st.pop("last_arm", None)
+st["rebased_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+st["rebase_reason"] = "core_drift"
+# 旧コアの selection 結果は新コアへ引き継げないため測定を最初からやり直す。
+for k in ("confirmation_phase", "selection_finished_at", "selection_reason",
+          "selection_games", "selection_games_file", "verified_improvement",
+          "confirmation_passed_at", "confirmation_reason", "confirmation_started_at",
+          "direction_confirmed", "direction_evaluated_at", "direction_detail"):
+    st.pop(k, None)
+if st.get("confirmation_required"):
+    st["confirmation_phase"] = "selection"
+    st["verified_improvement"] = False
+    st["selection_started_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(st, fh, ensure_ascii=False, indent=1)
+os.replace(tmp, p)
+PY
+
+	AB_ARM=""; AB_HASH=""; AB_SOURCE=""; AB_IDX=""; AB_HELPERS=""; AB_EXTRA_ENV=""
+	export AB_EXTRA_ENV
+	log "[AB] core drift: 共有コアの変更を検出し両腕の bundle を新世代へ張り替えて測定を再開 (${expected:0:12} → ${observed:0:12}, policy=rebase, 旧標本は history へ保全)"
+	command -v _ab_status_publish_async >/dev/null 2>&1 && _ab_status_publish_async "rebase_core"
+	return 0
+}
+
+# active 判定が通る (= 両腕の decide hash が不変) 状態でだけ呼ぶ共有コアの drift 検出。
+# strategy ファイル以外のコア (analyze_board.py / strategy_runner.py / strategy_helpers /
+# 解析器モード) は decide hash に載らないため、deploy で実験途中に変わっても従来は
+# 検出できず、同一標本に異世代の試合が混ざり判定が汚染された。policy bundle で比較し、
+# drift していれば root drift と同じ方針 (AB_ON_ROOT_DRIFT) で仕切り直す。
+# 配信・音声・overlay・Twitch 予想・yield 等の非コア変更は bundle に入らないため
+# リセットされない。
+# 戻り値: 0 = drift なし、または rebase 済みで新 epoch の試合を続行してよい。
+#         1 = retire した (この試合は腕を選ばない)。
+_ab_integrity_check_core_drift() {
+	[ -f "$AB_STATE_FILE" ] || return 0
+	local expected cur
+	expected=$(_ab_state_get a_policy_bundle)
+	# 実験開始時に bundle が記録されていない旧実験は比較基線を持たない。
+	# 検出不能を理由に退役させると正当な実験を殺すので、従来どおりの挙動を維持する。
+	[ -n "$expected" ] || return 0
+	cur=$(python3 tools/policy_bundle.py --strategy "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+	# 計算失敗 (一時的な環境要因) を drift と誤認して実験を殺さない。
+	[ -n "$cur" ] || return 0
+	[ "$cur" != "$expected" ] || return 0
+	case "$(_ab_env_value AB_ON_ROOT_DRIFT)" in
+	rebase)
+		if _ab_integrity_rebase_core "$cur" "$expected"; then
+			return 0
+		fi
+		_ab_integrity_retire_stale "stale_core_drift" "$cur" "$expected" || true
+		return 1
+		;;
+	*)
+		_ab_integrity_retire_stale "stale_core_drift" "$cur" "$expected" || true
+		return 1
+		;;
+	esac
+}
+
 # ab_interleave.sh の判定を包み、実体整合性が壊れたときだけ lifecycle を閉じる。
 # pause/lock/toggle 等の一時的な inactive 条件だけなら従来挙動を変えない。
 unset -f _ab_active_without_integrity 2>/dev/null || true
@@ -164,7 +281,12 @@ _ab_active() {
 	fi
 	_ab_active_without_integrity
 	local rc=$?
-	[ "$rc" -ne 0 ] || return 0
+	if [ "$rc" -eq 0 ]; then
+		# decide hash が不変でも共有コアは drift しうる。drift していれば
+		# 仕切り直し (retire 時は非活性、rebase 時は新 epoch で活性のまま)。
+		_ab_integrity_check_core_drift
+		return $?
+	fi
 	[ -f "$AB_STATE_FILE" ] || return "$rc"
 
 	local a b ha hb

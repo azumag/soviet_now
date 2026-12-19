@@ -45,6 +45,27 @@
 どちらを既定にするかは DSH 判断 (issue #865 コメント参照)。
 実装は両対応で、`.env` 行の切り替えだけで変えられる。
 
+## 共有コア (analyze_board.py / strategy_runner.py / helpers / 解析器モード) の変更
+
+2026-12-20 から、docich gateway 側の A/B デプロイ hold は廃止され、デプロイは
+A/B 実験中でも通常どおり行われる。代わりに仕切り直しは soviet_now 側の責務となり、
+`strategy/ab_integrity.sh` が policy bundle (`tools/policy_bundle.py`) の drift を
+試合ごとに検出する:
+
+- decide hash は `decide()` 系だけを見るため、`analyze_board.py` /
+  `strategy_runner.py` / `strategy_helpers` / 解析器モード (`ANALYZE_BOARD_*`,
+  `SOREN_SETTLE_REQUIRED`) が変わっても従来は検出できず、同一標本に異世代の
+  試合が混ざり判定が汚染された。
+- 共有コアの drift を検出すると `AB_ON_ROOT_DRIFT` と同じ方針で仕切り直す:
+  - `retire` (既定): `stale_core_drift` として退役。
+  - `rebase`: `a_hash`/`b_hash` はそのままに両腕の bundle を新世代へ張り替え、
+    測定を最初からやり直す。旧標本は `tmp/history/ab_<ts>_games_coredrift.jsonl`
+    へ保全され、drift は state の `core_drift_events[]` に記録される。
+- 配信・音声・overlay・Twitch 予想・yield 等、bundle に載らない非コア変更では
+  実験はリセットされない (無駄な仕切り直しを防ぐ)。
+- 実験開始時に bundle が記録されていない旧実験 (基線なし) は比較できないため、
+  従来どおりの挙動を維持する (殺さない)。
+
 ## 直接 merge した変更への後追い実戦比較
 
 `tools/ab_retroactive.sh` (soren ルートで実行):
