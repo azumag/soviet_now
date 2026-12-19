@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import re
 import sys
 import unicodedata
+from pathlib import Path
 
 JP_WORD_RE = re.compile(r"[ぁ-ゞァ-ヿ一-鿿]{2,}")
 ASCII_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{2,}")
@@ -206,6 +209,44 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0 if result["accepted"] else 1
+
+
+# ローカル実装の再インデントを避けるため委譲判定を末尾に置く。CLI は execv で
+# ローカル main() より前に docich 版へ置き換わり、import 時は docich の
+# シンボルが後勝ちで上書きする。ローカル実装を撤去する PR では
+# normalize_speech_text.py と同じ先頭分岐へ寄せる。
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
+    try:
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
+
+
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("scripts", "comment"),
+    )
+
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
+
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
 
 
 if __name__ == "__main__":
