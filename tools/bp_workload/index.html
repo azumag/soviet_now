@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ja" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<title>bp-workload</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #050914; width: 100%; height: 100%; overflow: hidden; }
+  /* Emulate the game page structure: a central canvas plus surrounding "rails"
+     drawn by the page itself, like the sorengame self-hosted index.html. */
+  #rail-top { position: absolute; left: 0; top: 0; width: 960px; height: 90px; background: #101c33; color: #9fd; font: 12px sans-serif; }
+  #rail-bottom { position: absolute; left: 0; top: 630px; width: 960px; height: 90px; background: #101c33; }
+  #rail-side { position: absolute; left: 960px; top: 0; width: 320px; height: 720px; background: #0a1428; }
+  canvas#unity-canvas { position: absolute; left: 0; top: 90px; display: block; background: #000; width: calc(100vw - 320px); height: calc(100vh - 180px); }
+</style>
+</head>
+<body>
+<div id="rail-top">rail-top</div>
+<div id="rail-bottom"></div>
+<div id="rail-side"></div>
+<canvas id="unity-canvas"></canvas>
+<script>
+// Synthetic Unity-WebGL-like workload: a rAF render loop drawing into a WebGL
+// canvas whose backing store size emulates SOREN_GAME_INTERNAL_SIZE. Query
+// params: ?w=1280&h=720 (backing store), ?fps=0 (0 = unlimited, else the same
+// lead-ms timer+native-rAF scheme as browser_frame_limiter.mjs).
+const params = new URLSearchParams(location.search);
+const W = parseInt(params.get('w') || '1280', 10);
+const H = parseInt(params.get('h') || '720', 10);
+const FPS_LIMIT = parseInt(params.get('fps') || '0', 10);
+
+const canvas = document.getElementById('unity-canvas');
+canvas.width = W;
+canvas.height = H;
+
+const gl = canvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: false });
+let frames = 0;
+window.__workloadStats = { frames: 0, startedAt: performance.now() };
+
+// Real raster load: a fragment shader doing per-pixel trig work, drawn as
+// fullscreen quads. Cost scales with backing-store pixels like Unity raster.
+let program = null;
+let frameUniform = null;
+if (gl) {
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }');
+  gl.compileShader(vs);
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, 'precision mediump float; uniform float f; void main(){' +
+    ' vec2 uv = gl_FragCoord.xy / 700.0;' +
+    ' float v = 0.0;' +
+    ' for (int i = 0; i < 24; i++) { v += sin(uv.x * 40.0 + f * 0.1 + float(i)) * cos(uv.y * 40.0 + float(i)); }' +
+    ' gl_FragColor = vec4(fract(v + f * 0.37), fract(v * 0.5), fract(f * 0.01), 1.0); }');
+  gl.compileShader(fs);
+  program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(program, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  frameUniform = gl.getUniformLocation(program, 'f');
+}
+
+function draw(t) {
+  if (gl && program) {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform1f(frameUniform, frames % 1000);
+    // 3 fullscreen passes per frame: enough load to resolve CPU differences.
+    for (let pass = 0; pass < 3; pass += 1) {
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+  frames += 1;
+  window.__workloadStats.frames = frames;
+  window.__workloadStats.lastFrameAt = performance.now();
+}
+
+const nativeRaf = window.requestAnimationFrame.bind(window);
+if (FPS_LIMIT > 0) {
+  const intervalMs = 1000 / FPS_LIMIT;
+  const LEAD_MS = 12;
+  let nextRenderAt = performance.now();
+  const pump = () => {
+    const now = performance.now();
+    if (now >= nextRenderAt - LEAD_MS) {
+      nativeRaf((t) => {
+        if (performance.now() >= nextRenderAt) {
+          nextRenderAt = performance.now() + intervalMs;
+          draw(t);
+        }
+        schedule();
+      });
+    } else {
+      schedule();
+    }
+  };
+  const schedule = () => {
+    const wait = Math.max(1, nextRenderAt - performance.now() - LEAD_MS);
+    setTimeout(pump, wait);
+  };
+  schedule();
+} else {
+  const loop = (t) => { draw(t); nativeRaf(loop); };
+  nativeRaf(loop);
+}
+</script>
+</body>
+</html>

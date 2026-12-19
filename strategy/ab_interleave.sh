@@ -192,7 +192,12 @@ rec = {"idx": int(idx or 0), "arm": arm, "hash": h, "played_hash": played, "hist
        # issue #132 P0-1: 最終目標 (makeSorenCount>0) と段階到達を ledger に必ず残す
        "soviet_created": _flag(soviet_raw), "russia_created": _flag(russia_raw),
        # issue #132 Phase 1: 旧 EVAL_SCORE と新目的値を同じ標本へ混ぜないための version
-       "objective_schema_version": _OBJ_VER}
+       "objective_schema_version": _OBJ_VER,
+       # ADR 0009 (docich): foreground/background 区分。既定は foreground で、
+       # 環境変数 SOREN_SURFACE_MODE が明示された試合だけ background 等になる。
+       # 未設定の既存運用では値が変わらないため無害。yield 中に誤って foreground
+       # 記録されると A/B 集計を歪めるため、記録は呼び出し側環境の正直な値を使う。
+       "surface_mode": (os.environ.get("SOREN_SURFACE_MODE") or "foreground")}
 # 試合ごとの指標 (game_history は直近しか残らないので記録時に取り出す)
 try:
     rs = []
