@@ -218,6 +218,8 @@ class DirectSoakTests(unittest.TestCase):
 
 
     def test_publisher_count_accepts_docich_supervisor_run(self) -> None:
+        # ADR 0007 stage F: the legacy lib/direct_stream.py runner is retired, so
+        # pid 103 must NOT count as a publisher anymore.
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             for pid, parts in {
@@ -229,7 +231,7 @@ class DirectSoakTests(unittest.TestCase):
                 proc = root / str(pid)
                 proc.mkdir()
                 (proc / "cmdline").write_bytes(b"\x00".join(parts) + b"\x00")
-            self.assertEqual(direct_soak._publisher_count(root), 2)
+            self.assertEqual(direct_soak._publisher_count(root), 1)
 
     def test_publisher_count_accepts_supervisor_root_equals_form(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

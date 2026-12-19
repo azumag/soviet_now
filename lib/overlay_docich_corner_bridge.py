@@ -22,7 +22,14 @@ TEXT_MODULE = "docich.soren_corner_text"
 def _docich_src(root: str | os.PathLike[str] | None = None) -> Path | None:
     base = Path(root) if root is not None else Path(os.getenv("DOCICH_ROOT", "/home/ubuntu/docich"))
     src = base / "src"
-    return src if (src / "docich").is_dir() else None
+    # The default DOCICH_ROOT may exist without read/execute permission for this
+    # user (e.g. another account's home on a shared CI runner).  The bridge is
+    # fail-open, so an unreadable checkout must mean "no docich bridge", never a
+    # crash of the overlay renderer.
+    try:
+        return src if (src / "docich").is_dir() else None
+    except OSError:
+        return None
 
 
 def _import_docich_module(name: str, root: str | os.PathLike[str] | None = None):

@@ -19,7 +19,7 @@ RULES = [
   ('ai:chat/radio/kick/youtube workers', r'chat_worker|radio_worker|kick_worker|youtube_worker|comment\.sh|radio_|jiji|kick_chat_daemon'),
   ('ai:improve/strategy-runner(local AI)', r'improve_daemon|strategy_runner\.py|eloop|soren_loop\.sh|extract_decide_hash|strategy\.py'),
   ('bridge:node soviet_local', r'node soviet_local\.mjs'),
-  ('ops:dashboard/status/monitor', r'status_dashboard|show_status|generate_dashboard|monitor_|watchdog|codex_bug_dispatcher|minimax_success_obs|webui|direct_stream\.py'),
+  ('ops:dashboard/status/monitor', r'status_dashboard|show_status|generate_dashboard|monitor_|watchdog|codex_bug_dispatcher|minimax_success_obs|webui'),
   ('shell:bash/python(short-lived misc)', r'^(/bin/|/usr/bin/)?(bash|sh|python3|python|grep|sed|awk|date|cat|jq|curl|timeout|sleep|tmux)\b'),
 ]
 def cmd(pid):

@@ -7,7 +7,6 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 START_ALL = REPO_ROOT / "start_all.sh"
-DIRECT_STREAM = REPO_ROOT / "lib" / "direct_stream.py"
 UNSET = object()
 
 
@@ -39,20 +38,6 @@ class StartAllOwnerTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("DOCICH_STREAM_OWNER", result.stderr)
                 self.assertEqual(result.stdout, "")
-
-
-class DirectStreamRunOwnerTest(unittest.TestCase):
-    def test_run_is_fail_closed_for_every_owner(self):
-        for owner in (UNSET, "docich", "soren", ""):
-            with self.subTest(owner=owner):
-                env = os.environ.copy()
-                env.pop("DOCICH_STREAM_OWNER", None)
-                if owner is not UNSET:
-                    env["DOCICH_STREAM_OWNER"] = owner
-                proc = subprocess.run(["python3", str(DIRECT_STREAM), "run"], capture_output=True, text=True,
-                                      timeout=10, check=False, env=env, cwd=str(REPO_ROOT))
-                self.assertEqual(proc.returncode, 2)
-                self.assertIn("legacy runner retired", proc.stderr)
 
 
 if __name__ == "__main__":

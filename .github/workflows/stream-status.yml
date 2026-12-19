@@ -5,7 +5,6 @@ on:
       - 'show_status.sh'
       - 'lib/status_ai_output_filter.pl'
       - 'tests/test_cpu_idle_paths.py'
-      - 'direct_stream_soak.sh'
       - 'lib/direct_soak.py'
       - 'tests/test_stream_backend_status.py'
       - 'tests/test_direct_soak.py'
@@ -49,7 +48,6 @@ on:
       - 'show_status.sh'
       - 'lib/status_ai_output_filter.pl'
       - 'tests/test_cpu_idle_paths.py'
-      - 'direct_stream_soak.sh'
       - 'lib/direct_soak.py'
       - 'tests/test_stream_backend_status.py'
       - 'tests/test_direct_soak.py'
@@ -122,7 +120,6 @@ jobs:
       # 1 ファイル 1 ステップにする。
       - run: zsh -n show_status.sh
       - run: zsh -n show_status_g.sh
-      - run: bash -n direct_stream_soak.sh
       - run: bash -n generate_status_overlay.sh
       - run: bash -n generate_show_status_overlay.sh
       - run: bash tests/test_soren_overlay_viewer_refresh.sh

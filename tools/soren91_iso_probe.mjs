@@ -201,8 +201,9 @@ const s1 = sample(); const dt = (Date.now() - t0) / 1000;
 const cpu = {}; for (const k of Object.keys(s1)) if (s0[k] != null && s1[k] != null) cpu[k] = Number(((s1[k] - s0[k]) / CLK / dt * 100).toFixed(1));
 const dtAll = (Date.now() - tAll0) / 1000; const cpuAll = {}; for (const k of Object.keys(s1)) if (sAll0[k] != null && s1[k] != null) cpuAll[k] = Number(((s1[k] - sAll0[k]) / CLK / dtAll * 100).toFixed(1));
 const probe = await probePromise.then((r) => r.exceptionDetails ? { error: 'exception', details: r.exceptionDetails.exception?.description || r.exceptionDetails.text, raw: r.result } : JSON.parse(r.result.value)).catch((e) => ({ error: e.message }));
-const stream = sh(`cd ${SOREN_DIR} && ./direct_stream.sh status`);
-let streamStat = null; try { const j = JSON.parse(stream); streamStat = { fps: j.fps, speed: j.speed, drop: j.drop_frames, dup: j.dup_frames }; } catch {}
+// ADR 0007 stage F: the direct_stream.sh delegation shim is retired; the same
+// status.json is still written at the same location by docich-stream.service.
+let streamStat = null; try { const j = JSON.parse(fs.readFileSync(`${SOREN_DIR}/tmp/state/direct_stream/status.json`, 'utf8')); streamStat = { fps: j.fps, speed: j.speed, drop: j.drop_frames, dup: j.dup_frames, running: j.running }; } catch {}
 const mainStatsDuring = PAUSE_MAIN ? await mainRender(true) : null;
 if (PAUSE_MAIN) await mainRender(false);
 const result = { tag: TAG, pauseMain: PAUSE_MAIN, mainStatsDuring, gl: args.gl || 'swiftshader', dpr: DPR, fps: FPS, mode: MODE, nolimit: NOLIMIT, aa: args.aa ?? '1', secs: dt, secsAll: dtAll, probe, cpu, cpuAll, sinkInputs, liveStream: streamStat, loadavg: sh('cat /proc/loadavg') };

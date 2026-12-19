@@ -446,17 +446,34 @@ def _validate_live(config: AVSyncConfig) -> None:
         executable = shutil.which(command)
         if executable is None and not (Path(command).is_file() and os.access(command, os.X_OK)):
             raise AVSyncError(f"required command not found: {command}")
+    # ADR 0007 stage F: the direct_stream.sh delegation shim is retired.
+    # docich-stream.service owns the encoder and writes the same status.json at
+    # the same location, so the probe reads the state file directly.
+    state_dir = Path(os.environ.get("SOREN_DIRECT_STREAM_STATE_DIR", "tmp/state/direct_stream"))
+    if not state_dir.is_absolute():
+        state_dir = REPO_ROOT / state_dir
     try:
-        direct = json.loads(
-            subprocess.check_output(
-                [str(REPO_ROOT / "direct_stream.sh"), "status"],
-                cwd=REPO_ROOT,
-                text=True,
-                timeout=5,
-            )
-        )
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        direct = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
         raise AVSyncError("cannot read direct stream status") from exc
+
+    def pid_alive(pid) -> bool:
+        if type(pid) is not int or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    if bool(direct.get("running")) and not (
+        pid_alive(direct.get("pid")) or pid_alive(direct.get("ffmpeg_pid"))
+    ):
+        direct["running"] = False
     if direct.get("running") is not True or direct.get("mode") != "live":
         raise AVSyncError("live direct stream is not running")
     from direct_soak import _publisher_count, _relay_publisher_connection_count

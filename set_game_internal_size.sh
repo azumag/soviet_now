@@ -87,18 +87,12 @@ for command_name in awk cp mktemp python3 sudo systemctl; do
 		exit 2
 	}
 done
-for file in direct_stream_soak.sh direct_stream_status.sh; do
-	[ -x "$file" ] || {
-		echo "required executable not found: $file" >&2
-		exit 2
-	}
-done
 sudo -n true
 if ! systemctl is-active --quiet "$RUNTIME_UNIT"; then
 	echo "runtime service is not active: $RUNTIME_UNIT" >&2
 	exit 2
 fi
-if ./direct_stream_soak.sh status | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("running") is True else 1)'; then
+if python3 lib/direct_soak.py status | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("running") is True else 1)'; then
 	echo "stop the active direct-stream monitor before changing internal size" >&2
 	exit 2
 fi
@@ -189,7 +183,28 @@ DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SEC ))
 while [ "$(date +%s)" -le "$DEADLINE" ]; do
 	if systemctl is-active --quiet "$RUNTIME_UNIT" \
 		&& python3 - "$SCRIPT_DIR/tmp/state/game_render_health.json" "$WIDTH" "$HEIGHT" <<'PY' \
-		&& ./direct_stream_status.sh | python3 -c 'import json,sys; value=json.load(sys.stdin); raise SystemExit(0 if value.get("running") is True and float(value.get("fps", 0)) >= 29 else 1)'
+		&& python3 -c 'import json,os,sys
+from pathlib import Path
+# ADR 0007 stage F: docich-stream.service owns the encoder and writes the same
+# status.json at the same location, so read the state file directly.
+def pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+try:
+    value = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+running = bool(value.get("running")) and (pid_alive(value.get("pid")) or pid_alive(value.get("ffmpeg_pid")))
+raise SystemExit(0 if running and float(value.get("fps", 0)) >= 29 else 1)' "${SOREN_DIRECT_STREAM_STATE_DIR:-$SCRIPT_DIR/tmp/state/direct_stream}/status.json"
 import json
 from pathlib import Path
 import sys

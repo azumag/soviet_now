@@ -76,9 +76,11 @@ class StartAllStreamBackendTests(unittest.TestCase):
         self.assertEqual(config["workers"].count("youtube_broadcast_guard"), 1)
 
     def test_retired_obs_backend_fails_closed_before_supervisor_mutation(self) -> None:
+        # ADR 0007 stage G: the dedicated obs branch is removed; obs is rejected
+        # by the generic unknown-backend guard like any other value.
         result = print_worker_config("obs", youtube_guard="1")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("obs is retired", result.stderr)
+        self.assertIn("must be ffmpeg", result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_invalid_youtube_guard_flag_fails_closed(self) -> None:
