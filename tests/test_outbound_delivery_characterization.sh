@@ -164,7 +164,6 @@ if grep -q 'outbound_queue_consume_once' "$ROOT/twitch_chat_daemon.sh"; then
 else
     pass 'twitch_chat_daemon.sh has no outbound queue consumer'
 fi
-grep -q 'outbound_queue_consume_once' "$ROOT/workers/chat_worker.sh" && pass 'chat_worker owns outbound queue consumer' || not_ok 'chat_worker consumer missing'
 
 echo "== $ok passed, $fail failed =="
 [ "$fail" = "0" ]

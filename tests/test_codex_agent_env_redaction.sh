@@ -118,6 +118,12 @@ PY
 #  lib/secret_redactor.pyのname-basedマッチ対象になる)
 export SOREN_TEST_TWITCH_OAUTH_TOKEN="$SENTINEL"
 
+# ADR 0006 後段: eloop_lib の source 連鎖が辿る broadcast 層は fail-closed な
+# docich 委譲ラッパー。dispatcher 自体は radio 関数を使わないため、空 stub の
+# docich ツリーで委譲を通す（本体の正典テストは docich 側）。
+source "$ROOT/tests/docich_stub_fixture.sh"
+export DOCICH_ROOT="$(make_docich_stub_root)"
+
 export CODEX_BUG_QUEUE_DIR="$QUEUE_DIR"
 export CODEX_BUG_QUARANTINE_DIR="$QUEUE_DIR/quarantined"
 export CODEX_BUG_QUARANTINE_NOTICE_FILE="$TMP/quarantine_notice.log"

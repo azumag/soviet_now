@@ -785,36 +785,6 @@ grep -q 'provider/CLI failure.*shared backoff' "$test_root/log"
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_fact_check_defaults_put_proven_deepseek_first(self):
-        config = (REPO_ROOT / "core/config.sh").read_text(encoding="utf-8")
-        factcheck = (REPO_ROOT / "broadcast/radio_factcheck.sh").read_text(encoding="utf-8")
-        self.assertIn(
-            'RADIO_FACT_CHECK_AGENT="${RADIO_FACT_CHECK_AGENT:-opencode-go:deepseek-v4.1-flash}"',
-            config,
-        )
-        self.assertIn(
-            'RADIO_FACT_CHECK_SECONDARY="${RADIO_FACT_CHECK_SECONDARY:-opencode-go:deepseek-v4.1-flash}"',
-            config,
-        )
-        self.assertIn(
-            'RADIO_FACT_CHECK_TERTIARY="${RADIO_FACT_CHECK_TERTIARY:-opencode-go:muse-spark-1.3-contributor}"',
-            config,
-        )
-        self.assertIn(
-            'RADIO_FACT_CHECK_FALLBACK="${RADIO_FACT_CHECK_FALLBACK:-amd:DeepSeek-V4-Flash}"',
-            config,
-        )
-        self.assertIn('"${RADIO_FACT_CHECK_SECONDARY:-}"', factcheck)
-        self.assertIn('"${RADIO_FACT_CHECK_TERTIARY:-}"', factcheck)
-        self.assertIn('"${RADIO_FACT_CHECK_QUINARY:-}"', factcheck)
-        self.assertLess(
-            factcheck.index('"${RADIO_FACT_CHECK_AGENT:-}"'),
-            factcheck.index('"${RADIO_FACT_CHECK_SECONDARY:-}"'),
-        )
-        self.assertLess(
-            factcheck.index('"${RADIO_FACT_CHECK_TERTIARY:-}"'),
-            factcheck.index('"${RADIO_FACT_CHECK_QUINARY:-}"'),
-        )
 
 
 if __name__ == "__main__":

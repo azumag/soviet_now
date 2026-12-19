@@ -167,18 +167,6 @@ class HanjukuAudioFenceTests(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
-    def test_enqueue_contract_publishes_and_claim_cleanup_removes_sidecar(self):
-        result = self.shell('source "$1/lib/outbound_queue.sh"; enqueue_audio_text text hanjuku_commentary 7 "$2"', ROOT, json.dumps(self.identity))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        target, = (self.root / 'queue').glob('*.txt')
-        self.assertEqual(json.loads(fence.sidecar(target).read_text()), self.identity)
-        self.set_state(lease='new-lease')
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(target.exists())
-        self.assertFalse(fence.sidecar(target).exists())
-        self.assertFalse(Path(str(target) + '.speaker').exists())
-        self.assertFalse((self.root / 'spoken').exists())
 
     def consume_queue(self, after_claim=''):
         say = self.root / 'say_enqueue.sh'
@@ -201,26 +189,7 @@ _play_deferred_radio_queue_once() { :; }
 _play_comment_queue
 ''' % after_claim, ROOT)
 
-    def test_active_queue_plays_once_and_cleans_fence(self):
-        queue_target = self.root / 'queue' / self.target.name
-        self.target.rename(queue_target)
-        fence.sidecar(self.target).rename(fence.sidecar(queue_target))
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / 'spoken').exists())
-        self.assertFalse(fence.sidecar(queue_target).exists())
-        self.assertFalse(queue_target.exists())
 
-    def test_claim_rechecks_after_identity_changed_before_say(self):
-        queue_target = self.root / 'queue' / self.target.name
-        self.target.rename(queue_target)
-        fence.sidecar(self.target).rename(fence.sidecar(queue_target))
-        replacement = self.root / 'replacement.json'
-        replacement.write_text(json.dumps(dict(phase='ready', active={})))
-        result = self.consume_queue('cp replacement.json "$SOREN_ACTIVE_GAME_CONTEXT_FILE";')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.root / 'spoken').exists())
-        self.assertFalse(fence.sidecar(queue_target).exists())
 
     def test_invalid_enqueue_cannot_publish_unfenced_or_inject_path(self):
         for source, value in [('hanjuku:commentary', ''), ('hanjuku_commentary', ''), ('other', json.dumps(self.identity)),
@@ -274,66 +243,9 @@ _play_comment_queue
                 proc.kill()
                 proc.wait()
 
-    def test_full_say_drops_expired_item_without_retry_or_failure_streak(self):
-        shutil.copy2(ROOT / 'say_enqueue.sh', self.root / 'say_enqueue.sh')
-        (self.root / 'lib').mkdir()
-        for name in ('outbound_queue.sh', 'outbound_queue_order.py', 'runtime_audio_fence.py'):
-            shutil.copy2(ROOT / 'lib' / name, self.root / 'lib' / name)
-        self.set_state(lease='replacement')
-        env = dict(self.env, SOREN_OBS_PLATFORM='linux', SAY_RETRY_MAX='6',
-                   SPEAKING_GRACE_SEC='0', TWITCH_SNOOZE_POLL_SEC='0')
-        result = subprocess.run(['bash', './say_enqueue.sh', '--no-preempt', '--wav', str(self.target), '120', '0'],
-                                cwd=self.root, env=env, capture_output=True, text=True, timeout=8)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        played = (self.root / 'tmp/.say_queue/played.log').read_text()
-        self.assertIn('skipped_hanjuku_fence', played)
-        debug = (self.root / 'tmp/.say_queue/debug.log').read_text()
-        self.assertNotIn('say開始 (attempt=', debug)
-        self.assertFalse((self.root / 'tmp/.say_queue/lock').exists())
 
-    def test_legacy_unfenced_queue_is_dropped_without_say(self):
-        target = self.root / 'queue/comment_announce_123_hanjuku:commentary.txt'
-        target.write_text('旧世代の実況です。')
-        Path(str(target) + '.speaker').write_text('7')
-        self.assertTrue(fence.required(target))
-        with self.assertRaises(OSError):
-            fence.check(self.canonical, target)
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.root / 'spoken').exists())
-        self.assertFalse(target.exists())
-        self.assertFalse(Path(str(target) + '.speaker').exists())
 
-    def test_legacy_unfenced_txt_and_claimed_items_cannot_launch_player(self):
-        script = (ROOT / 'say_enqueue.sh').read_text()
-        launcher = script[script.index('_hanjuku_audio_allowed() {'):script.index('# Linux 専用: paplay')]
-        helper = self.root / 'lib'
-        helper.mkdir()
-        (helper / 'runtime_audio_fence.py').symlink_to(ROOT / 'lib/runtime_audio_fence.py')
-        for suffix in ('.txt', '.playing'):
-            with self.subTest(suffix=suffix):
-                target = self.root / ('comment_announce_123_hanjuku:commentary' + suffix)
-                target.write_text('旧世代の実況です。')
-                self.assertTrue(fence.required(target))
-                with self.assertRaises(OSError):
-                    fence.check(self.canonical, target)
-                allowed = self.shell(launcher + '\nCONTENT_FILE="$1"; _hanjuku_audio_allowed', target)
-                self.assertEqual(allowed.returncode, 75, allowed.stderr)
-                result = self.shell(launcher + '\nCONTENT_FILE="$1"; _launch_bg_exec "" touch started; wait "$!"', target)
-                self.assertEqual(result.returncode, 75, result.stderr)
-                self.assertFalse((self.root / 'started').exists())
 
-    def test_actual_say_launcher_uses_fence_after_synthesis(self):
-        # Use the real common player launcher, without TTS/network dependencies.
-        script = (ROOT / 'say_enqueue.sh').read_text()
-        launcher = script[script.index('_launch_bg_exec() {'):script.index('# Linux 専用: paplay')]
-        helper = self.root / 'lib'
-        helper.mkdir()
-        (helper / 'runtime_audio_fence.py').symlink_to(ROOT / 'lib/runtime_audio_fence.py')
-        self.set_state(lease='new-lease')
-        result = self.shell(launcher + '\nCONTENT_FILE="$1"; _launch_bg_exec "" touch started; wait "$!"', self.target)
-        self.assertEqual(result.returncode, 75, result.stderr)
-        self.assertFalse((self.root / 'started').exists())
 
 
 class TrpgRuntimeAudioFenceTests(unittest.TestCase):
@@ -496,81 +408,10 @@ _play_comment_queue
             'enqueue_audio_text "$3" trpg:scene "" "$2" "$4"',
             ROOT, json.dumps(self.identity), text, scope)
 
-    def test_consumer_keeps_same_occurrence_retry_and_other_scene(self):
-        # The enqueue claim is disabled with TTL=0, so a retried occurrence
-        # reaches the consumer as a second queue item.  The persisted dedup
-        # identity still suppresses that retry at playback, while the same
-        # text under another scene is spoken (PR #2552 review P2).
-        for scope in ('scene-1', 'scene-1', 'scene-2'):
-            result = self._enqueue('同じ文', scope)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(list((self.root / 'queue').glob('*.txt'))), 3)
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.played()), 2)
-        self.assertEqual(list((self.root / 'queue').glob('*.txt')), [])
 
-    def test_consumer_suppresses_trpg_items_after_the_session_ended(self):
-        # 停止後抑止 at the consumer: a fenced line queued by a session that
-        # has since reached a terminal phase is dropped without playback.
-        result = self._enqueue('旧runの実況です。', 'scene-1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.set_state(session_phase='END')
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.played(), [])
-        self.assertEqual(list((self.root / 'queue').glob('*.txt')), [])
 
-    def test_consumer_rechecks_trpg_fence_after_claim(self):
-        # A switch that lands between the claim and the say boundary must
-        # still suppress the line (identity replaced under the same lock).
-        result = self._enqueue('切替直後の実況です。', 'scene-9')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        moved = self.root / 'moved.json'
-        moved.write_text(json.dumps(dict(phase='ready', active={})))
-        result = self.consume_queue('cp moved.json "$SOREN_ACTIVE_GAME_CONTEXT_FILE";')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.played(), [])
 
-    def test_consumer_drops_legacy_unfenced_trpg_items(self):
-        # Old producer form: no fence sidecar.  The TRPG namespace is
-        # fence-required, so the consumer drops the item without ever
-        # reaching the player (a2c1b7ffa pinned the helper; this pins the
-        # consumer boundary).
-        legacy = self.root / 'queue' / 'comment_announce_123_trpg:scene.txt'
-        legacy.write_text('旧世代のTRPG実況です。')
-        Path(str(legacy) + '.speaker').write_text('7')
-        result = self.consume_queue()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.played(), [])
-        self.assertFalse(legacy.exists())
-        self.assertFalse(Path(str(legacy) + '.speaker').exists())
 
-    def test_legacy_trpg_items_cannot_launch_player_but_fenced_items_can(self):
-        # Final-launcher contrast (say_enqueue.sh extraction): the old
-        # unfenced TRPG form is refused at both launch helpers, while the
-        # new fenced item with a live session launches the player.
-        script = (ROOT / 'say_enqueue.sh').read_text()
-        launcher = script[script.index('_hanjuku_audio_allowed() {'):script.index('# Linux 専用: paplay')]
-        helper = self.root / 'lib'
-        helper.mkdir()
-        (helper / 'runtime_audio_fence.py').symlink_to(ROOT / 'lib/runtime_audio_fence.py')
-        for suffix in ('.txt', '.playing'):
-            with self.subTest(suffix=suffix):
-                target = self.root / ('comment_announce_123_trpg:scene' + suffix)
-                target.write_text('旧世代のTRPG実況です。')
-                self.assertTrue(fence.required(target))
-                allowed = self.shell(launcher + '\nCONTENT_FILE="$1"; _hanjuku_audio_allowed', target)
-                self.assertEqual(allowed.returncode, 75, allowed.stderr)
-                result = self.shell(launcher + '\nCONTENT_FILE="$1"; _launch_bg_exec "" touch started; wait "$!"', target)
-                self.assertEqual(result.returncode, 75, result.stderr)
-                self.assertFalse((self.root / 'started').exists())
-        allowed = self.shell(launcher + '\nCONTENT_FILE="$1"; _hanjuku_audio_allowed', self.target)
-        self.assertEqual(allowed.returncode, 0, allowed.stderr)
-        result = self.shell(launcher + '\nCONTENT_FILE="$1"; _launch_bg_exec "" touch started; wait "$!"', self.target)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / 'started').exists())
-        (self.root / 'started').unlink()
 
     # --- Run-record size boundaries (#2548 review 2 P2) -----------------------
 

@@ -81,29 +81,6 @@ def _infinite_loop_bodies(text):
                 yield start, "\n".join(lines[start - 1:number])
 
 
-class PollIntervalTests(unittest.TestCase):
-    def test_invalid_interval_falls_back_to_default(self):
-        self.assertEqual(_poll_interval("", 30, 1), "30")
-        self.assertEqual(_poll_interval("abc", 30, 1), "30")
-        self.assertEqual(_poll_interval("-5", 30, 1), "30")
-
-    def test_zero_and_sub_minimum_are_clamped(self):
-        self.assertEqual(_poll_interval("0", 30, 1), "1")
-        self.assertEqual(_poll_interval("1", 30, 5), "5")
-
-    def test_minimum_of_one_second_is_enforced(self):
-        self.assertEqual(_poll_interval("2", 2, 0), "2")
-        self.assertEqual(_poll_interval("", 0, 0), "1")
-
-    def test_poll_sleep_never_returns_immediately(self):
-        script = (
-            f'source "{ROOT}/lib/poll_wait.sh"; '
-            'start=$SECONDS; docich_poll_sleep 0; echo $((SECONDS - start))'
-        )
-        elapsed = int(subprocess.check_output([BASH, "-c", script], text=True).strip())
-        self.assertGreaterEqual(elapsed, 1)
-
-
 class PollStatusProbeTests(unittest.TestCase):
     def test_probe_cadence_and_cpu(self):
         before = resource.getrusage(resource.RUSAGE_CHILDREN)

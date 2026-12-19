@@ -163,67 +163,9 @@ class AiGenerateBackoffTests(unittest.TestCase):
         self.assertIn("main=deepseek-v4-flash", rendered)
         self.assertIn("fb=fixture-fallback", rendered)
 
-    def test_radio_quality_failure_does_not_set_model_backoff(self) -> None:
-        source = (REPO_ROOT / "broadcast/radio_engine.sh").read_text(encoding="utf-8")
-        start = source.index("品質チェック失敗")
-        end = source.index("done # attempt loop end", start)
-        quality_retry = source[start:end]
-        self.assertNotIn("_ai_backoff_set", quality_retry)
-        self.assertIn("モデルbackoffなし", quality_retry)
 
-    def test_mixed_language_repairs_local_span_before_full_regeneration(self) -> None:
-        source = (REPO_ROOT / "broadcast/radio_engine.sh").read_text(encoding="utf-8")
-        start = source.index("品質チェック失敗")
-        end = source.index("done # attempt loop end", start)
-        quality_retry = source[start:end]
-        self.assertIn('if [ "$_qr" = "FAIL:mixed_language" ]', quality_retry)
-        self.assertIn("_radio_repair_mixed_language", quality_retry)
-        self.assertLess(
-            quality_retry.index("_radio_repair_mixed_language"),
-            quality_retry.index("_radio_build_rewrite_prompt"),
-        )
 
-    def test_comment_global_backoff_is_only_set_for_rate_limit_outcome(self) -> None:
-        source = (REPO_ROOT / "broadcast/comment.sh").read_text(encoding="utf-8")
-        start = source.index("_comment_handle_generation_failure()")
-        end = source.index("\n}", start) + len("\n}")
-        policy = source[start:end]
-        self.assertIn("generation_rate_limited", policy)
-        self.assertIn("_comment_failure_backoff_set", policy)
-        self.assertIn("_comment_failure_backoff_clear", policy)
-        self.assertIn("形式/通常失敗、バックオフなし", policy)
-        self.assertIn('_comment_handle_generation_failure "$generation_rate_limited"', source)
 
-    def test_comment_global_backoff_runtime_only_tracks_rate_limit(self) -> None:
-        with tempfile.TemporaryDirectory(dir="/tmp") as temp_dir:
-            root = Path(temp_dir)
-            backoff = root / "comment_generation_backoff_until"
-            script = textwrap.dedent(
-                f"""
-                set -u
-                source {REPO_ROOT / 'core/helpers.sh'!s}
-                source {REPO_ROOT / 'broadcast/comment.sh'!s}
-                log() {{ :; }}
-                COMMENT_FAILURE_BACKOFF_FILE={backoff!s}
-                COMMENT_FAILURE_BACKOFF_SEC=3600
-                _comment_handle_generation_failure false
-                [ ! -f {backoff!s} ] || exit 11
-                _comment_handle_generation_failure true
-                [ -f {backoff!s} ] || exit 12
-                [ "$(cat {backoff!s})" -gt "$(date +%s)" ] || exit 13
-                _comment_handle_generation_failure false
-                [ ! -f {backoff!s} ] || exit 14
-                """
-            )
-            result = subprocess.run(
-                ["bash", "-c", script],
-                cwd=REPO_ROOT,
-                env=os.environ.copy(),
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def _run_list(self, mode: str) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory(dir="/tmp") as temp_dir:

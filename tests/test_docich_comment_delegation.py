@@ -287,7 +287,7 @@ class CommentLibraryDelegationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.splitlines(), ["no-local", "rc=37"])
 
-    def test_libraries_fail_open_when_root_empty_missing_or_target_absent(self):
+    def test_libraries_fail_closed_when_root_empty_missing_or_target_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cases = []
@@ -313,11 +313,11 @@ class CommentLibraryDelegationTests(unittest.TestCase):
                     ])
                     result = run_bash(script, controlled_env(DOCICH_ROOT=root_value), cwd=local_root)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("local-present", result.stdout)
-                    self.assertIn("rc=0", result.stdout)
+                    self.assertIn("no-local", result.stdout)
+                    self.assertIn("rc=1", result.stdout)
                     self.assertIn("soren=unset", result.stdout)
 
-    def test_security_invalid_targets_fail_open(self):
+    def test_security_invalid_targets_fail_closed(self):
         kinds = ("parent-symlink", "file-symlink", "self-reference", "hardlink-self", "directory", "unreadable")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -345,8 +345,8 @@ class CommentLibraryDelegationTests(unittest.TestCase):
                                 target.chmod(0o644)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertNotIn("delegated", result.stdout)
-                        self.assertIn("local-present", result.stdout)
-                        self.assertIn("rc=0", result.stdout)
+                        self.assertIn("no-local", result.stdout)
+                        self.assertIn("rc=1", result.stdout)
                         self.assertIn("soren=unset", result.stdout)
 
     def test_source_inside_function_returns_to_caller(self):
@@ -528,7 +528,7 @@ class CommentLibraryDelegationTests(unittest.TestCase):
             base = Path(tmp)
             for label, root_value, expect_marker in (
                 ("delegated", base / "docich", False),
-                ("fallback", "", True),
+                ("fail-closed", "", False),
             ):
                 with self.subTest(label=label):
                     case_dir = base / label
@@ -550,11 +550,13 @@ class CommentLibraryDelegationTests(unittest.TestCase):
                             executable=False,
                         )
                     result = run_bash(
-                        f"source {q(wrapper)}",
+                        f"source {q(wrapper)}\nrc=$?\necho rc=$rc",
                         controlled_env(DOCICH_ROOT=root_value),
                         cwd=local_root,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    expected_rc = "rc=0" if label == "delegated" else "rc=1"
+                    self.assertIn(expected_rc, result.stdout)
                     self.assertEqual(marker.exists(), expect_marker)
 
     def test_all_seven_comment_files_delegate_with_fake_docich(self):
@@ -719,7 +721,7 @@ class CommentWorkerDelegationTests(unittest.TestCase):
             self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["x"])
             self.assertNotIn("起動 (PID=", stdout)
 
-    def test_invalid_or_missing_targets_fail_open_to_local_worker(self):
+    def test_invalid_or_missing_targets_fail_closed_for_local_worker(self):
         kinds = (
             "empty-root",
             "missing-root",
@@ -782,9 +784,9 @@ class CommentWorkerDelegationTests(unittest.TestCase):
                     finally:
                         if kind == "unreadable" and target.exists() and not target.is_symlink():
                             target.chmod(0o644)
-                    self.assertEqual(proc.returncode, 0, stderr)
-                    self.assertIn("起動 (PID=", stdout)
-                    self.assertIn("stop ファイル検出", stdout)
+                    self.assertEqual(proc.returncode, 78, stderr)
+                    self.assertIn("local implementation removed", stderr)
+                    self.assertNotIn("起動 (PID=", stdout)
                     self.assertFalse(marker.exists())
 
     def test_preset_soren_root_is_preserved(self):
@@ -914,7 +916,7 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("semantic-docich-boom", result.stderr)
 
-    def test_fail_open_conditions_use_local_implementation(self):
+    def test_invalid_delegation_conditions_fail_closed(self):
         filename = "comment_semantic_quality.py"
         local_file = ROOT / "lib" / filename
         kinds = (
@@ -972,10 +974,10 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
                     finally:
                         if kind == "unreadable" and target.exists() and not target.is_symlink():
                             target.chmod(0o644)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines(), ["ABC", "semantic_under_test"])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("local implementation removed", result.stderr)
 
-    def test_hardlink_self_reference_fails_open(self):
+    def test_hardlink_self_reference_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             local_root = base / "local"
@@ -995,10 +997,10 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
                 "print(m.evaluate_response.__module__)",
             ])
             result = run_python(code, controlled_env(DOCICH_ROOT=docich))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["ABC", "semantic_under_test"])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("local implementation removed", result.stderr)
 
-    def test_cli_fail_open_without_args_shows_usage(self):
+    def test_cli_fails_closed_without_docich(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             for label, root_value in (("empty", ""), ("missing", base / "missing-docich")):
@@ -1011,10 +1013,10 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
                         env=controlled_env(DOCICH_ROOT=root_value),
                         cwd=ROOT,
                     )
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn("usage:", result.stderr)
+                    self.assertEqual(result.returncode, 78)
+                    self.assertIn("local implementation removed", result.stderr)
 
-    def test_cli_fail_open_uses_local_implementation(self):
+    def test_cli_fails_closed_regardless_of_input_without_docich(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             prompt = base / "prompt.txt"
@@ -1023,9 +1025,9 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             marker = base / "docich-called"
-            for label, response, expected_rc in (
-                ("nonanswer", "応援しています。これからも頑張ります。\n", 1),
-                ("answer", "順調です。問題ありません。\n", 0),
+            for label, response in (
+                ("nonanswer", "応援しています。これからも頑張ります。\n"),
+                ("answer", "順調です。問題ありません。\n"),
             ):
                 with self.subTest(label=label):
                     result = subprocess.run(
@@ -1043,7 +1045,8 @@ class CommentSemanticQualityDelegationTests(unittest.TestCase):
                         env=controlled_env(DOCICH_ROOT="", INVOKE_LOG=marker),
                         cwd=ROOT,
                     )
-                    self.assertEqual(result.returncode, expected_rc, result.stderr)
+                    self.assertEqual(result.returncode, 78, result.stderr)
+                    self.assertIn("local implementation removed", result.stderr)
                     self.assertFalse(marker.exists())
 
 

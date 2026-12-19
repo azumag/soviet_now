@@ -158,26 +158,33 @@ if RADIO_CPU_LOADAVG_TEST_PERCENT=249 _radio_generation_blocked_by_cpu_load 50; 
 # ============================================================
 # /proc/stat 差分: 前回スナップショットから実busy%を算出する
 # ============================================================
-if [ -r /proc/stat ]; then
-	_cur=$(awk '$1=="cpu"{t=0; for(i=2;i<=9;i++) t+=$i; print t, $5+$6; exit}' /proc/stat)
+# 決定的な検証のため、凍結した偽 /proc/stat を使う（実 /proc/stat だと
+# 関数が再読みする間に実 jiffies が混入し、idle runner では busy 99% ケースが
+# しきい値 95% を下回って flake する）。RADIO_CPU_STAT_SOURCE は関数側の
+# 正式な override フック。
+_fake_stat="$TMP/fake_proc_stat"
+# total=100000 (fields2-9: 10000+0+10000+80000+0+0+0+0), idle+iowait=80000 (field5+field6)
+printf 'cpu  10000 0 10000 80000 0 0 0 0 0 0\n' >"$_fake_stat"
+if [ -r "$_fake_stat" ]; then
+	_cur=$(awk '$1=="cpu"{t=0; for(i=2;i<=9;i++) t+=$i; print t, $5+$6; exit}' "$_fake_stat")
 	_cur_total=${_cur%% *}
 	_cur_idle=${_cur##* }
 	_prev_ts=$(($(date +%s) - 120))
 
 	reset
 	printf '%s %s %s\n' "$_prev_ts" "$((_cur_total - 10000))" "$((_cur_idle - 9000))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
-	if RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat: busy 10% should allow generation"; else ok "stat: busy 10% allows generation"; fi
+	if RADIO_CPU_STAT_SOURCE="$_fake_stat" RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat: busy 10% should allow generation"; else ok "stat: busy 10% allows generation"; fi
 	[ -s "$TMP_MARKERS_DIR/.radio_cpu_stat_prev" ] && ok "stat: snapshot refreshed after diff" || not_ok "stat: snapshot not refreshed"
 
 	reset
 	printf '%s %s %s\n' "$_prev_ts" "$((_cur_total - 10000))" "$((_cur_idle - 100))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
-	if RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then ok "stat: busy 99% blocks generation"; else not_ok "stat: busy 99% should block"; fi
+	if RADIO_CPU_STAT_SOURCE="$_fake_stat" RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then ok "stat: busy 99% blocks generation"; else not_ok "stat: busy 99% should block"; fi
 
 	reset
 	printf '%s %s %s\n' "$(($(date +%s) - 7200))" "$((_cur_total - 10000))" "$((_cur_idle - 100))" >"$TMP_MARKERS_DIR/.radio_cpu_stat_prev"
-	if CPU_LOAD_TEST_PERCENT=50 RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat stale: fallback 50% should allow"; else ok "stat stale: falls back to env hook (50% allows)"; fi
+	if RADIO_CPU_STAT_SOURCE="$_fake_stat" CPU_LOAD_TEST_PERCENT=50 RADIO_CPU_LOADAVG_TEST_PERCENT=0 _radio_generation_blocked_by_cpu_load ""; then not_ok "stat stale: fallback 50% should allow"; else ok "stat stale: falls back to env hook (50% allows)"; fi
 else
-	ok "stat: /proc/stat unavailable on this host, diff cases skipped"
+	ok "stat: fake stat source unavailable, diff cases skipped"
 fi
 
 # ============================================================

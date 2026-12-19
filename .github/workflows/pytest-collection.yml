@@ -70,7 +70,7 @@ jobs:
       # time to first use for this guard, and no other workflow runs it, so
       # it is exercised here, after the
       # checkout check so its own runtime writes cannot be mistaken for
-      # collection side effects.  (test_poll_wait.py and
+      # collection side effects.  (
       # test_isolated_runner_rootless.py are run by cpu-idle-paths and
       # isolated-apply.)
       - name: Test whose import-time probe moved to run time

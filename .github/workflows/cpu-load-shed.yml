@@ -5,16 +5,12 @@ on:
     paths:
       - 'broadcast/scheduler.sh'
       - 'tests/test_radio_cpu_load_shed.sh'
-      - 'tests/test_peak_hour_queue_gate.sh'
-      - 'tests/test_radio_backpressure.sh'
       - '.github/workflows/cpu-load-shed.yml'
   push:
     branches: [main]
     paths:
       - 'broadcast/scheduler.sh'
       - 'tests/test_radio_cpu_load_shed.sh'
-      - 'tests/test_peak_hour_queue_gate.sh'
-      - 'tests/test_radio_backpressure.sh'
       - '.github/workflows/cpu-load-shed.yml'
 
 permissions:
@@ -29,6 +25,4 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/test_radio_cpu_load_shed.sh
-      - run: bash tests/test_peak_hour_queue_gate.sh
-      - run: bash tests/test_radio_backpressure.sh
       - run: bash -n broadcast/scheduler.sh
