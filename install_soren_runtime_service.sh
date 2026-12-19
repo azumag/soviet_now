@@ -224,7 +224,6 @@ for file in \
 	"$RUNTIME_UNIT_SOURCE" \
 	"$PULSE_CLIENT_CONF_SOURCE" \
 	wait_soren_runtime_prereqs.sh \
-	wait_soren_bgm_pulse.sh \
 	start_all.sh \
 	stop_soren.sh \
 	soviet_watchdog.sh \
@@ -275,7 +274,7 @@ if [ "$(loginctl show-user "$EXPECTED_USER" -p Linger --value 2>/dev/null || tru
 	LINGER_WAS_ENABLED=1
 fi
 
-chmod 0755 wait_soren_runtime_prereqs.sh wait_soren_bgm_pulse.sh
+chmod 0755 wait_soren_runtime_prereqs.sh
 sudo loginctl enable-linger "$EXPECTED_USER"
 sudo install -o root -g root -m 0644 "$RUNTIME_UNIT_SOURCE" "$RUNTIME_UNIT_TARGET"
 sudo systemctl daemon-reload

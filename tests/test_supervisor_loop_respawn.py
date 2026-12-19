@@ -30,7 +30,7 @@ SOURCE = (ROOT / "start_all.sh").read_text()
 COMMON_DELIVERY_UNITS = (
     "soren-rtmp-relay",
     "soren-rtmps-bridge",
-    "soren-bgm",
+    "docich-bgm",
     "docich-shared-overlay",
     "xvfb",
 )

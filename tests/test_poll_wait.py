@@ -37,7 +37,6 @@ RESIDENT_WORKERS = (
     "workers/stream_noon_audit.sh",
     "workers/radio_worker.sh",
     "soviet_watchdog.sh",
-    "bgm_worker.sh",
 )
 
 

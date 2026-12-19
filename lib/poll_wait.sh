@@ -23,7 +23,7 @@
 # The FIFO is unlinked right after it is opened, so nothing is left behind in
 # the runtime tree, concurrent workers never share a wait descriptor, and the
 # script-owned descriptor 8 does not collide with the flock descriptor 9 that
-# bgm_worker.sh holds.
+# some callers hold.
 #
 # Callers that already own descriptor 8 can pass DOCICH_POLL_WAIT_FD to move it.
 

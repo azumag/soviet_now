@@ -40,10 +40,9 @@ XDG_RUNTIME_DIR を持たず `/tmp/pulse-*/native` にソケットを作った�
 - ソケット `/run/user/1001/pulse/native`、`pactl info`、`soren_null` sink を実測し、
   欠けていれば null sink を load する。
 
-`deploy/soren-bgm/soren-bgm.service` は `XDG_RUNTIME_DIR` と `PULSE_SERVER` を明示し、
-BGM worker の子プロセスが private server を autospawn できないようにした。system unit の
-変更は `sudo systemctl daemon-reload && sudo systemctl restart soren-bgm.service` で
-反映する（BGM のみ再起動し、encoder と配信は維持する）。
+`deploy/soren-bgm/soren-bgm.service`（ADR 0006 PR 18 で撤去。BGM owner は 2026-12-20 に
+docich 側 `docich-bgm.service` へ切替済み）は `XDG_RUNTIME_DIR` と `PULSE_SERVER` を明示し、
+BGM worker の子プロセスが private server を autospawn できないようにした。
 
 ### encoder の capture 喪失監視
 

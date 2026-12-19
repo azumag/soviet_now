@@ -10,9 +10,6 @@ PREREQS = REPO_ROOT / "wait_soren_runtime_prereqs.sh"
 INSTALLER = REPO_ROOT / "install_soren_runtime_service.sh"
 UNIT = REPO_ROOT / "deploy" / "soren-runtime" / "soren-runtime.service"
 CHAT_WORKER = REPO_ROOT / "workers" / "chat_worker.sh"
-# docich #2008: the shared PulseAudio permanence surface.
-BGM_UNIT = REPO_ROOT / "deploy" / "soren-bgm" / "soren-bgm.service"
-BGM_PULSE_GUARD = REPO_ROOT / "wait_soren_bgm_pulse.sh"
 PULSE_CLIENT_CONF = REPO_ROOT / "deploy" / "pulse" / "client.conf"
 
 
@@ -305,87 +302,6 @@ esac
         env_reload = main_loop.index("# .env を毎試合再読込")
         reload_call = main_loop.index("game_lifecycle_load_player_policy")
         self.assertGreater(reload_call, env_reload)
-
-    # ---- docich #2008: shared PulseAudio permanence -------------------------
-
-    def test_bgm_unit_pins_the_shared_pulse_and_fails_closed(self) -> None:
-        unit = BGM_UNIT.read_text(encoding="utf-8")
-        self.assertIn("Environment=HOME=/home/ubuntu", unit)
-        self.assertIn("Environment=XDG_RUNTIME_DIR=/run/user/1001", unit)
-        self.assertIn(
-            "Environment=PULSE_SERVER=unix:/run/user/1001/pulse/native", unit
-        )
-        self.assertIn(
-            "ExecStartPre=/home/ubuntu/soren/wait_soren_bgm_pulse.sh", unit
-        )
-        self.assertTrue(BGM_PULSE_GUARD.stat().st_mode & 0o111)
-        self.assertIn("ExecStart=/home/ubuntu/soren/bgm_worker.sh", unit)
-        # The unit must never own or start an audio server (the comments may
-        # name the incident, but no directive may enable autospawn).
-        self.assertNotIn("pulseaudio --start", unit)
-        self.assertNotIn("autospawn = yes", unit)
-        self.assertNotIn("autospawn=yes", unit)
-
-    def test_bgm_pulse_guard_never_starts_a_server(self) -> None:
-        source = BGM_PULSE_GUARD.read_text(encoding="utf-8")
-        self.assertIn("refusing to start BGM", source)
-        self.assertIn("this unit must not autospawn a private PulseAudio server", source)
-        self.assertNotIn("pulseaudio --start", source)
-        self.assertNotIn("systemctl", source)
-        self.assertNotIn("kill", source)
-
-    def test_bgm_pulse_guard_fails_closed_while_pulse_is_silent(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            fake_bin = root / "bin"
-            write_fake_pactl(
-                fake_bin, info_ready_marker=root / "never-created"
-            )
-            env = {
-                **os.environ,
-                "PATH": f"{fake_bin}:/usr/bin:/bin",
-                "SOREN_BGM_PULSE_WAIT_SEC": "5",
-            }
-            result = subprocess.run(
-                ["bash", str(BGM_PULSE_GUARD)],
-                cwd=REPO_ROOT,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("did not become ready", result.stderr)
-            self.assertIn("must not autospawn", result.stderr)
-
-    def test_bgm_pulse_guard_reports_ok_and_loads_the_sink_idempotently(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            fake_bin = root / "bin"
-            log = root / "pactl.log"
-            write_fake_pactl(fake_bin, sink_present=False, log=log)
-            env = {
-                **os.environ,
-                "PATH": f"{fake_bin}:/usr/bin:/bin",
-                "SOREN_BGM_PULSE_WAIT_SEC": "5",
-            }
-            result = subprocess.run(
-                ["bash", str(BGM_PULSE_GUARD)],
-                cwd=REPO_ROOT,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("soren_bgm_pulse=ok", result.stdout)
-            calls = log.read_text(encoding="utf-8")
-            self.assertIn("load-module module-null-sink sink_name=soren_null", calls)
-            # The guard is a client only: it must not touch server defaults.
-            self.assertNotIn("set-default-sink", calls)
-            self.assertNotIn("set-default-source", calls)
 
     def test_runtime_prereqs_start_the_user_pulse_units_when_socket_is_silent(
         self,
