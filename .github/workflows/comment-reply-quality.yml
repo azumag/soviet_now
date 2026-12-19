@@ -6,6 +6,7 @@ on:
       - 'broadcast/comment_lib.sh'
       - 'broadcast/comment_quality.sh'
       - 'broadcast/comment_runtime_policy.sh'
+      - 'broadcast/comment_screen_context.sh'
       - 'broadcast/radio_engine.sh'
       - 'broadcast/radio_state.sh'
       - 'broadcast/radio_persona.sh'
@@ -20,6 +21,7 @@ on:
       - 'workers/radio_worker.sh'
       - 'fetch_radio_grounding.py'
       - 'tests/test_docich_radio_delegation.py'
+      - 'tests/test_docich_comment_delegation.py'
       - 'core/helpers.sh'
       - 'eloop_lib.sh'
       - 'prompts/comment*.md'
@@ -70,6 +72,7 @@ on:
       - 'broadcast/comment_lib.sh'
       - 'broadcast/comment_quality.sh'
       - 'broadcast/comment_runtime_policy.sh'
+      - 'broadcast/comment_screen_context.sh'
       - 'broadcast/radio_engine.sh'
       - 'broadcast/radio_state.sh'
       - 'broadcast/radio_persona.sh'
@@ -84,6 +87,7 @@ on:
       - 'workers/radio_worker.sh'
       - 'fetch_radio_grounding.py'
       - 'tests/test_docich_radio_delegation.py'
+      - 'tests/test_docich_comment_delegation.py'
       - 'core/helpers.sh'
       - 'eloop_lib.sh'
       - 'prompts/comment*.md'
@@ -161,6 +165,12 @@ jobs:
         run: |
           bash -n workers/radio_worker.sh broadcast/radio_state.sh broadcast/radio_engine.sh broadcast/radio_persona.sh broadcast/radio_themes.sh broadcast/radio_news.sh broadcast/radio_news_context.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_factcheck.sh broadcast/radio_corners.sh broadcast/radio_celebration.sh
           python3 -m py_compile fetch_radio_grounding.py
+      - name: Docich comment delegation regressions
+        run: python3 -m unittest -v tests.test_docich_comment_delegation
+      - name: Docich comment delegation syntax
+        run: |
+          bash -n workers/chat_worker.sh broadcast/comment_quality.sh broadcast/comment.sh broadcast/comment_runtime_policy.sh broadcast/comment_lib.sh broadcast/comment_screen_context.sh
+          python3 -m py_compile lib/comment_semantic_quality.py
       - name: Weather-corner shared audio consumer
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"
