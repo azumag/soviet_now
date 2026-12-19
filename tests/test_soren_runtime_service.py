@@ -318,6 +318,7 @@ esac
         self.assertIn(
             "ExecStartPre=/home/ubuntu/soren/wait_soren_bgm_pulse.sh", unit
         )
+        self.assertTrue(BGM_PULSE_GUARD.stat().st_mode & 0o111)
         self.assertIn("ExecStart=/home/ubuntu/soren/bgm_worker.sh", unit)
         # The unit must never own or start an audio server (the comments may
         # name the incident, but no directive may enable autospawn).
