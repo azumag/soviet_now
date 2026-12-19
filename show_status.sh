@@ -160,7 +160,7 @@ MIN_GAMES_BEFORE_IMPROVE_ENV="${MIN_GAMES_BEFORE_IMPROVE:-}"
 MIN_GAMES_BEFORE_IMPROVE=${MIN_GAMES_BEFORE_IMPROVE:-$(_config_int_default MIN_GAMES_BEFORE_IMPROVE 12)}
 YOUTUBE_CHAT_ENABLED=${YOUTUBE_CHAT_ENABLED:-$(_env_config_value_default YOUTUBE_CHAT_ENABLED 0)}
 KICK_CHAT_ENABLED=${KICK_CHAT_ENABLED:-$(_env_config_value_default KICK_CHAT_ENABLED 0)}
-STREAM_BACKEND=${SOREN_STREAM_BACKEND:-$(_env_config_value_default SOREN_STREAM_BACKEND obs)}
+STREAM_BACKEND=${SOREN_STREAM_BACKEND:-$(_env_config_value_default SOREN_STREAM_BACKEND ffmpeg)}
 STREAM_BACKEND=${STREAM_BACKEND:l}
 DIRECT_SOAK_STATE_DIR=${SOREN_DIRECT_SOAK_STATE_DIR:-tmp/state/direct_soak}
 DIRECT_AV_SYNC_STATE_FILE=${SOREN_DIRECT_AV_SYNC_STATE_FILE:-tmp/state/direct_av_sync_probe.json}
@@ -256,21 +256,40 @@ _ai_backoff_status_lines() {
 }
 
 _direct_stream_status_line() {
-	local raw=""
-	if [[ ! -x ./direct_stream.sh ]]; then
-		printf 'unknown|direct_stream.sh missing'
-		return 0
-	fi
-	raw=$(./direct_stream.sh status 2>/dev/null || true)
-	DIRECT_STREAM_STATUS_RAW="$raw" python3 - <<'PY' 2>/dev/null || printf 'unknown|status unavailable'
+	DIRECT_STREAM_STATE_DIR="${SOREN_DIRECT_STREAM_STATE_DIR:-tmp/state/direct_stream}" python3 - <<'PY' 2>/dev/null || printf 'unknown|status unavailable'
 import json
 import os
+from pathlib import Path
 
+# ADR 0007 stage F: the legacy direct_stream.sh delegation shim is retired.
+# docich-stream.service owns the encoder and writes the same status.json at the
+# same location, so read-only consumers read the state file directly.  The
+# output_url must never appear on dashboards, so strip it here as well.
+def pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+state_dir = Path(os.environ.get("DIRECT_STREAM_STATE_DIR") or "tmp/state/direct_stream")
 try:
-    state = json.loads(os.environ.get("DIRECT_STREAM_STATUS_RAW", ""))
+    state = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
 except Exception:
-    print("unknown|invalid status JSON")
-    raise SystemExit(0)
+    state = None
+if isinstance(state, dict):
+    state.pop("output_url", None)
+    state["running"] = bool(state.get("running")) and (
+        pid_alive(state.get("pid")) or pid_alive(state.get("ffmpeg_pid"))
+    )
+else:
+    state = {"backend": "ffmpeg", "running": False, "state": "not_started"}
 
 if state.get("running") is True:
     fps = state.get("fps", 0)

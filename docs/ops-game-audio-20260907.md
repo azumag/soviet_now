@@ -47,7 +47,8 @@ BGM worker の子プロセスが private server を autospawn できないよう
 
 ### encoder の capture 喪失監視
 
-`lib/direct_stream.py` は live 配信中、既定10秒間隔で `pactl list source-outputs` を
+`lib/direct_stream.py`（ADR 0007 段階 Fで撤去。現在は docich 側 `docich.stream_supervisor`
+が同じ監視を担う）は live 配信中、既定10秒間隔で `pactl list source-outputs` を
 読み、この FFmpeg の source-output が実際に存在するかを確認する。
 
 - 一度でも capture を観測したあと、daemon は応答するのに source-output が
@@ -64,5 +65,6 @@ BGM worker の子プロセスが private server を autospawn できないよう
 
 コード配備後の反映は、この変更を含む Soren runtime の通常 deploy で行う。
 `audio_capture` が `status=ok` を保ち、deploy 後に encoder の source-output が
-維持されることを diagnostics と `direct_stream.sh status` で確認する。
+維持されることを diagnostics と `tmp/state/direct_stream/status.json` で確認する
+（`direct_stream.sh` は ADR 0007 段階 Fで撤去済み）。
 

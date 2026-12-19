@@ -536,7 +536,7 @@ sudoedit /etc/soren-rtmp/push.conf   # push rtmp://127.0.0.1:19351/app/<STREAM_K
 sudo nginx -t -c /etc/soren-rtmp/nginx.conf && sudo systemctl reload soren-rtmp-relay.service
 ```
 
-**reload だけでは新しい push 先は有効にならない。** nginx は reload 時に旧workerが既存の publish 接続を持ち続けるため、追加した `push` は次の publish セッションから効く。反映には publisher（`direct_stream`）の再起動が必要で、その間 Twitch/YouTube も数秒途切れる。
+**reload だけでは新しい push 先は有効にならない。** nginx は reload 時に旧workerが既存の publish 接続を持ち続けるため、追加した `push` は次の publish セッションから効く。反映には publisher（encoder。ADR 0007 以降は `docich-stream.service`）の再起動が必要で、その間 Twitch/YouTube も数秒途切れる。
 
 relayへの実配信スモーク試験では、OBSとFFmpegを同時に動かすと短時間でもdropが発生した。したがって本番切替では、relayとpush先を先に検証した後、OBS配信を停止してからFFmpeg workerを起動する。OBSと直接配信を同一VM上で並行稼働させる方式は、同時配信の手段にはしない。同時配信はrelayの複数 `push` で1回のエンコードを共有する。
 
@@ -547,15 +547,15 @@ A/V同期はFFmpegカナリア切替直後、soak monitorを開始する前に `
 `SOREN_DIRECT_STREAM_AUDIO_DELAY_MS` はFFmpegで合成音声へ加える固定遅延で、0〜2000msだけを許可する。Oracle A1のX11grab/PulseAudio実測では音声が映像より約150ms先行したためLinux profileは150msとし、A/V probeの合格値に基づいてのみ調整する。
 
 ```bash
-# 1時間カナリア
-./direct_stream_soak.sh start --duration 3600 --interval 60
+# 1時間カナリア（ADR 0007 段階 F で wrapper は撤去。module を直接実行する）
+python3 lib/direct_soak.py start --duration 3600 --interval 60
 
 # 状態・途中集計
-./direct_stream_soak.sh status
-./direct_stream_soak.sh summary --expected-duration 3600
+python3 lib/direct_soak.py status
+python3 lib/direct_soak.py summary --expected-duration 3600
 
 # 24時間受入
-./direct_stream_soak.sh start --duration 86400 --interval 60
+python3 lib/direct_soak.py start --duration 86400 --interval 60
 ```
 
 #### 2026-08-11 実機短時間受入

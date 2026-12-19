@@ -292,9 +292,9 @@ def _system_snapshot(ffmpeg_pid: object) -> dict[str, object]:
 
 def _publisher_count(proc_root: Path = Path("/proc")) -> int:
     def is_owner_command(parts: list[bytes]) -> bool:
+        # ADR 0007 stage F: the legacy lib/direct_stream.py runner is retired and
+        # can never reappear, so only the docich supervisor is the owner command.
         for index, part in enumerate(parts):
-            if part in {b"lib/direct_stream.py"} or part.endswith(b"/lib/direct_stream.py"):
-                return index + 1 < len(parts) and parts[index + 1] == b"run"
             if part != b"docich.stream_supervisor":
                 continue
             index += 1

@@ -169,10 +169,6 @@ ffmpeg)
 		;;
 	esac
 	;;
-obs)
-	echo "SOREN_STREAM_BACKEND=obs is retired; use docich-stream.service" >&2
-	exit 2
-	;;
 *)
 	echo "SOREN_STREAM_BACKEND must be ffmpeg" >&2
 	exit 2

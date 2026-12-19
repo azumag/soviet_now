@@ -258,7 +258,7 @@ if [ -e tmp/stop ]; then
 	exit 2
 fi
 # Validate the exact supervisor configuration before stopping the manual runtime.
-# A retired SOREN_STREAM_BACKEND=obs in .env must fail here, not after the old
+# An invalid SOREN_STREAM_BACKEND in .env must fail here, not after the old
 # supervisor has been stopped.
 if ! SOREN_ENV_FILE="$ENV_FILE" ./start_all.sh --print-worker-config >/dev/null; then
 	echo "runtime configuration failed validation; refusing to migrate" >&2
