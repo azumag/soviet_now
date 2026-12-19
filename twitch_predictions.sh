@@ -13,6 +13,15 @@ source lib/outbound_queue.sh 2>/dev/null || true
 
 PREDICTIONS_COMMAND="${1:-}"
 
+# broadcast yield (ADR 0009 §5.2): バックグラウンド中は新規予想ラウンドを開かない。
+# resolve/cancel/status は締め切り・清算のために通す。
+source lib/broadcast_yield.sh 2>/dev/null || true
+if [ "$PREDICTIONS_COMMAND" = "create" ] && broadcast_yield_active 2>/dev/null; then
+	broadcast_yield_audit "twitch_predictions" "create_suppressed"
+	_log "SKIP: broadcast yield active; prediction create suppressed"
+	exit 0
+fi
+
 # 予想系は毎回の実行で最新の .env を読む。
 # 長寿命の親プロセスから古い exported env を引き継いでも、
 # 後から追加・更新した Twitch 関連トークンをここで反映させる。

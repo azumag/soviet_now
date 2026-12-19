@@ -5,6 +5,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# broadcast yield (ADR 0009 §5.2): バックグラウンド中はオーバーレイ通知を抑制。
+# 非活性時は現行どおり動く（既定 OFF）。
+if [ -f lib/broadcast_yield.sh ]; then
+	source lib/broadcast_yield.sh
+	broadcast_yield_suppress_or_exit "overlay_notify"
+fi
+
 ELOOP_LIB_DIR="$(pwd)"
 export ELOOP_LIB_DIR
 # shellcheck source=/dev/null

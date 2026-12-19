@@ -4,6 +4,11 @@
 set -euo pipefail
 
 ELOOP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# broadcast yield (ADR 0009 §5.2): バックグラウンド中は改善オーバーレイ生成を抑制
+if [ -f "$ELOOP_LIB_DIR/lib/broadcast_yield.sh" ]; then
+	source "$ELOOP_LIB_DIR/lib/broadcast_yield.sh"
+	broadcast_yield_suppress_or_exit "generate_improve_overlay"
+fi
 export ELOOP_LIB_DIR
 # shellcheck source=/dev/null
 source "$ELOOP_LIB_DIR/core/config.sh"

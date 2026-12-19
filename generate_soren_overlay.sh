@@ -14,6 +14,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+source lib/broadcast_yield.sh 2>/dev/null || true
+
 # shellcheck source=/dev/null
 source ./eloop_lib.sh
 source ./lib/background_priority.sh
@@ -88,6 +90,12 @@ _overlay_render_args() {
 }
 
 render_once() {
+	# broadcast yield (ADR 0009 §5.2): バックグラウンド中は描画をスキップするが
+	# watch ループ自体は生かす（yield 解除で自動復帰する）。
+	if broadcast_yield_active 2>/dev/null; then
+		broadcast_yield_audit "generate_soren_overlay" "render_suppressed"
+		return 0
+	fi
 	_ensure_overlay_dirs
 	_overlay_render_args
 	_overlay_render_env python3 lib/overlay_soren_render_entry.py once "${_OVERLAY_ARGS[@]}"
