@@ -109,4 +109,5 @@ jobs:
           bash tests/test_ab_status.sh
           bash tests/test_ab_retroactive.sh
           bash tests/test_ab_drift_rebase.sh
+          bash tests/test_ab_core_drift.sh
           python3 tests/test_ab_guard.py
