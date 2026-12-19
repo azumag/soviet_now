@@ -425,6 +425,13 @@ PY
 		./overlay_notify.sh game "Game #${game_num_display} 開始${_start_cycle_progress:+ ${_start_cycle_progress}}" "サイクル${_start_cycle_progress:-?}の試合を開始しました。" "info" >/dev/null 2>&1 || true
 	fi
 
+	# ADR 0009 §5.1: 試合帳簿の surface_mode 分類用に、開始時点の yield 状態を記録する。
+	# lib が無くても試合は止めない（帳簿は fail-closed foreground に倒れる）。
+	if [ -f lib/surface_mode.sh ]; then
+		# shellcheck source=/dev/null
+		source lib/surface_mode.sh 2>/dev/null && surface_mode_mark_game_start || true
+	fi
+
 	# strategy_runner.py で1試合プレイ
 	# パイプラインを使わない: bash はパイプライン中 INT trap を遅延するため Ctrl-C が効かない。
 	# 代わりに python3 をバックグラウンド実行 + tail -f でリアルタイム表示。
