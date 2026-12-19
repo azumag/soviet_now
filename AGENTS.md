@@ -71,6 +71,14 @@ worker の reload（USR1/HUP）は `.env` とモジュールを再 source する
 
 ## 完了と引き継ぎ
 
+handoff の置き場所は 2026-12-19 から、親 docich の `AGENTS.md` §1/§2 のとおり非公開リポジトリ
+`azumag/notes` の `handoff/<repository>/<kind>/<date>.md` になった（Soren の作業も独立した
+handoff を持たず、親の `docich` に残す）。ただし次の節が前提にする `tools/build_ops_brief.sh` は
+従来の `handoff.md`（第1引数、`DOCICH_HANDOFF_FILE`、docich の `handoff.md`）しか探索しないため、
+新しい置き場所の日付ファイルは自動では読まれない。日付ファイルの節見出しは `## HH:MM — 見出し`
+で、下の `## 2026-10-19 JST — …` 形式は旧単一ファイル用の例。builder が日付ファイルの節を解釈
+できるかは未確認で、使う場合はパス引数で渡して出力を実測する。
+
 公開タイトルへ載せる価値がある変更をhandoff最新節へ残す場合は、内部向けの見出しとは別に
 candidate メタデータを明示する。PR/Issue番号、SHA、main/VM/CI、merge/deploy等を主語にせず、
 何が変わったか・何を見られるかが初見の視聴者にも分かる文面にする。実装のみ・merge済み・
