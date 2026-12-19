@@ -10,7 +10,7 @@
 #
 # The reviewed fix is: the user service owns the daemon and the socket,
 # client.conf disables autospawn and pins the fixed endpoint, and nginx-free
-# system services never start a private server (see deploy/soren-bgm).
+# system services never start a private server.
 #
 # This script is deliberately opt-in: restarting PulseAudio briefly interrupts
 # broadcast audio, so --install requires --confirm-audio-session and is meant
