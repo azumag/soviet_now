@@ -10,6 +10,11 @@
 #   improve_daemon.paused あり / improve.lock なし / 代替ファイルの hash が state.b_hash / root の hash が state.a_hash
 # 腕の選択: SOREN_AB_PATTERN (既定 ABBA) を games_recorded (記録済み試合数) で巡回。不成立試合 (rc 75) は
 # 記録されないので同じ腕を打ち直し、ブロックの均衡が保たれる。
+# surface_mode 分類 (ADR 0009)。lib 無しでも fail-closed foreground に倒れるよう
+# 読めない場合は無視する。
+# shellcheck source=/dev/null
+source "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd)/lib/surface_mode.sh" 2>/dev/null || true
+
 AB_STATE_FILE="${AB_STATE_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_state.json}"
 AB_GAMES_FILE="${AB_GAMES_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_games.jsonl}"
 AB_ALT_FILE="${AB_ALT_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_alt_strategy.py}"
@@ -151,12 +156,20 @@ for line in open(sys.argv[1], encoding="utf-8"):
 PY
 )
 	fi
-	python3 - "$AB_STATE_FILE" "$AB_GAMES_FILE" "$AB_IDX" "$AB_ARM" "$AB_HASH" "$played" "$hist" "$score" "$eval" "$turns" "$archive" "${GAME_NUM:-}" "$soviet" "$russia" "$stage_archive" <<'PY' || log "[AB] record failed"
+	local ab_surface_mode="foreground"
+	if command -v surface_mode_classify >/dev/null 2>&1; then
+		ab_surface_mode="$(surface_mode_classify 2>/dev/null || echo foreground)"
+	fi
+	python3 - "$AB_STATE_FILE" "$AB_GAMES_FILE" "$AB_IDX" "$AB_ARM" "$AB_HASH" "$played" "$hist" "$score" "$eval" "$turns" "$archive" "${GAME_NUM:-}" "$soviet" "$russia" "$stage_archive" "$ab_surface_mode" <<'PY' || log "[AB] record failed"
 import json, os, sys, time
 state_file, games_file, idx, arm, h, played, hist, score, ev, turns, archive, game_num = sys.argv[1:13]
 soviet_raw = sys.argv[13] if len(sys.argv) > 13 else ""
 russia_raw = sys.argv[14] if len(sys.argv) > 14 else ""
 stage_archive = sys.argv[15] if len(sys.argv) > 15 else ""
+# ADR 0009: surface_mode は lib/surface_mode.sh の分類契約（開始/終了の yield
+# サンプル + fail-closed foreground + SOREN_SURFACE_MODE 手動上書き）で
+# 呼び出し側が決定する。欠損・空は foreground に倒す。
+surface_mode = sys.argv[16] if len(sys.argv) > 16 and sys.argv[16] in ("foreground", "background", "mixed") else "foreground"
 
 # issue #132 Phase 1: `eval` がどの evaluator で測られたか。型ボーナス表
 # (T16=25402) の追加は 2026-09 で、それ以前の ledger 行は同じ eval という名前の
@@ -197,7 +210,7 @@ rec = {"idx": int(idx or 0), "arm": arm, "hash": h, "played_hash": played, "hist
        # 環境変数 SOREN_SURFACE_MODE が明示された試合だけ background 等になる。
        # 未設定の既存運用では値が変わらないため無害。yield 中に誤って foreground
        # 記録されると A/B 集計を歪めるため、記録は呼び出し側環境の正直な値を使う。
-       "surface_mode": (os.environ.get("SOREN_SURFACE_MODE") or "foreground")}
+       "surface_mode": surface_mode}
 # 試合ごとの指標 (game_history は直近しか残らないので記録時に取り出す)
 try:
     rs = []
