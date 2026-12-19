@@ -49,21 +49,6 @@ legacy_agent_error='!  agent "minimax" not found. Falling back to default agent
 Error: Free tier users do not have access to this model. Upgrade to paid credits.'
 check '_contains_provider_error_text "$legacy_agent_error"' 'OpenCode agent欠落+free-tier拒否をprovider errorとして検出する'
 
-# JIJI research はモデルspecを共通dispatchへ渡す。legacy --agent 経路へ誤配送しない。
-printf '調査対象' >"$TMP/jiji_prompt.txt"
-jiji_route=$(
-	(
-		source "$ROOT/broadcast/radio_corners.sh"
-		_ai_dispatch() { printf 'dispatch:%s:%s' "$1" "$2"; }
-		_ai_generation_queue_run() { printf 'legacy:%s' "$1"; }
-		_run_opencode_jiji_research "opencode:muse-spark-test" "$TMP/jiji_prompt.txt"
-	)
-)
-check '[ "$jiji_route" = "dispatch:RADIO:JIJI_RESEARCH:opencode:muse-spark-test" ]' 'JIJI research のモデルspecは共通AI dispatchへ送る'
-check 'grep -Fq -- '\''--title "docich:radio_prepass"'\'' "$ROOT/broadcast/radio_corners.sh"' 'legacy JIJI research も固定OpenCode session titleを付与する'
-jiji_primary_count=$(grep -F -c 'research_agents' "$ROOT/broadcast/radio_corners.sh")
-check '[ "$jiji_primary_count" -ge 1 ]' 'JIJI research primaryは有効なprepassモデルspecを使う'
-
 # 長文stderrは先頭(バナー)と末尾(エラー本体)を両方残す
 long_banner="Reading additional input from stdin... OpenAI Codex v0.147.0 -------- workdir: /home/ubuntu/soren model: amd-token-factory-deepseek-v4-flash provider: soren-litellm session id: 01a023c3 -------- stream error: provider returned 500 upstream failure"
 preview=$(_ai_error_preview_from_text "$long_banner")
@@ -252,21 +237,6 @@ ai_generate_list "TEST:chain" "$prompt_file" "codex:minimax-m3" "" "" "" >/dev/n
 after=$(wc -l <"$AI_STATS_DIR/$(date +%Y%m%d).jsonl")
 check "[ $((after - before)) -lt 5 ]" 'バックオフ中候補はattemptを記録せずスキップされる'
 
-
-# --- 5. JIJI research direct dispatch also respects existing model backoff ---
-printf 'JIJI backoff test' >"$TMP/jiji_backoff_prompt.txt"
-jiji_dispatch_marker="$TMP/jiji_dispatch_called"
-rm -f "$jiji_dispatch_marker"
-(
-	source "$ROOT/broadcast/radio_corners.sh"
-	_ai_backoff_check() { return 1; }
-	_ai_backoff_remaining() { printf '3600\n'; }
-	_ai_dispatch() { touch "$jiji_dispatch_marker"; printf 'unexpected'; return 0; }
-	_run_opencode_jiji_research "opencode:muse-spark-test" "$TMP/jiji_backoff_prompt.txt" >/dev/null
-)
-jiji_backoff_rc=$?
-check '[ "$jiji_backoff_rc" -ne 0 ]' 'JIJI research はバックオフ中モデルを失敗扱いで即時スキップする'
-check '[ ! -e "$jiji_dispatch_marker" ]' 'JIJI research はバックオフ中モデルをdispatchしない'
 
 printf '\n%d/%d tests passed\n' "$ok" "$((ok + fail))"
 [ "$fail" -eq 0 ]

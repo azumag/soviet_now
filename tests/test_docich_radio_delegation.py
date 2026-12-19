@@ -280,7 +280,7 @@ class RadioLibraryDelegationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.splitlines(), ["no-local", "rc=37"])
 
-    def test_libraries_fail_open_when_root_empty_missing_or_target_absent(self):
+    def test_libraries_fail_closed_when_root_empty_missing_or_target_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cases = []
@@ -309,11 +309,11 @@ class RadioLibraryDelegationTests(unittest.TestCase):
                     ])
                     result = run_bash(script, controlled_env(DOCICH_ROOT=root_value), cwd=local_root)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("local-present", result.stdout)
-                    self.assertIn("rc=0", result.stdout)
+                    self.assertIn("no-local", result.stdout)
+                    self.assertIn("rc=1", result.stdout)
                     self.assertIn("soren=unset", result.stdout)
 
-    def test_security_invalid_targets_fail_open(self):
+    def test_security_invalid_targets_fail_closed(self):
         kinds = ("parent-symlink", "file-symlink", "self-reference", "hardlink-self", "directory", "unreadable")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -345,8 +345,8 @@ class RadioLibraryDelegationTests(unittest.TestCase):
                                 target.chmod(0o644)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertNotIn("delegated", result.stdout)
-                        self.assertIn("local-present", result.stdout)
-                        self.assertIn("rc=0", result.stdout)
+                        self.assertIn("no-local", result.stdout)
+                        self.assertIn("rc=1", result.stdout)
                         self.assertIn("soren=unset", result.stdout)
 
     def test_source_inside_function_returns_to_caller(self):
@@ -623,7 +623,7 @@ class RadioWorkerDelegationTests(unittest.TestCase):
             self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["x"])
             self.assertNotIn("起動 (PID=", result.stdout)
 
-    def test_invalid_or_missing_targets_fail_open_to_local_worker(self):
+    def test_invalid_or_missing_targets_fail_closed_for_local_worker(self):
         kinds = (
             "empty-root",
             "missing-root",
@@ -687,9 +687,9 @@ class RadioWorkerDelegationTests(unittest.TestCase):
                     finally:
                         if kind == "unreadable" and target.exists() and not target.is_symlink():
                             target.chmod(0o644)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("起動 (PID=", result.stdout)
-                    self.assertIn("tmp/stop 検出", result.stdout)
+                    self.assertEqual(result.returncode, 78, result.stderr)
+                    self.assertIn("local implementation removed", result.stderr)
+                    self.assertNotIn("起動 (PID=", result.stdout)
                     self.assertFalse(marker.exists())
 
     def test_preset_soren_root_is_preserved(self):
@@ -785,7 +785,7 @@ class FetchRadioGroundingDelegationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("grounding-docich-boom", result.stderr)
 
-    def test_fail_open_conditions_use_local_implementation(self):
+    def test_invalid_delegation_conditions_fail_closed(self):
         filename = "fetch_radio_grounding.py"
         local_file = ROOT / filename
         kinds = (
@@ -844,13 +844,10 @@ class FetchRadioGroundingDelegationTests(unittest.TestCase):
                     finally:
                         if kind == "unreadable" and target.exists() and not target.is_symlink():
                             target.chmod(0o644)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(
-                        result.stdout.splitlines(),
-                        ["テスト", "soren-radio-grounding/1.0", "grounding_under_test"],
-                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("local implementation removed", result.stderr)
 
-    def test_hardlink_self_reference_fails_open(self):
+    def test_hardlink_self_reference_fails_closed(self):
         # A hard link inside DOCICH_ROOT passes the root check and has a
         # different path; only the samefile check rejects it. Delegated
         # functions would come from the docich_delegate_* module.
@@ -873,10 +870,10 @@ class FetchRadioGroundingDelegationTests(unittest.TestCase):
                 "print(m.normalize_query('テスト を深掘りして'))",
             ])
             result = run_python(code, controlled_env(DOCICH_ROOT=docich))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["grounding_under_test", "テスト"])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("local implementation removed", result.stderr)
 
-    def test_cli_fail_open_without_args_shows_usage(self):
+    def test_cli_fails_closed_without_docich(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             for label, root_value in (("empty", ""), ("missing", base / "missing-docich")):
@@ -889,8 +886,8 @@ class FetchRadioGroundingDelegationTests(unittest.TestCase):
                         env=controlled_env(DOCICH_ROOT=root_value),
                         cwd=ROOT,
                     )
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn("usage:", result.stderr)
+                    self.assertEqual(result.returncode, 78)
+                    self.assertIn("local implementation removed", result.stderr)
 
 
 if __name__ == "__main__":

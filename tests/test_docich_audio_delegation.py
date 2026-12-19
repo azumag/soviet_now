@@ -164,7 +164,7 @@ class ShellExecDelegationTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
             self.assertFalse(marker.exists())
 
-    def test_root_scripts_fail_open_when_docich_root_is_empty_or_missing(self):
+    def test_root_scripts_fail_closed_when_docich_root_is_empty_or_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             docich = base / "docich"
@@ -182,13 +182,13 @@ class ShellExecDelegationTests(unittest.TestCase):
                         script = copy_project_file(local_root, script_name)
                         env = controlled_env(DOCICH_ROOT=root_value)
                         result = run_script(script, [], env, cwd=local_root)
-                        self.assertNotEqual(result.returncode, 37)
+                        self.assertEqual(result.returncode, 78, result.stderr)
                         self.assertNotIn("delegated", result.stdout + result.stderr)
-                        self.assertRegex(result.stdout + result.stderr, re.compile(r"Usage|usage"))
+                        self.assertIn("local implementation removed", result.stderr)
 
 
 class ShellExecValidationSecurityTests(unittest.TestCase):
-    def _run_fail_open_case(self, base, label, arrange):
+    def _run_fail_closed_case(self, base, label, arrange):
         local_root = base / ("local-" + label)
         local_root.mkdir()
         script = copy_project_file(local_root, "enqueue_audio_trigger.sh")
@@ -197,20 +197,20 @@ class ShellExecValidationSecurityTests(unittest.TestCase):
         outside.mkdir()
         arrange(docich, outside, script)
         result = run_script(script, [], controlled_env(DOCICH_ROOT=docich), cwd=local_root)
-        self.assertNotEqual(result.returncode, 37)
+        self.assertEqual(result.returncode, 78, result.stderr)
         self.assertNotIn("delegated", result.stdout + result.stderr)
-        self.assertIn("Usage:", result.stdout + result.stderr)
+        self.assertIn("local implementation removed", result.stderr)
 
-    def test_parent_directory_symlink_escape_fails_open(self):
+    def test_parent_directory_symlink_escape_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             def arrange(docich, outside, script):
                 (outside / "enqueue_audio_trigger.sh").write_text("echo delegated\nexit 37\n", encoding="utf-8")
                 (docich / "scripts").mkdir(parents=True)
                 (docich / "scripts" / "audio").symlink_to(outside, target_is_directory=True)
-            self._run_fail_open_case(base, "parent-symlink", arrange)
+            self._run_fail_closed_case(base, "parent-symlink", arrange)
 
-    def test_file_symlink_escape_fails_open(self):
+    def test_file_symlink_escape_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             def arrange(docich, outside, script):
@@ -219,25 +219,25 @@ class ShellExecValidationSecurityTests(unittest.TestCase):
                 target = docich / "scripts" / "audio" / "enqueue_audio_trigger.sh"
                 target.parent.mkdir(parents=True)
                 target.symlink_to(outside_file)
-            self._run_fail_open_case(base, "file-symlink", arrange)
+            self._run_fail_closed_case(base, "file-symlink", arrange)
 
-    def test_self_reference_symlink_fails_open(self):
+    def test_self_reference_symlink_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             def arrange(docich, outside, script):
                 target = docich / "scripts" / "audio" / "enqueue_audio_trigger.sh"
                 target.parent.mkdir(parents=True)
                 target.symlink_to(script)
-            self._run_fail_open_case(base, "self-symlink", arrange)
+            self._run_fail_closed_case(base, "self-symlink", arrange)
 
-    def test_directory_target_fails_open(self):
+    def test_directory_target_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             def arrange(docich, outside, script):
                 (docich / "scripts" / "audio" / "enqueue_audio_trigger.sh").mkdir(parents=True)
-            self._run_fail_open_case(base, "directory-target", arrange)
+            self._run_fail_closed_case(base, "directory-target", arrange)
 
-    def test_unreadable_target_fails_open(self):
+    def test_unreadable_target_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cleanup_target = None
@@ -247,7 +247,7 @@ class ShellExecValidationSecurityTests(unittest.TestCase):
                 target.chmod(0)
                 cleanup_target = target
             try:
-                self._run_fail_open_case(base, "unreadable", arrange)
+                self._run_fail_closed_case(base, "unreadable", arrange)
             finally:
                 if cleanup_target is not None:
                     cleanup_target.chmod(0o644)
@@ -328,7 +328,7 @@ class AudioWorkerDelegationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 37, result.stderr)
             self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["x"])
 
-    def test_invalid_delegation_fails_open_to_local_worker(self):
+    def test_invalid_delegation_fails_closed_for_local_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             local_root, script = self._worker_fixture(base)
@@ -338,9 +338,9 @@ class AudioWorkerDelegationTests(unittest.TestCase):
             docich = base / "docich"
             (docich / "scripts" / "audio" / "audio_worker.sh").mkdir(parents=True)
             result = run_script(script, [], controlled_env(DOCICH_ROOT=docich), cwd=local_root, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("起動", result.stdout)
-            self.assertIn("stop ファイル検出", result.stdout)
+            self.assertEqual(result.returncode, 78, result.stderr)
+            self.assertIn("local implementation removed", result.stderr)
+            self.assertNotIn("起動", result.stdout)
 
 
 class ShellSourceLibraryDelegationTests(unittest.TestCase):
@@ -451,7 +451,7 @@ class ShellSourceLibraryDelegationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["outbound-ok", "poll-delegated:0"])
 
-    def test_source_libraries_fail_open_when_root_empty_or_target_missing(self):
+    def test_source_libraries_fail_closed_when_root_empty_or_target_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             for label, root_value in (("empty", ""), ("missing-target", base / "docich")):
@@ -461,9 +461,15 @@ class ShellSourceLibraryDelegationTests(unittest.TestCase):
                     poll = copy_project_file(local_root, "lib/poll_wait.sh")
                     if label == "missing-target":
                         (base / "docich" / "lib").mkdir(parents=True, exist_ok=True)
-                    script = f'source {q(poll)}; docich_poll_interval 0'
+                    script = "\n".join([
+                        f'source {q(poll)}',
+                        'rc=$?',
+                        'if declare -F docich_poll_interval >/dev/null 2>&1; then echo fn-present; else echo no-fn; fi',
+                        'printf "rc=%s\\n" "$rc"',
+                    ])
                     result = run_bash(script, controlled_env(DOCICH_ROOT=root_value), cwd=local_root)
-                    self.assertEqual((result.returncode, result.stdout.strip()), (0, "1"), result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), ["no-fn", "rc=1"])
 
 
 class NormalizeSpeechTextDelegationTests(unittest.TestCase):
@@ -525,7 +531,7 @@ class NormalizeSpeechTextDelegationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("normalize-docich-boom", result.stderr)
 
-    def test_fail_open_conditions_use_local_implementation(self):
+    def test_invalid_delegation_conditions_fail_closed(self):
         filename = "normalize_speech_text.py"
         local_file = ROOT / "lib" / filename
         with tempfile.TemporaryDirectory() as tmp:
@@ -579,8 +585,8 @@ class NormalizeSpeechTextDelegationTests(unittest.TestCase):
                         target = docich / "lib" / filename
                         if target.exists() and not target.is_symlink():
                             target.chmod(0o644)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(), "abc")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("local implementation removed", result.stderr)
 
 
 if __name__ == "__main__":

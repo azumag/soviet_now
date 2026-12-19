@@ -20,8 +20,6 @@ on:
       - 'improve_daemon.sh'
       - 'say_enqueue.sh'
       - 'tests/test_cpu_idle_paths.py'
-      - 'tests/test_poll_wait.py'
-      - 'tests/test_codex_bug_dispatch_lockdown.sh'
       - 'tests/test_codex_agent_env_redaction.sh'
       - '.github/workflows/cpu-idle-paths.yml'
   push:
@@ -44,8 +42,6 @@ on:
       - 'improve_daemon.sh'
       - 'say_enqueue.sh'
       - 'tests/test_cpu_idle_paths.py'
-      - 'tests/test_poll_wait.py'
-      - 'tests/test_codex_bug_dispatch_lockdown.sh'
       - 'tests/test_codex_agent_env_redaction.sh'
       - '.github/workflows/cpu-idle-paths.yml'
 
@@ -61,8 +57,6 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest tests.test_cpu_idle_paths
-      - run: python3 -m unittest tests.test_poll_wait
-      - run: bash tests/test_codex_bug_dispatch_lockdown.sh
       - run: bash tests/test_codex_agent_env_redaction.sh
       - run: perl -c lib/status_ai_output_filter.pl
       - run: bash -n codex_bug_dispatcher.sh

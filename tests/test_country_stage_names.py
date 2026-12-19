@@ -16,7 +16,6 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import dashboard_data
 import status_dashboard
-from lib import normalize_speech_text
 from lib.country_names import COUNTRY_NAMES as AUTHORITATIVE_COUNTRY_NAMES
 from lib.country_names import (
     country_name,
@@ -46,87 +45,10 @@ EXPECTED_COUNTRY_NAMES = {
 
 
 class CountryStageNamesTest(unittest.TestCase):
-    def test_speech_normalizer_replaces_every_supported_type_format(self):
-        formats = ("T{n}", "t{n}", "type {n}", "Type-{n}", "タイプ{n}")
 
-        for piece_type, expected_name in EXPECTED_COUNTRY_NAMES.items():
-            for template in formats:
-                with self.subTest(piece_type=piece_type, template=template):
-                    source = template.format(n=piece_type)
-                    self.assertEqual(
-                        normalize_speech_text.normalize(
-                            source, replace_countries=True
-                        ),
-                        expected_name,
-                    )
 
-    def test_speech_normalizer_does_not_invent_unknown_country_names(self):
-        self.assertEqual(
-            normalize_speech_text.replace_country_references("T17"), "T17"
-        )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references("type 17"),
-            "type 17",
-        )
 
-    def test_generic_speech_normalizer_requires_country_opt_in(self):
-        source = "ソ連のT-34戦車、T-72戦車、Type 2 diabetes、T2"
-        self.assertEqual(
-            normalize_speech_text.normalize(source),
-            "ソ連のt-34戦車、t-72戦車、type 2 diabetes、t2",
-        )
-        self.assertEqual(
-            normalize_speech_text.normalize("T2", replace_countries=True),
-            "モルドバ",
-        )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references(
-                "T-34 T-72 type 17"
-            ),
-            "T-34 T-72 type 17",
-        )
 
-    def test_speech_normalizer_does_not_replace_embedded_type_suffix(self):
-        self.assertEqual(
-            normalize_speech_text.normalize("prototype15 Prototype16"),
-            "prototype15 prototype16",
-        )
-        for source in ("T2.5", "type 11.5", "T15abc"):
-            with self.subTest(source=source):
-                self.assertEqual(
-                    normalize_speech_text.replace_country_references(source), source
-                )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references(
-                "FIRST_RUSSIA_T11_LANE T15_suffix"
-            ),
-            "FIRST_RUSSIA_ウズベキスタン_LANE ロシア_suffix",
-        )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references("T2が来た"),
-            "モルドバが来た",
-        )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references("T2. 次です"),
-            "モルドバ. 次です",
-        )
-        self.assertEqual(normalize_speech_text.normalize("T2.5"), "t2.5")
-
-    def test_country_only_normalizer_preserves_non_country_letter_case(self):
-        self.assertEqual(
-            normalize_speech_text.replace_country_references(
-                "USAはT11、Type-15、type 17を確認"
-            ),
-            "USAはウズベキスタン、ロシア、type 17を確認",
-        )
-        self.assertEqual(
-            normalize_speech_text.replace_country_references(
-                "max_piece_type=14 high_type_counts=T14x2 type15/16 T17 "
-                "stage_target=13 target_type=12"
-            ),
-            "最高国=カザフスタン 終盤の国別個数=カザフスタン2個 "
-            "ロシア・ソ連 T17 対象国=ウクライナ 対象国=トルクメニスタン",
-        )
 
     def test_strategy_reason_tokens_use_country_names_on_user_surfaces(self):
         self.assertEqual(
@@ -350,31 +272,6 @@ console.log(JSON.stringify({
             {str(piece_type): name for piece_type, name in EXPECTED_COUNTRY_NAMES.items()},
         )
 
-    def test_every_comment_prompt_route_gets_country_only_output_contract(self):
-        comment_script = (REPO_ROOT / "broadcast/comment.sh").read_text(
-            encoding="utf-8"
-        )
-        contract = "内部の type・T・タイプ番号は返答本文へ一切出力しない"
-        self.assertIn(contract, comment_script)
-        self.assertLess(comment_script.index("comment_response_${template_category}.md"), comment_script.index(contract))
-        self.assertLess(comment_script.index("prompts/comment_template.md"), comment_script.index(contract))
-        normalize_call = '_country_named_attempt_talk=$(printf \'%s\' "$attempt_talk" | _comment_replace_country_references'
-        queue_call = '_comment_write_country_named_queue_file "$attempt_talk" "$queue_file"'
-        self.assertIn(normalize_call, comment_script)
-        self.assertIn(queue_call, comment_script)
-        self.assertIn("国名正規化失敗のため未変換本文を破棄して再生成", comment_script)
-        self.assertLess(
-            comment_script.index(normalize_call),
-            comment_script.index(
-                'printf \'%s\' "$attempt_talk" | _comment_build_translation_prompt'
-            ),
-        )
-        self.assertLess(
-            comment_script.index(normalize_call),
-            comment_script.index(queue_call),
-        )
-        self.assertLess(comment_script.index(normalize_call), comment_script.index('comments_talk="$attempt_talk"'))
-        self.assertLess(comment_script.index('comments_talk="$attempt_talk"'), comment_script.index('_ov_reply=$(printf'))
 
     def test_user_facing_surfaces_do_not_fall_back_to_stage_numbers(self):
         dashboard = (REPO_ROOT / "generate_dashboard.sh").read_text(encoding="utf-8")
@@ -563,210 +460,8 @@ enqueue_audio_text() {
             self.assertNotIn("T14", combined)
             self.assertNotIn("source_best_type=14", combined)
 
-    def test_batch_commentary_normalizes_game_countries_before_enqueue(self):
-        with tempfile.TemporaryDirectory() as raw_dir:
-            root = Path(raw_dir)
-            (root / "lib").mkdir()
-            shutil.copy2(REPO_ROOT / "batch_commentary.sh", root)
-            shutil.copy2(REPO_ROOT / "batch_summary.py", root)
-            shutil.copy2(
-                REPO_ROOT / "lib" / "country_names.py",
-                root / "lib" / "country_names.py",
-            )
-            shutil.copy2(
-                REPO_ROOT / "lib" / "normalize_speech_text.py",
-                root / "lib" / "normalize_speech_text.py",
-            )
-            audio_log = root / "audio.log"
-            (root / "eloop_lib.sh").write_text(
-                """_ai_agent_spec_valid() { return 0; }
-ai_generate_list() { printf '%s' "$TEST_AI_TEXT"; }
-_ai_guard_model_output() { cat; }
-enqueue_audio_text() {
-    printf '%s|%s\\n' "$1" "$2" >> "$TEST_AUDIO_LOG"
-}
-""",
-                encoding="utf-8",
-            )
-            history = root / "game.jsonl"
-            history.write_text(
-                json.dumps(
-                    {
-                        "turn": 1,
-                        "score": 1234,
-                        "score_delta": 0,
-                        "decision_reason": "HEIGHT_CONTROL",
-                        "merge_available": False,
-                        "max_y": -1.0,
-                        "state_snapshot": {
-                            "pieces": [{"id": 1, "type": 14}]
-                        },
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            accumulated = root / "accumulated.json"
-            accumulated.write_text(
-                json.dumps(
-                    {
-                        "count": 1,
-                        "files": [str(history)],
-                        "scores": "1234",
-                        "raw_scores": "1234",
-                        "hash": "abcdef123456",
-                    }
-                ),
-                encoding="utf-8",
-            )
-            env = os.environ.copy()
-            env.update(
-                {
-                    "BATCH_COMMENTARY_AGENTS": "test:agent",
-                    "BATCH_COMMENTARY_STATE_DIR": str(root / "state"),
-                    "BATCH_COMMENTARY_DEBUG_DIR": str(root / "debug"),
-                    "TEST_AUDIO_LOG": str(audio_log),
-                    "TEST_AI_TEXT": (
-                        "今回の最高国はT14で、T15への道筋も確認しました。"
-                        "次は併合率を保ちながら盤面を整えます。未知のT17は記録名のまま扱います。"
-                    ),
-                }
-            )
-            result = subprocess.run(
-                ["bash", "batch_commentary.sh", str(accumulated), "1"],
-                cwd=root,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            spoken = audio_log.read_text(encoding="utf-8")
-            self.assertIn("カザフスタン", spoken)
-            self.assertIn("ロシア", spoken)
-            self.assertIn("T17", spoken)
-            self.assertNotIn("T14", spoken)
-            self.assertNotIn("T15", spoken)
 
-    def test_celebration_normalizes_game_countries_before_output_file(self):
-        with tempfile.TemporaryDirectory() as raw_dir:
-            root = Path(raw_dir)
-            (root / "broadcast").mkdir()
-            (root / "lib").mkdir()
-            debug_dir = root / "debug"
-            debug_dir.mkdir()
-            shutil.copy2(
-                REPO_ROOT / "broadcast" / "radio_celebration.sh",
-                root / "broadcast" / "radio_celebration.sh",
-            )
-            shutil.copy2(
-                REPO_ROOT / "lib" / "country_names.py",
-                root / "lib" / "country_names.py",
-            )
-            shutil.copy2(
-                REPO_ROOT / "lib" / "normalize_speech_text.py",
-                root / "lib" / "normalize_speech_text.py",
-            )
-            runner = root / "run.sh"
-            runner.write_text(
-                """#!/bin/bash
-set -e
-cd "$(dirname "$0")"
-TMP_DEBUG_DIR="$TEST_DEBUG_DIR"
-RADIO_FACT_CHECK_ENABLED=0
-RADIO_CLAUDE_MODEL=test
-RADIO_MAIN_AGENT=test
-RADIO_MAIN_FALLBACK=test
-_radio_set_state() { :; }
-_radio_clear_state() { :; }
-log() { :; }
-ai_generate_list() { printf '%s' "$TEST_AI_TEXT"; }
-_ai_guard_model_output() { cat; }
-_sanitize_onair_text() { cat; }
-_normalize_radio_tone() { cat; }
-_is_valid_radio_talk() { return 0; }
-source ./broadcast/radio_celebration.sh
-generate_russia_celebration 1234 45 67
-""",
-                encoding="utf-8",
-            )
-            env = os.environ.copy()
-            env.update(
-                {
-                    "TEST_DEBUG_DIR": str(debug_dir),
-                    "TEST_AI_TEXT": (
-                        "T14からT15へ到達した祝賀です。"
-                        "次は二つのロシアを育てます。未知のT17はそのままです。"
-                    ),
-                }
-            )
-            result = subprocess.run(
-                ["bash", str(runner)],
-                cwd=root,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            spoken = (debug_dir / "radio_russia_celebration.txt").read_text(
-                encoding="utf-8"
-            )
-            self.assertIn("カザフスタンからロシア", spoken)
-            self.assertIn("T17", spoken)
-            self.assertNotIn("T14", spoken)
-            self.assertNotIn("T15", spoken)
-
-    def test_comment_queue_writer_never_writes_raw_text_on_normalizer_failure(self):
-        with tempfile.TemporaryDirectory() as raw_dir:
-            root = Path(raw_dir)
-            success_file = root / "success.txt"
-            failure_file = root / "failure.txt"
-            success = subprocess.run(
-                [
-                    "bash",
-                    "-c",
-                    (
-                        "source broadcast/comment.sh\n"
-                        '_comment_write_country_named_queue_file "$1" "$2"'
-                    ),
-                    "comment-country-success",
-                    "T14 T15 T17",
-                    str(success_file),
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(success.returncode, 0, success.stderr)
-            self.assertEqual(
-                success_file.read_text(encoding="utf-8"),
-                "カザフスタン ロシア T17\n",
-            )
-
-            failure = subprocess.run(
-                [
-                    "bash",
-                    "-c",
-                    (
-                        "source broadcast/comment.sh\n"
-                        "_comment_replace_country_references() { return 1; }\n"
-                        '_comment_write_country_named_queue_file "$1" "$2"'
-                    ),
-                    "comment-country-failure",
-                    "T14",
-                    str(failure_file),
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertNotEqual(failure.returncode, 0)
-            self.assertFalse(failure_file.exists())
 
 
 if __name__ == "__main__":

@@ -83,8 +83,7 @@ fi
 unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target
 unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
 
-_random_pick_news_block() {
-	local blocks_text="$1"
-	local root="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-	python3 "$root/lib/news_priority.py" "$PAST_NEWS_READ_SOURCES" "$blocks_text" "${PAST_NEWS_READ:-}"
-}
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する（source 時は return 1、実行時は exit 78）。
+echo "broadcast/radio_news_priority.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+return 1 2>/dev/null || exit 78

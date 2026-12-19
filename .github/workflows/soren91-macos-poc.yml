@@ -27,7 +27,6 @@ on:
       - 'tools/macos/soren91_capture_frames.swift'
       - 'tools/macos/soren91_virtual_display.swift'
       - 'tools/macos/soren91_audio_tap.swift'
-      - 'tests/test_radio_corner_voice.sh'
       - 'tests/test_soren91_macos_session.mjs'
       - 'tests/test_soren91_macos_cdp_host.mjs'
       - 'tests/test_soren91_local_agent.mjs'
@@ -70,7 +69,6 @@ jobs:
           node --check tools/soren91_offscreen_verify.mjs
           node --check tools/soren91_macos_audio.mjs
       - name: Run broadcast host-mode contract test
-        run: bash tests/test_radio_corner_voice.sh
       - name: Run macOS session contract tests
         run: |
           node --test tests/test_soren91_macos_session.mjs

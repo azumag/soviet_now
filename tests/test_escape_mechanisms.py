@@ -3338,16 +3338,6 @@ class TestOpencodeRunLock(unittest.TestCase):
         self.assertIn("_opencode_run_lock_enter", text)
         self.assertIn("_opencode_run_lock_leave", text)
 
-    def test_radio_opencode_defers_while_improve_is_pending(self):
-        config = (REPO_ROOT / "core/config.sh").read_text()
-        radio = (REPO_ROOT / "broadcast/radio_engine.sh").read_text()
-
-        self.assertIn("RADIO_OPENCODE_DEFER_DURING_IMPROVE", config)
-        self.assertIn('RADIO_OPENCODE_DEFER_DURING_IMPROVE="${RADIO_OPENCODE_DEFER_DURING_IMPROVE:-1}"', config)
-        self.assertIn("_radio_opencode_should_defer_for_improve", radio)
-        self.assertIn('rate_limit_backoff', radio)
-        self.assertIn("opencode deferred during", radio)
-        self.assertIn("return 1", radio)
 
 
 # --- 共通: hot-reload runtime toggles ----------------------------------------
@@ -3598,113 +3588,12 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             self.assertIn("3-5 sentences", text, msg=rel)
             self.assertIn("one concrete", text, msg=rel)
 
-    def test_comment_generation_embeds_recent_ai_reply_memory(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
 
-        self.assertIn("recent_spoken_comment_context=$(_build_recent_spoken_comment_context", script)
-        self.assertIn("_remember_comment_reply_text \"$attempt_talk\"", script)
-        self.assertIn("_remember_spoken_comment()", script)
-        self.assertNotIn("spoken history は外部ファイル参照に移行済み", script)
 
-    def test_comment_reply_skips_thumbnail_ocr_unless_contextual(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
-        config = (REPO_ROOT / "core/config.sh").read_text()
 
-        self.assertIn("_comment_needs_thumbnail_context()", script)
-        self.assertIn('comment_thumbnail_ocr_context="（通常コメントのためサムネイルOCR省略）"', script)
-        self.assertIn('_comment_needs_thumbnail_context "$twitch_comments"', script)
-        self.assertIn('COMMENT_RESPONSE_RETRY_MAX="${COMMENT_RESPONSE_RETRY_MAX:-1}"', config)
-        self.assertIn('COMMENT_FORCE_CLAUDE_WHEN_IMPROVING="${COMMENT_FORCE_CLAUDE_WHEN_IMPROVING:-0}"', config)
 
-    def test_comment_gen_pid_never_kills_worker_processes(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
 
-        self.assertIn('stale comment_gen pid points to worker', script)
-        self.assertIn('[[ "$live_cmd" == *"/workers/chat_worker.sh"* ]]', script)
-        self.assertLess(
-            script.index('stale comment_gen pid points to worker'),
-            script.index('pkill -P "$old_pid"'),
-        )
 
-    def test_comment_generation_discards_stale_reply_when_line_processed_mid_generation(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
-
-        self.assertIn("_has_processed_comment_line()", script)
-        self.assertIn('if _has_processed_comment_line "$twitch_comments"; then', script)
-        self.assertIn("discard stale reply without ack", script)
-        self.assertIn('log "[COMMENT] 個別行フィルタ:', script)
-        self.assertIn('>&2', script)
-        self.assertLess(
-            script.index('if _has_processed_comment_line "$twitch_comments"; then'),
-            script.index('local queue_file="$COMMENT_QUEUE_DIR/comment_$(date +%s)_${RANDOM}.txt"'),
-        )
-
-    def test_comment_advice_append_ignores_non_advice_categories(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
-
-        self.assertIn("_comment_category_allows_advice_append()", script)
-        self.assertIn("card_gacha | announcement | chitchat | bits", script)
-        self.assertNotIn("card_gacha | chitchat | short_reaction", script)
-        self.assertIn("stream_bug_report", script)
-        self.assertIn("非助言カテゴリのためアドバイス保存を抑制", script)
-        self.assertIn("非助言カテゴリの生成アドバイスを破棄", script)
-        self.assertIn('"" | "（なし）" | "なし" | "（アドバイスなし）" | なし* | （アドバイスなし）*)', script)
-        allow_idx = script.index('if [ "$_allow_advice_append" = "1" ]; then')
-        candidate_idx = script.rindex('if [ -n "$strategy_advice_candidates_main" ]; then')
-        discard_idx = script.index('elif [ -n "$advice_item$comment_advice_item$codex_advice_item" ]; then')
-        self.assertLess(
-            allow_idx,
-            candidate_idx,
-        )
-        self.assertLess(
-            candidate_idx,
-            discard_idx,
-        )
-
-    def test_stream_bug_reports_are_queued_for_codex_dispatch(self):
-        config = (REPO_ROOT / "core/config.sh").read_text()
-        comment = (REPO_ROOT / "broadcast/comment.sh").read_text()
-        dispatcher = (REPO_ROOT / "codex_bug_dispatcher.sh").read_text()
-        chat_worker = (REPO_ROOT / "workers/chat_worker.sh").read_text()
-        youtube_worker = (REPO_ROOT / "workers/youtube_worker.sh").read_text()
-
-        self.assertIn("CODEX_BUG_DISPATCH_ENABLED", config)
-        self.assertIn("CODEX_BUG_QUEUE_DIR", config)
-        self.assertIn("CODEX_BUG_DISPATCH_MIN_INTERVAL_SEC", config)
-        self.assertIn("_queue_stream_bug_reports_from_classification()", comment)
-        self.assertIn('item.get("category") != "stream_bug_report"', comment)
-        self.assertIn("配信不具合レポートをCodexキューへ追加", comment)
-        # The stream-bug vocabulary that decides the category is docich's
-        # (azumag/docich comment_classifier golden); this repo only consumes it.
-        self.assertIn("codex exec -C", dispatcher)
-        self.assertIn("./codex_work_indicator.sh start", dispatcher)
-        self.assertIn("./codex_work_indicator.sh stop", dispatcher)
-        self.assertIn('./system_progress_report.sh "メリケンAI: ..."', dispatcher)
-        self.assertIn("data/codex_advice.md", dispatcher)
-        self.assertIn("/tmp/soren_report.md", dispatcher)
-        self.assertIn("./show_status.sh --once", dispatcher)
-        self.assertIn("strategy.py", dispatcher)
-        self.assertIn("./codex_bug_dispatcher.sh kick", chat_worker)
-        self.assertIn("./codex_bug_dispatcher.sh kick", youtube_worker)
-
-    def test_comment_intake_preserves_strategy_directives_and_improve_brief_prioritizes_them(self):
-        comment = (REPO_ROOT / "broadcast/comment.sh").read_text()
-        improve = (REPO_ROOT / "eloop_improve.sh").read_text()
-        prompt = (REPO_ROOT / "prompts/improve_strategy.md").read_text()
-
-        self.assertIn("_append_structured_strategy_advice_at_intake()", comment)
-        self.assertIn("_strategy_advice_core_matches_existing()", comment)
-        self.assertIn('COMMENT_ADVICE_INTAKE_EPOCH="$(date +%s)"', comment)
-        self.assertIn('"comment_intake"', comment)
-        intake_idx = comment.index('_append_structured_strategy_advice_at_intake "$strategy_advice_candidates_main" "main"')
-        generation_idx = comment.index("コメント返し生成中...")
-        self.assertLess(intake_idx, generation_idx)
-
-        self.assertIn("intake_advice_lines", improve)
-        self.assertIn('if "source=comment_intake" in candidate:', improve)
-        self.assertIn("advice_lines = intake_advice_lines[:4] + other_advice_lines[:4]", improve)
-        self.assertIn("source=comment_intake の項目は受付時保存である。", improve)
-        self.assertIn("`source=comment_intake` の項目は返信生成の成否に依存しない受付時保存である。", prompt)
 
     def test_frontier_proximity_guidance_keeps_congestion_suppression(self):
         strategy = (REPO_ROOT / "strategy.py").read_text()
@@ -8278,13 +8167,6 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
         self.assertLess(mismatch_idx, rolling_idx)
         self.assertLess(rolling_idx, current_run_idx)
 
-    def test_soviet_theme_append_rejects_gacha_and_non_soviet_topics(self):
-        script = (REPO_ROOT / "broadcast/comment.sh").read_text()
-
-        self.assertIn("ソ連テーマ追加スキップ（ガチャ/獲得文）", script)
-        self.assertIn("獲得しました|連ガチャ|カードガチャ", script)
-        self.assertIn("ソ連テーマ追加スキップ（非ソ連テーマ）", script)
-        self.assertIn("ソ連|ソビエト|ロシア|共産|冷戦", script)
 
 
 # --- Improve OBS overlay ------------------------------------------------------
@@ -8762,19 +8644,6 @@ class TestMainAudioRecovery(unittest.TestCase):
         self.assertIn("per-context audio routing disabled", local)
         self.assertIn("per-context audio routing disabled", watchdog)
 
-    def test_chrome_audio_fallback_stops_lingering_audio_before_retry(self):
-        player = (REPO_ROOT / "chrome_audio_player.mjs").read_text()
-        say = (REPO_ROOT / "say_enqueue.sh").read_text()
-
-        self.assertIn("data-soren-chrome-audio-player", player)
-        self.assertIn("stopTaggedAudioOnPage", player)
-        self.assertIn("await stopTaggedAudioOnPage(page, playerKey)", player)
-        self.assertIn("await stopTaggedAudio(browser.contexts()[0], playerKey)", player)
-        self.assertIn("process.argv[2] === '--stop'", player)
-        self.assertIn("CHROME_AUDIO_USED=1", say)
-        self.assertIn("_stop_chrome_audio_players", say)
-        self.assertIn("重複防止のため再試行せず完了扱い", say)
-        self.assertIn("! _is_truncated_playback \"$elapsed\" \"$expected_sec\"", say)
 
     def test_main_audio_never_changes_macos_default_output(self):
         forbidden = [
@@ -12507,49 +12376,6 @@ _prune_expired_rejected_hashes
             chat = Path(td, "chat.log").read_text(encoding="utf-8").splitlines()
             self.assertEqual(chat, ["flow chat"])
 
-    def test_improve_and_system_progress_are_queued_for_audio_worker(self):
-        config = (REPO_ROOT / "core/config.sh").read_text()
-        eloop_improve = (REPO_ROOT / "eloop_improve.sh").read_text()
-        comment_lib = (REPO_ROOT / "broadcast/comment_lib.sh").read_text()
-        ai_generate = (REPO_ROOT / "lib/ai_generate.sh").read_text()
-        system_report = (REPO_ROOT / "system_progress_report.sh").read_text()
-
-        self.assertIn("IMPROVE_AUDIO_SUMMARY_ENABLED", config)
-        self.assertIn("IMPROVE_AUDIO_SUMMARY_INTERVAL_SEC", config)
-        self.assertIn('IMPROVE_AUDIO_SUMMARY_INTERVAL_SEC="${IMPROVE_AUDIO_SUMMARY_INTERVAL_SEC:-900}"', config)
-        self.assertIn('AUDIO_WORKER_WARNING_INTERVAL_SEC="${AUDIO_WORKER_WARNING_INTERVAL_SEC:-900}"', config)
-        self.assertIn('SOREN_PAUSE_LOG_INTERVAL_SEC="${SOREN_PAUSE_LOG_INTERVAL_SEC:-900}"', config)
-        self.assertIn('IMPROVE_RUN_CMD_TIMEOUT_SEC="${IMPROVE_RUN_CMD_TIMEOUT_SEC:-1800}"', config)
-        self.assertIn('IMPROVE_FIX_CMD_TIMEOUT_SEC="${IMPROVE_FIX_CMD_TIMEOUT_SEC:-600}"', config)
-        self.assertIn('IMPROVE_OPENCODE_LOCK_MAX_WAIT_SEC="${IMPROVE_OPENCODE_LOCK_MAX_WAIT_SEC:-180}"', config)
-        self.assertIn('IMPROVE_WALL_TIMEOUT="${IMPROVE_WALL_TIMEOUT:-3600}"', config)
-        self.assertIn('RUN_CMD_TIMEOUT_SEC="${IMPROVE_RUN_CMD_TIMEOUT_SEC:-1800}"', eloop_improve)
-        self.assertIn('RUN_CMD_TIMEOUT_SEC="${IMPROVE_FIX_CMD_TIMEOUT_SEC:-600}"', eloop_improve)
-        self.assertIn('OPENCODE_RUN_LOCK_MAX_WAIT_SEC="${IMPROVE_OPENCODE_LOCK_MAX_WAIT_SEC:-180}"', eloop_improve)
-        self.assertIn("export OPENCODE_RUN_LOCK_MAX_WAIT_SEC", eloop_improve)
-        self.assertIn('max_wait_sec="${OPENCODE_RUN_LOCK_MAX_WAIT_SEC:-0}"', ai_generate)
-        self.assertIn("opencode slot wait exceeded", ai_generate)
-        self.assertIn("return 124", ai_generate)
-        self.assertIn('IMPROVE_WALL_TIMEOUT="${IMPROVE_WALL_TIMEOUT:-3600}"', eloop_improve)
-        self.assertIn("_improve_audio_summary_maybe", eloop_improve)
-        self.assertIn("IMPROVE_AUDIO_SUMMARY_SPOKEN=0", eloop_improve)
-        self.assertIn('enqueue_audio_text "$text" "improve_progress"', eloop_improve)
-        self.assertIn("*improve_progress*)", comment_lib)
-        self.assertIn("_comment_improve_progress_already_played", comment_lib)
-        self.assertIn("_comment_mark_improve_progress_played", comment_lib)
-        self.assertIn("改善進捗", eloop_improve)
-        self.assertIn('enqueue_audio_text "$text" "system_progress"', system_report)
-        audio_worker = (REPO_ROOT / "workers/audio_worker.sh").read_text()
-        self.assertIn('WARNING_INTERVAL="${AUDIO_WORKER_WARNING_INTERVAL_SEC:-900}"', audio_worker)
-        self.assertIn("_LAST_SAY_WARNING_TS", audio_worker)
-        loop = (REPO_ROOT / "soren_loop.sh").read_text()
-        self.assertIn('SOREN_PAUSE_LOG_INTERVAL_SEC="${SOREN_PAUSE_LOG_INTERVAL_SEC:-900}"', loop)
-        self.assertIn("log_pause_throttled", loop)
-        self.assertIn('pause_log_${safe_key}.ts', loop)
-        self.assertIn("last_ts=$(cat \"$state_file\"", loop)
-        self.assertIn('log_pause_throttled "improve_running"', loop)
-        self.assertIn('${SYSTEM_PROGRESS_AUDIO_SPEAKER:-${SOREN91_VOICEVOX_SPEAKER:-46}}', system_report)
-        self.assertIn("システム改善進捗", system_report)
 
     def test_improve_hang_is_bounded_by_watchdog(self):
         config = (REPO_ROOT / "core/config.sh").read_text()
@@ -13328,35 +13154,7 @@ PY
         self.assertIn("viewer_chat_label", status)
         self.assertIn("ChatObs", status)
 
-    def test_twitch_daemon_uses_complete_anonymous_handshake_and_logs_reconnects(self):
-        daemon = (REPO_ROOT / "twitch_chat_daemon.sh").read_text()
-        worker = (REPO_ROOT / "workers/chat_worker.sh").read_text()
 
-        self.assertIn("printf 'PASS SCHMOOPIIE\\r\\n'", daemon)
-        self.assertIn("IRC session ended; reconnecting in 5s", daemon)
-        self.assertIn("operation not permitted", worker)
-        self.assertIn('_pid_alive "$_DAEMON_PID"', worker)
-
-    def test_chat_and_audio_workers_duplicate_start_is_idempotent(self):
-        chat_worker = (REPO_ROOT / "workers/chat_worker.sh").read_text()
-        youtube_worker = (REPO_ROOT / "workers/youtube_worker.sh").read_text()
-        audio_worker = (REPO_ROOT / "workers/audio_worker.sh").read_text()
-        radio_worker = (REPO_ROOT / "workers/radio_worker.sh").read_text()
-
-        for worker in (chat_worker, youtube_worker, radio_worker):
-            self.assertIn('already running (PID=$old_pid) -> no-op', worker)
-            self.assertIn("exit 0", worker)
-            self.assertIn("cleanup skipped: pidfile owner is", worker)
-        # audio_worker は mkdir アトミックロックのため owner 表記 (lock_owner) を使う
-        self.assertIn('already running (PID=$lock_owner) -> no-op', audio_worker)
-        self.assertIn("exit 0", audio_worker)
-        self.assertIn("cleanup skipped: pidfile owner is", audio_worker)
-        self.assertIn('if _pid_alive "$old_pid"; then', chat_worker)
-        self.assertIn('if _pid_alive "$old_pid"; then', youtube_worker)
-        self.assertIn('if _pid_alive "$old_pid"; then', radio_worker)
-        self.assertIn('if _pid_alive "$lock_owner"; then', audio_worker)
-        self.assertIn("sleep 0.2", audio_worker)
-        self.assertIn("lock owner pid empty for 3s", audio_worker)
 
     def test_chat_ingest_notifies_event_overlay(self):
         twitch = (REPO_ROOT / "twitch_chat_daemon.sh").read_text()
@@ -13449,50 +13247,8 @@ PY
         self.assertIn("originalChars", comment)
         self.assertIn("truncated", comment)
 
-    def test_onair_sanitizer_strips_tool_markers_from_comment_replies(self):
-        radio_engine = (REPO_ROOT / "broadcast/radio_engine.sh").read_text()
-        comment = (REPO_ROOT / "broadcast/comment.sh").read_text()
 
-        self.assertIn(r"^\s*%?\s*(?:WebFetch|WebSearch)\b\s*", radio_engine)
-        self.assertIn("attempt_talk=$(printf '%s' \"$attempt_talk\" | _sanitize_onair_text)", comment)
 
-    def test_radio_prepass_sanitizes_webfetch_failures_before_final_prompt(self):
-        radio_engine = (REPO_ROOT / "broadcast/radio_engine.sh").read_text()
-
-        self.assertIn("_sanitize_radio_research_memo()", radio_engine)
-        self.assertIn("webfetch|websearch", radio_engine)
-        self.assertIn("ai_generate_list \"RADIO:${corner_name}:prepass\"", radio_engine)
-        self.assertIn("| _sanitize_radio_research_memo", radio_engine)
-        self.assertIn("radio_prepass_agents", radio_engine)
-
-    def test_radio_tool_failure_lines_are_filtered_before_tts(self):
-        helpers = (REPO_ROOT / "core/helpers.sh").read_text()
-        config = (REPO_ROOT / "core/config.sh").read_text()
-        radio_engine = (REPO_ROOT / "broadcast/radio_engine.sh").read_text()
-        ai_generate = (REPO_ROOT / "lib/ai_generate.sh").read_text()
-        model_output_guard = (REPO_ROOT / "lib/model_output_guard.py").read_text()
-        radio_corners = (REPO_ROOT / "broadcast/radio_corners.sh").read_text()
-
-        self.assertIn('"webfetch":"allow"', config)
-        self.assertIn('RADIO_CLAUDE_TOOLS="${RADIO_CLAUDE_TOOLS:-default,WebSearch,WebFetch}"', config)
-        self.assertIn('--tools "$RADIO_CLAUDE_TOOLS" --permission-mode dontAsk', radio_engine)
-        self.assertIn('"webfetch":"allow"', radio_corners)
-        self.assertIn("_notify_webfetch_failure()", helpers)
-        self.assertIn('./overlay_notify.sh radio "Web取得失敗"', helpers)
-        self.assertIn("取得できなかった", helpers)
-        self.assertIn(r"[✗✕×]\s*(webfetch|websearch)\s+failed", radio_engine)
-        self.assertIn(r"(WebFetch|WebSearch)", radio_engine)
-        self.assertIn("_ai_guard_model_output", radio_engine)
-        self.assertIn(
-            'talk=$(printf \'%s\' "$talk" | _ai_guard_model_output)',
-            radio_engine,
-        )
-        self.assertIn("talk_body=$(printf '%s' \"$talk_body\" | _sanitize_onair_text)", radio_engine)
-        self.assertIn('_notify_webfetch_failure "RADIO" "$agent" "$raw_text" "radio"', radio_engine)
-        self.assertIn("model_output_guard.py", ai_generate)
-        self.assertIn("WORK_NOTE_RE", model_output_guard)
-        self.assertIn("UNSAFE_PROTOCOL_RE", model_output_guard)
-        self.assertIn("webfetch|websearch", radio_corners)
 
     def test_webfetch_notification_does_not_fire_on_success_tool_marker(self):
         success = subprocess.run(
@@ -13530,22 +13286,6 @@ PY
         self.assertNotEqual(raw_http_failure.returncode, 0)
         self.assertEqual(failure.returncode, 0)
 
-    def test_factcheck_debug_dump_sanitizes_raw_webfetch_failures(self):
-        factcheck = (REPO_ROOT / "broadcast/radio_factcheck.sh").read_text()
-        monitor = (REPO_ROOT / "monitor_webfetch_failure.sh").read_text()
-
-        self.assertIn("===SANITIZED_CHECK_OUTPUT===", factcheck)
-        self.assertIn('printf \'%s\\n\' "$raw_output" | _sanitize_onair_text', factcheck)
-        self.assertIn("webfetch_monitor_start_epoch", monitor)
-        self.assertIn("webfetch_monitor_last_checked_epoch", monitor)
-        self.assertIn("WEBFETCH_MONITOR_LOOKBACK_SEC", monitor)
-        self.assertIn('printf \'%s\\n\' "$now" >"$CURSOR_FILE"', monitor)
-        self.assertIn('category") or "") == "system"', monitor)
-        self.assertIn('失敗(?:した|しました|です|でした|のため', monitor)
-        self.assertIn('許可(?:が必要|を得|待ち', monitor)
-        self.assertIn("grep -EHin", monitor)
-        self.assertIn("*_prompt.txt", monitor)
-        self.assertIn("overlay_events.jsonl", monitor)
 
     def test_status_surfaces_fresh_improve_state_when_pid_is_hidden(self):
         dashboard = (REPO_ROOT / "status_dashboard.py").read_text()
@@ -13987,23 +13727,7 @@ _pick_best_rollback_candidate currentHash
             self.assertIn("goodNext", rolling)
             self.assertFalse((td / "rolling_score_pruned_hashes.jsonl").exists())
 
-    def test_soren91_ranking_comments_are_prioritized_in_comment_queue(self):
-        comment_lib = (REPO_ROOT / "broadcast/comment_lib.sh").read_text()
 
-        self.assertIn("_comment_queue_priority()", comment_lib)
-        self.assertIn("soren91:ranking_comment) printf '%s' \"00\"", comment_lib)
-        self.assertIn("_comment_queue_ordered_files()", comment_lib)
-        self.assertIn("for qf in $(_comment_queue_ordered_files); do", comment_lib)
-
-    def test_comment_playback_overlay_title_reflects_context_label(self):
-        comment_lib = (REPO_ROOT / "broadcast/comment_lib.sh").read_text()
-
-        self.assertIn("_comment_playback_overlay_title()", comment_lib)
-        self.assertIn("improve_progress)          printf '%s' \"改善進捗 playback\"", comment_lib)
-        self.assertIn("soren91:ranking_comment)   printf '%s' \"ランキングコメント playback\"", comment_lib)
-        self.assertIn("soren91:midgame_comment)   printf '%s' \"試合中実況 playback\"", comment_lib)
-        self.assertIn('comment)                   printf \'%s\' "コメント返信 playback"', comment_lib)
-        self.assertIn('./overlay_notify.sh chat "$_ov_title"', comment_lib)
 
     def test_soren91_no_rank_fallback_describes_matching_without_fake_rank(self):
         comment = (REPO_ROOT / "soren91/comment.mjs").read_text()

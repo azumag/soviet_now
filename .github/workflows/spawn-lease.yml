@@ -33,8 +33,6 @@ on:
       - 'strategy/spawn_guard.py'
       - 'tests/test_spawn_guard_lease.py'
       - 'core/config.sh'
-      - 'tests/test_peak_hours_agent_order.sh'
-      - 'tests/test_radio_factcheck_timeout.sh'
       - '.github/workflows/spawn-lease.yml'
   push:
     branches: [main]
@@ -70,8 +68,6 @@ on:
       - 'strategy/spawn_guard.py'
       - 'tests/test_spawn_guard_lease.py'
       - 'core/config.sh'
-      - 'tests/test_peak_hours_agent_order.sh'
-      - 'tests/test_radio_factcheck_timeout.sh'
       - '.github/workflows/spawn-lease.yml'
 permissions:
   contents: read
@@ -90,5 +86,3 @@ jobs:
       - run: bash -n strategy/improve.sh strategy/ab_gate.sh strategy/ab_integrity.sh strategy/ab_confirmation.sh strategy/ab_status.sh strategy/ab_retroactive.sh tools/ab_retroactive.sh
       - run: bash tests/test_ab_gate.sh && bash tests/test_ab_interleave.sh && bash tests/test_ab_integrity.sh && bash tests/test_ab_confirmation.sh && bash tests/test_ab_improve_serialization.sh && bash tests/test_ab_status.sh && bash tests/test_ab_retroactive.sh && bash tests/test_ab_drift_rebase.sh
       - run: bash tests/test_ab_deferred_batch.sh
-      - run: bash tests/test_peak_hours_agent_order.sh
-      - run: bash tests/test_radio_factcheck_timeout.sh

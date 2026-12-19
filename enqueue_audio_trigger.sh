@@ -69,26 +69,7 @@ fi
 unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target
 unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
 
-
-cd "$(dirname "$0")"
-
-cmd="${1:-}"
-case "$cmd" in
-news | soviet | strategy | theme | weather | fortune | market | dinner | deals | survival | jiji | rakugo | health | wiki | sightseeing | lunch | fortune | devil_dict | soviet_quiz | bluegrass | breakfast | dinner | whatday | survival | night_snack | local_japan | redefine | soviet_lifehack | world_dinner | zaitech | fudosan) ;;
-*)
-	echo "Usage: $0 {news|soviet|strategy|theme|weather|fortune|market|dinner|deals|survival|jiji|...}" >&2
-	exit 1
-	;;
-esac
-
-queue_dir="tmp/.manual_audio_triggers"
-mkdir -p "$queue_dir"
-
-# dedup: 同一 corner で未処理の .cmd が既にあればスキップ
-for existing in "$queue_dir"/*_"${cmd}".cmd; do
-	[ -e "$existing" ] && echo "skip (already queued): $existing" && exit 0
-done
-
-queue_file="$queue_dir/$(date +%s)_${cmd}_${RANDOM}.cmd"
-printf '%s\n' "$cmd" >"$queue_file"
-echo "$queue_file"
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する（source 時は return 1、実行時は exit 78）。
+echo "enqueue_audio_trigger.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+return 1 2>/dev/null || exit 78
