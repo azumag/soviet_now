@@ -10,7 +10,7 @@
 #   ./broadcast_yield_control.sh status
 #
 # pip_mode は hidden（既定）または show。show のとき pip_rect（例:
-# "320x180@960,0"）が必須で、両者は yield 状態ファイルに保存され、段階 3 の
+# "320x180@960,540"）が必須で、両者は yield 状態ファイルに保存され、段階 3 の
 # PiP 制御経路（tools/pip_control.mjs）が参照する。activate/deactivate は
 # それぞれ best-effort で PiP 収束を呼ぶ（失敗しても yield 制御自体は成功。
 # deactivate・非活性への収束は必ずフルサイズ復帰を試みる）。

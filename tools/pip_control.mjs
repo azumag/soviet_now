@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // tools/pip_control.mjs — ADR 0009 段階 3: yield PiP の制御 CLI。
 //
-//   node tools/pip_control.mjs enter "320x180 @ (960,0)"
+//   node tools/pip_control.mjs enter "320x180 @ (960,540)"
 //   node tools/pip_control.mjs exit
 //   node tools/pip_control.mjs ensure     # yield 状態ファイルからあるべき姿へ収束
 //   node tools/pip_control.mjs status
@@ -21,15 +21,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  applyPipDom,
-  buildPipCss,
   decidePipTarget,
   findGameWindowId,
   parsePipRect,
   pipEnter,
   pipExit,
+  pipPark,
   PIP_STYLE_ID,
   DEFAULT_RESTORE_RECT,
+  DEFAULT_PIP_RECT,
 } from '../lib/pip_control.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +87,7 @@ async function main() {
   if (CMD === 'enter') {
     const rect = parsePipRect(process.argv[3] || '');
     if (!rect) {
-      console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "320x180 @ (960,0)")`);
+      console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "320x180 @ (960,540)")`);
       process.exit(2);
     }
     const winId = findGameWindowId({ display: DISPLAY, cdpPort: CDP_PORT });
@@ -118,6 +118,8 @@ async function main() {
     let out;
     if (target.mode === 'pip') {
       out = await pipEnter({ page, winId, rect: target.rect, display: DISPLAY });
+    } else if (target.mode === 'hidden') {
+      out = await pipPark({ page, winId, display: DISPLAY, restore: restoreRect() });
     } else {
       out = await pipExit({ page, winId, display: DISPLAY, restore: restoreRect() });
     }

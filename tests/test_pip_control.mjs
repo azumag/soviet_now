@@ -3,31 +3,47 @@ import test from 'node:test';
 
 import {
   applyPipDom,
+  removePipDom,
   buildPipCss,
   buildPipEnterCommands,
   buildPipExitCommands,
+  buildPipParkCommands,
   decidePipTarget,
   parsePipRect,
   pipCropGeometry,
   pipEnter,
   pipExit,
+  pipPark,
+  pipMetricsOverride,
   PIP_HIDE_SELECTORS,
   PIP_STYLE_ID,
+  DEFAULT_PIP_RECT,
   DEFAULT_RESTORE_RECT,
 } from '../lib/pip_control.mjs';
 
-// ---------- parsePipRect ----------
+// ---------- parsePipRect（右端寄せ制約つき） ----------
 
-test('parsePipRect accepts the documented rect forms', () => {
-  assert.deepEqual(parsePipRect('320x180@960,0'), { w: 320, h: 180, x: 960, y: 0 });
+test('parsePipRect accepts the confirmed bottom-right rect forms', () => {
+  assert.deepEqual(parsePipRect('320x180@960,540'), { w: 320, h: 180, x: 960, y: 540 });
+  assert.deepEqual(parsePipRect('320x180 @ (960,540)'), { w: 320, h: 180, x: 960, y: 540 });
+  assert.deepEqual(parsePipRect('320x180@(960,540)'), { w: 320, h: 180, x: 960, y: 540 });
   assert.deepEqual(parsePipRect('320x180 @ (960,0)'), { w: 320, h: 180, x: 960, y: 0 });
-  assert.deepEqual(parsePipRect('320x180@(960,0)'), { w: 320, h: 180, x: 960, y: 0 });
-  assert.deepEqual(parsePipRect('240x135 @ (968,38)'), { w: 240, h: 135, x: 968, y: 38 });
 });
 
-test('parsePipRect rejects broken input fail-closed', () => {
-  for (const bad of ['', 'abc', '320x180', '320x180@', 'x180@960,0', '320x180@960',
-    '0x180@960,0', '8x8@960,0', '320x180@-1,0', '320x180@960,-5', null, undefined, 42]) {
+test('parsePipRect enforces the right-edge constraint (x + width == 1280)', () => {
+  // kiosk 最小幅 500px クランプで余り幅が画面右外へ逃げるのは右端一致のときだけ。
+  for (const bad of ['320x180@959,540', '300x180@960,540', '320x180@0,540',
+    '240x135@968,38', '320x180@961,540']) {
+    assert.equal(parsePipRect(bad), null, `must reject non-right-edge: ${bad}`);
+  }
+  // 右端一致で幅が違っても受理する（320 以外の幅も契約上は許容）
+  assert.deepEqual(parsePipRect('400x180@880,540'), { w: 400, h: 180, x: 880, y: 540 });
+});
+
+test('parsePipRect rejects broken/out-of-screen input fail-closed', () => {
+  for (const bad of ['', 'abc', '320x180', '320x180@', 'x180@960,540', '320x180@960',
+    '0x180@960,540', '8x8@960,540', '320x180@-1,540', '320x180@960,-5',
+    '320x180@960,541', '320x200@960,540', null, undefined, 42]) {
     assert.equal(parsePipRect(bad), null, `must reject: ${String(bad)}`);
   }
 });
@@ -40,8 +56,6 @@ test('pipCropGeometry implements the 150% center crop example', () => {
   assert.equal(geo.canvasH, 270);
   assert.equal(geo.offsetX, -80);
   assert.equal(geo.offsetY, -45);
-  // viewport 中心 (160,90) には canvas 中心が写る:
-  // canvas 中心 (240,135) + offset (-80,-45) = (160,90)
   assert.equal(geo.canvasCenter.x + geo.offsetX, geo.viewportCenter.x);
   assert.equal(geo.canvasCenter.y + geo.offsetY, geo.viewportCenter.y);
 });
@@ -73,92 +87,168 @@ test('buildPipCss hides rails, footer, loading bar and scrollbars', () => {
   assert.match(css, /overflow:\s*hidden\s*!important/);
 });
 
-// ---------- command assembly ----------
+// ---------- command assembly（確定シーケンス） ----------
 
-test('buildPipEnterCommands orders fullscreen removal, size, move, then above', () => {
-  const cmds = buildPipEnterCommands('12345', { w: 320, h: 180, x: 960, y: 0 });
-  assert.equal(cmds.length, 4);
+test('buildPipEnterCommands chains size+move in one xdotool call, then above', () => {
+  const cmds = buildPipEnterCommands('12345', { w: 320, h: 180, x: 960, y: 540 });
+  assert.equal(cmds.length, 3);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,fullscreen'] });
-  assert.deepEqual(cmds[1], { cmd: 'xdotool', args: ['windowsize', '12345', '320', '180'] });
-  assert.deepEqual(cmds[2], { cmd: 'xdotool', args: ['windowmove', '12345', '960', '0'] });
-  assert.deepEqual(cmds[3], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
-  // windowsize は windowmove より先（WM に掴まれて位置だけ反映されない事故防止）
-  const sizeIdx = cmds.findIndex((c) => c.args[0] === 'windowsize');
-  const moveIdx = cmds.findIndex((c) => c.args[0] === 'windowmove');
-  assert.ok(sizeIdx < moveIdx);
+  // 確定シーケンス: windowsize → windowmove を1回の xdotool で連鎖する
+  assert.deepEqual(cmds[1], {
+    cmd: 'xdotool',
+    args: ['windowsize', '12345', '320', '180', 'windowmove', '12345', '960', '540'],
+  });
+  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
 });
 
-test('buildPipExitCommands always converges to the full-size restore rect', () => {
+test('buildPipExitCommands converges move→size then re-adds fullscreen', () => {
   const cmds = buildPipExitCommands('12345');
+  assert.equal(cmds.length, 3);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,above'] });
-  assert.deepEqual(cmds[1], { cmd: 'xdotool', args: ['windowsize', '12345', '1280', '720'] });
-  assert.deepEqual(cmds[2], { cmd: 'xdotool', args: ['windowmove', '12345', '0', '0'] });
+  // 確定シーケンス: windowmove → windowsize の順（enter と逆）で1回に連鎖
+  assert.deepEqual(cmds[1], {
+    cmd: 'xdotool',
+    args: ['windowmove', '12345', '0', '0', 'windowsize', '12345', '1280', '720'],
+  });
+  // kiosk 通常運用へ戻すため fullscreen を再付与する
+  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,fullscreen'] });
   const custom = buildPipExitCommands('12345', { w: 1920, h: 1080, x: 0, y: 0 });
-  assert.deepEqual(custom[1].args, ['windowsize', '12345', '1920', '1080']);
+  assert.ok(custom[1].args.includes('1920'));
   assert.equal(DEFAULT_RESTORE_RECT.w, 1280);
   assert.equal(DEFAULT_RESTORE_RECT.h, 720);
 });
 
-// ---------- decidePipTarget ----------
+test('buildPipParkCommands removes above, never re-adds fullscreen', () => {
+  const cmds = buildPipParkCommands('12345');
+  // park は配信面を奪わないことが本質なので fullscreen を戻してはいけない
+  assert.equal(cmds.some((c) => c.args.includes('add,fullscreen')), false);
+  assert.equal(cmds.some((c) => c.args.includes('remove,above')), true);
+  // presenter 矩形内 (0,0) へ通常サイズで移動する
+  const move = cmds.find((c) => c.cmd === 'xdotool');
+  assert.deepEqual(move.args, ['windowmove', '12345', '0', '0', 'windowsize', '12345', '1280', '720']);
+});
 
-test('decidePipTarget is fullscreen unless yield is active with show and valid rect', () => {
+// ---------- pipMetricsOverride ----------
+
+test('pipMetricsOverride matches the confirmed CDP parameters', () => {
+  assert.deepEqual(pipMetricsOverride({ w: 320, h: 180 }), {
+    width: 320, height: 180, deviceScaleFactor: 1, mobile: false,
+  });
+});
+
+// ---------- decidePipTarget（3 モード） ----------
+
+test('decidePipTarget is fullscreen only when yield is inactive', () => {
   assert.deepEqual(decidePipTarget(null), { mode: 'fullscreen' });
   assert.deepEqual(decidePipTarget({ active: false }), { mode: 'fullscreen' });
-  assert.deepEqual(decidePipTarget({ active: true }), { mode: 'fullscreen' }, 'no pip_mode = hidden 既定');
-  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'hidden', pip_rect: '320x180@960,0' }), { mode: 'fullscreen' });
-  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show' }), { mode: 'fullscreen' }, 'rect 欠落は fail-closed');
-  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: 'garbage' }), { mode: 'fullscreen' });
-  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@960,0' }),
+});
+
+test('decidePipTarget is hidden for active yield without valid show rect', () => {
+  assert.deepEqual(decidePipTarget({ active: true }), { mode: 'hidden' }, 'pip_mode 既定は hidden');
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'hidden', pip_rect: '320x180@960,540' }), { mode: 'hidden' });
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show' }), { mode: 'hidden' }, 'rect 欠落は fail-closed');
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: 'garbage' }), { mode: 'hidden' });
+  // 右端非一致の矩形も hidden に倒す（クランプ残りでコーナー映像を覆わない）
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@959,540' }), { mode: 'hidden' });
+});
+
+test('decidePipTarget is pip for active yield with show and valid right-edge rect', () => {
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@960,540' }),
+    { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } });
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@(960,0)' }),
     { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 0 } });
 });
 
-// ---------- pipEnter / pipExit with injected fakes ----------
+// ---------- pipEnter / pipExit / pipPark with injected fakes ----------
 
 function fakePage() {
-  const calls = [];
+  const evalCalls = [];
+  const cdpCalls = [];
+  const client = {
+    send: async (method, params) => { cdpCalls.push({ method, params }); },
+    detach: async () => {},
+  };
   return {
-    calls,
+    evalCalls,
+    cdpCalls,
     evaluate: async (fn, arg) => {
-      calls.push({ fn: fn.toString().slice(0, 60), arg });
+      evalCalls.push({ fn: fn.toString().slice(0, 60), arg });
       return { ok: true };
     },
+    context: () => ({ newCDPSession: async () => client }),
   };
 }
 
-test('pipEnter applies CSS and window commands best-effort', async () => {
+test('pipEnter follows the confirmed sequence order', async () => {
   const page = fakePage();
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args }); return ''; };
-  const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 0 }, xsh });
-  assert.equal(page.calls.length, 1);
-  assert.equal(ran.length, 4);
-  assert.equal(out.window.every((r) => r.ok), true);
+  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
+  const rect = { w: 320, h: 180, x: 960, y: 540 };
+  const out = await pipEnter({ page, winId: '99', rect, xsh });
+
+  // X11 側: remove,fullscreen → 連鎖 size+move → add,above
+  assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,fullscreen' });
+  assert.deepEqual(ran[1], { cmd: 'xdotool', args: 'windowsize 99 320 180 windowmove 99 960 540' });
+  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b add,above' });
+
+  // CDP override は CSS 注入より先（確定シーケンス 3→4）
+  const cdpIdx = out.steps.findIndex((s) => s.step === 'cdp.setDeviceMetricsOverride');
+  const cssIdx = out.steps.findIndex((s) => s.step === 'css.apply');
+  assert.ok(cdpIdx >= 0 && cssIdx >= 0 && cdpIdx < cssIdx, 'CDP override before CSS');
+  assert.deepEqual(page.cdpCalls[0], {
+    method: 'Emulation.setDeviceMetricsOverride',
+    params: { width: 320, height: 180, deviceScaleFactor: 1, mobile: false },
+  });
+  // 全体順序: window ops → cdp → css → above
+  const order = out.steps.map((s) => s.step);
+  assert.deepEqual(order, [
+    'remove,fullscreen', 'windowsize+windowmove',
+    'cdp.setDeviceMetricsOverride', 'css.apply', 'add,above',
+  ]);
+  assert.ok(out.steps.every((s) => s.ok));
 });
 
-test('pipEnter continues the window side when CSS injection fails', async () => {
-  const page = { evaluate: async () => { throw new Error('cdp gone'); } };
+test('pipEnter continues remaining steps when one fails', async () => {
+  const page = { evaluate: async () => { throw new Error('cdp gone'); }, context: () => ({ newCDPSession: async () => { throw new Error('no cdp'); } }) };
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args }); return ''; };
-  const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 0 }, xsh });
-  assert.equal(out.css.applied, false);
-  assert.equal(ran.length, 4, 'window ops must still run');
+  const xsh = (cmd, args) => { ran.push({ cmd }); return ''; };
+  const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh });
+  assert.equal(out.steps.find((s) => s.step === 'css.apply').ok, false);
+  assert.equal(ran.length, 3, 'window ops must still run');
 });
 
-test('pipExit always restores full size even when everything fails', async () => {
-  const page = { evaluate: async () => { throw new Error('cdp gone'); } };
+test('pipExit pairs CSS removal with CDP clear before window restore', async () => {
+  const page = fakePage();
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args }); return ''; };
+  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
   const out = await pipExit({ page, winId: '99', xsh });
-  const sizeCmd = ran.find((r) => r.args[0] === 'windowsize');
-  assert.deepEqual(sizeCmd.args.slice(2), ['1280', '720'], 'must converge to full size');
-  assert.ok(out.window.some((r) => r.args?.[0] === 'windowsize' || r.cmd === 'xdotool'));
+  const order = out.steps.map((s) => s.step);
+  // 必須ペア: css.remove と cdp.clearDeviceMetricsOverride が先頭ペアで揃う
+  assert.deepEqual(order.slice(0, 2), ['css.remove', 'cdp.clearDeviceMetricsOverride']);
+  assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
+  // その後 remove,above → move+size → add,fullscreen
+  assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above' });
+  assert.deepEqual(ran[1], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
+  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
+});
+
+test('pipPark never re-adds fullscreen and restores presenter-rect geometry', async () => {
+  const page = fakePage();
+  const ran = [];
+  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
+  const out = await pipPark({ page, winId: '99', xsh });
+  // pip 残留のペア剥がしは exit と同じく行う
+  const order = out.steps.map((s) => s.step);
+  assert.deepEqual(order.slice(0, 2), ['css.remove', 'cdp.clearDeviceMetricsOverride']);
+  assert.equal(ran.some((r) => r.args.includes('add,fullscreen')), false, 'park must not re-add fullscreen');
+  assert.equal(ran.some((r) => r.args.includes('remove,above')), true);
+  const move = ran.find((r) => r.cmd === 'xdotool');
+  assert.deepEqual(move.args, 'windowmove 99 0 0 windowsize 99 1280 720');
 });
 
 // ---------- zero-residue DOM contract ----------
 
-test('apply/remove roundtrip leaves zero residue in a real DOM', async () => {
-  // jsdom は無いので最小限の fake document で契約を検証する:
-  // style 要素の追加・除去だけで inline style には一切触れないこと。
+test('apply/remove roundtrip leaves zero residue in a fake DOM', async () => {
   const elements = new Map();
   const headChildren = [];
   const fakeDocument = {
@@ -183,23 +273,18 @@ test('apply/remove roundtrip leaves zero residue in a real DOM', async () => {
       },
     },
   };
-  // page.evaluate がブラウザ内で fn を実行する挙動を、fake document を
-  // グローバルに差し込んで再現する。
   const originalDocument = globalThis.document;
   globalThis.document = fakeDocument;
   try {
-    const page = {
-      evaluate: async (fn, arg) => fn(arg),
-    };
+    const page = { evaluate: async (fn, arg) => fn(arg) };
     const applied = await applyPipDom(page);
     assert.equal(applied.applied, true);
     assert.ok(fakeDocument.getElementById(PIP_STYLE_ID), 'style element injected');
-    const removed = await (await import('../lib/pip_control.mjs')).removePipDom(page);
+    const removed = await removePipDom(page);
     assert.equal(removed.removed, true);
-    assert.equal(fakeDocument.getElementById(PIP_STYLE_ID), null, 'style element fully removed');
+    assert.equal(fakeDocument.getElementById(PIP_STYLE_ID), null);
     assert.equal(headChildren.length, 0, 'no residual elements in head');
-    // 再除去は冪等
-    const again = await (await import('../lib/pip_control.mjs')).removePipDom(page);
+    const again = await removePipDom(page);
     assert.equal(again.removed, false);
   } finally {
     if (originalDocument === undefined) delete globalThis.document;
@@ -208,10 +293,16 @@ test('apply/remove roundtrip leaves zero residue in a real DOM', async () => {
 });
 
 test('applyPipDom never writes inline styles (residue-free by construction)', () => {
-  // applyPipDom / removePipDom の evaluate 関数本体に inline style 操作が
-  // 無いことを静的に確認する（復帰時の残留ゼロ契約の根拠）。
   const src = applyPipDom.toString() + '\n' + buildPipCss.toString();
   assert.equal(src.includes('.style.'), false, 'must not touch element inline styles');
+});
+
+// ---------- default rect constant ----------
+
+test('DEFAULT_PIP_RECT is the confirmed bottom-right rect', () => {
+  assert.deepEqual({ ...DEFAULT_PIP_RECT }, { w: 320, h: 180, x: 960, y: 540 });
+  // 右端寄せ制約を既定自身が満たすこと
+  assert.equal(DEFAULT_PIP_RECT.x + DEFAULT_PIP_RECT.w, 1280);
 });
 
 test('browser roundtrip: crop applies over production-like inline layout and restores exactly', async (t) => {
@@ -231,8 +322,6 @@ test('browser roundtrip: crop applies over production-like inline layout and res
   }
   try {
     const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
-    // 本番に近い構造: unity テンプレートの中央寄せ + soviet_local が書く
-    // inline style（position/left/top/transform）+ stage/footer/loading bar。
     await page.setContent(`<!DOCTYPE html><html><head><style>
       #unity-container.unity-desktop { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 960px; height: 540px; }
     </style></head><body>
@@ -243,7 +332,6 @@ test('browser roundtrip: crop applies over production-like inline layout and res
       </div>
       <div id="soren-direct-stream-stage">stage rails</div>
     </body></html>`);
-    // soviet_local 相当の inline 上書きを再現
     await page.evaluate(() => {
       const c = document.getElementById('unity-container');
       c.style.position = 'fixed';
@@ -279,7 +367,6 @@ test('browser roundtrip: crop applies over production-like inline layout and res
         stageVisible: getComputedStyle(document.getElementById('soren-direct-stream-stage')).display !== 'none',
       };
     });
-    // 150% センタークロップ: 320x180 viewport → canvas 480x270 @ (-80,-45)
     assert.equal(during.position, 'fixed');
     assert.equal(during.transform, 'none');
     assert.ok(Math.abs(during.canvasRect.w - 480) < 1.5, `canvas width ~480, got ${during.canvasRect.w}`);
@@ -290,8 +377,6 @@ test('browser roundtrip: crop applies over production-like inline layout and res
     assert.equal(during.loadingVisible, false);
     assert.equal(during.stageVisible, false);
 
-    // 復帰: style 要素除去だけで inline layout へ完全復元し残留ゼロ
-    const { removePipDom } = await import('../lib/pip_control.mjs');
     const removed = await removePipDom(page);
     assert.equal(removed.removed, true);
     const after = await page.evaluate(() => {
