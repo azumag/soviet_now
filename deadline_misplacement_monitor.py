@@ -245,6 +245,11 @@ def evaluate_transition(prev: dict[str, Any], curr: dict[str, Any]) -> dict[str,
         "piece_count": prev.get("piece_count"),
         "decision_x": round(decision_x, 3),
         "decision_reason": prev.get("decision_reason", ""),
+        # docich#7420 切り分け用: 投下判断時の盤面静止状態を事件に相関させる。
+        # 終盤の deadline 接触では FAST_DROP_DEADLINE_CONTACT が静止待ちを
+        # スキップする経路があり、動いている盤面への投下は配置予測を大きく
+        # 狂わせる。turn 記録の settle 観測をそのまま投影する（後方互換の追加のみ）。
+        "drop_settle": prev.get("settle") if isinstance(prev.get("settle"), dict) else None,
         "history_decision_crosses_deadline": bool(prev.get("decision_crosses_deadline", False)),
         "actual_new_piece": _summary_piece(placed),
         "independent_chosen_estimate": chosen_estimate,
