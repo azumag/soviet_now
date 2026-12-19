@@ -389,3 +389,58 @@ test('idle callbacks reset timestamp state so the next request does not wait for
     assert.equal(browser.pendingNativeFrames(), 1);
   });
 });
+
+test('dynamic fps switch: __sorenSetRenderFps lowers and restores the render rate', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 20 });
+    assert.equal(typeof window.__sorenSetRenderFps, 'function');
+
+    const renderedAt = [];
+    const loop = (timestamp) => {
+      renderedAt.push(timestamp);
+      if (timestamp < 3000) window.requestAnimationFrame(loop);
+    };
+    window.requestAnimationFrame(loop);
+
+    // 起動時 20fps で 1 秒回す
+    for (let t = 100; t <= 1100; t += 1000 / 60) browser.runNativeFrame(t);
+    const startupCount = renderedAt.length;
+    assert.ok(startupCount >= 16 && startupCount <= 24, `startup 20fps frames=${startupCount}`);
+    assert.equal(window.__sorenRenderStats.limitedToFps, 20);
+
+    // yield 移行: 5fps へ落とすと interval が 200ms になり stats が追従する
+    const lowered = window.__sorenSetRenderFps(5);
+    assert.equal(lowered, 5);
+    assert.equal(window.__sorenRenderStats.limitedToFps, 5);
+    const beforeYield = renderedAt.length;
+    for (let t = 1160; t <= 2160; t += 1000 / 60) browser.runNativeFrame(t);
+    const yieldCount = renderedAt.length - beforeYield;
+    // 1 秒で 5 枚前後（期限リセット直後の1枚分の誤差を許容）
+    assert.ok(yieldCount >= 4 && yieldCount <= 7, `yield 5fps frames=${yieldCount}`);
+    for (let i = renderedAt.length - yieldCount + 1; i < renderedAt.length; i += 1) {
+      assert.ok(renderedAt[i] - renderedAt[i - 1] >= 190,
+        `5fps interval >= 190ms: ${renderedAt[i] - renderedAt[i - 1]}`);
+    }
+
+    // フル画面復帰: 0 で起動時 20fps へ戻る（ペア管理の restore 側）
+    const restored = window.__sorenSetRenderFps(0);
+    assert.equal(restored, 20);
+    assert.equal(window.__sorenRenderStats.limitedToFps, 20);
+    const beforeRestore = renderedAt.length;
+    for (let t = 2220; t <= 3220; t += 1000 / 60) browser.runNativeFrame(t);
+    const restoreCount = renderedAt.length - beforeRestore;
+    assert.ok(restoreCount >= 15 && restoreCount <= 25, `restored 20fps frames=${restoreCount}`);
+  });
+});
+
+test('dynamic fps switch rejects invalid values by restoring startup fps', () => {
+  withFakeWindow((browser) => {
+    installAnimationFrameLimit({ renderFps: 30 });
+    window.__sorenSetRenderFps(8);
+    assert.equal(window.__sorenRenderStats.limitedToFps, 8);
+    // 負・undefined は起動時 FPS へ復元（fail-closed: 低速のまま残さない）
+    assert.equal(window.__sorenSetRenderFps(-3), 30);
+    assert.equal(window.__sorenSetRenderFps(undefined), 30);
+    assert.equal(window.__sorenRenderStats.limitedToFps, 30);
+  });
+});

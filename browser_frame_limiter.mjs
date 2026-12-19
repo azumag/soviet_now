@@ -21,7 +21,7 @@ export function installAnimationFrameLimit(cfg) {
     return Date.now();
   };
   const callbacks = new Map();
-  const intervalMs = 1000 / cfg.renderFps;
+  let intervalMs = 1000 / cfg.renderFps;
   // Let a setTimeout wake us just before the next render deadline and use the
   // native rAF only for the final alignment. One native frame at Xvfb's ~100Hz
   // cadence is 10ms; 12ms leaves one frame of margin without spinning every
@@ -184,6 +184,19 @@ export function installAnimationFrameLimit(cfg) {
       lastTimestamp = Number.NaN;
       pumpStartedAt = Number.NaN;
     }
+  };
+  // yield 中の動的 FPS 切替口（ADR 0009 段階 3）。fps <= 0 / 未指定なら
+  // 起動時の FPS へ復元する。期限キャリーは破棄して新しい周期を直近の
+  // フレームから張り直す（切替直後の1フレームは即時に通るが、以後の
+  // 長期レートは新しい intervalMs に収束する）。
+  window.__sorenSetRenderFps = (fps) => {
+    const target = (!fps || fps <= 0) ? cfg.renderFps : fps;
+    intervalMs = 1000 / target;
+    window.__sorenRenderStats.limitedToFps = target;
+    nextRenderAt = Number.NEGATIVE_INFINITY;
+    lastTimestamp = Number.NaN;
+    pumpStartedAt = Number.NaN;
+    return target;
   };
   window.__sorenRenderLimiterInstalled = true;
 }

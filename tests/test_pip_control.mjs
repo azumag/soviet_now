@@ -199,11 +199,11 @@ test('pipEnter follows the confirmed sequence order', async () => {
     method: 'Emulation.setDeviceMetricsOverride',
     params: { width: 320, height: 180, deviceScaleFactor: 1, mobile: false },
   });
-  // 全体順序: window ops → cdp → css → above
+  // 全体順序: window ops → cdp → css → fps.set → above
   const order = out.steps.map((s) => s.step);
   assert.deepEqual(order, [
     'remove,fullscreen', 'windowsize+windowmove',
-    'cdp.setDeviceMetricsOverride', 'css.apply', 'add,above',
+    'cdp.setDeviceMetricsOverride', 'css.apply', 'fps.set', 'add,above',
   ]);
   assert.ok(out.steps.every((s) => s.ok));
 });
@@ -223,8 +223,9 @@ test('pipExit pairs CSS removal with CDP clear before window restore', async () 
   const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
   const out = await pipExit({ page, winId: '99', xsh });
   const order = out.steps.map((s) => s.step);
-  // 必須ペア: css.remove と cdp.clearDeviceMetricsOverride が先頭ペアで揃う
-  assert.deepEqual(order.slice(0, 2), ['css.remove', 'cdp.clearDeviceMetricsOverride']);
+  // 必須ペア: css.remove と cdp.clearDeviceMetricsOverride が先頭ペアで揃い、
+  // yield FPS 制限の復元（fps.restore）が teardown 内で続く
+  assert.deepEqual(order.slice(0, 3), ['css.remove', 'cdp.clearDeviceMetricsOverride', 'fps.restore']);
   assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
   // その後 remove,above → move+size → add,fullscreen
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above' });
@@ -239,7 +240,8 @@ test('pipPark never re-adds fullscreen and restores presenter-rect geometry', as
   const out = await pipPark({ page, winId: '99', xsh });
   // pip 残留のペア剥がしは exit と同じく行う
   const order = out.steps.map((s) => s.step);
-  assert.deepEqual(order.slice(0, 2), ['css.remove', 'cdp.clearDeviceMetricsOverride']);
+  // park も yield 状態: 剥がしペアのあと FPS 制限は低いまま維持（復元しない）
+  assert.deepEqual(order.slice(0, 3), ['css.remove', 'cdp.clearDeviceMetricsOverride', 'fps.set']);
   assert.equal(ran.some((r) => r.args.includes('add,fullscreen')), false, 'park must not re-add fullscreen');
   assert.equal(ran.some((r) => r.args.includes('remove,above')), true);
   const move = ran.find((r) => r.cmd === 'xdotool');
@@ -399,4 +401,72 @@ test('browser roundtrip: crop applies over production-like inline layout and res
   } finally {
     await browser.close().catch(() => {});
   }
+});
+
+// ---------- yield FPS 制限のペア管理（段階 3 追加要件） ----------
+
+test('yieldRenderFps defaults to 5 and honors env override with fallback', async () => {
+  const { yieldRenderFps, DEFAULT_YIELD_RENDER_FPS } = await import('../lib/pip_control.mjs');
+  assert.equal(DEFAULT_YIELD_RENDER_FPS, 5);
+  assert.equal(yieldRenderFps({}), 5);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '3' }), 3);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '0' }), 5);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: 'abc' }), 5);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '-2' }), 5);
+});
+
+test('fps pairing: enter sets low fps, park keeps it, exit restores startup fps', async () => {
+  // page 内の切替口（browser_frame_limiter 注入版）を模した fake。
+  // 起動時 fps は 20 とし、set(0) でそれへ戻る契約を固定する。
+  const fpsLog = [];
+  const page = {
+    evaluate: async (fn, arg) => {
+      const src = fn.toString();
+      if (src.includes('__sorenSetRenderFps')) {
+        fpsLog.push(arg);
+        return { applied: true, fps: arg > 0 ? arg : 20 };
+      }
+      return { ok: true };
+    },
+    context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }),
+  };
+  const xsh = () => '';
+  const rect = { w: 320, h: 180, x: 960, y: 540 };
+
+  await pipEnter({ page, winId: '99', rect, xsh });
+  assert.deepEqual(fpsLog, [5], 'enter は既定 5fps へ落とす');
+
+  await pipPark({ page, winId: '99', xsh });
+  assert.deepEqual(fpsLog, [5, 5], 'park でも yield fps を維持（復元しない）');
+
+  await pipExit({ page, winId: '99', xsh });
+  assert.deepEqual(fpsLog, [5, 5, 0], 'exit は 0=起動時 FPS 復元で必ずペアを閉じる');
+});
+
+test('fps restore happens even when window id is missing (fail-closed pair)', async () => {
+  const fpsLog = [];
+  const page = {
+    evaluate: async (fn, arg) => {
+      if (fn.toString().includes('__sorenSetRenderFps')) {
+        fpsLog.push(arg);
+        return { applied: true, fps: 20 };
+      }
+      return { ok: true };
+    },
+    context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }),
+  };
+  // winId なし（異常終了でウィンドウ消失）でも fps.restore は試みる
+  const out = await pipExit({ page, winId: null, xsh: () => '' });
+  assert.deepEqual(fpsLog, [0]);
+  assert.ok(out.steps.some((s) => s.step === 'fps.restore' && s.ok));
+});
+
+test('fps control is a no-op when the frame limiter is absent (no regression)', async () => {
+  // limiter 未導入ページ: __sorenSetRenderFps が無くても例外なく進む
+  const page = {
+    evaluate: async () => ({ applied: false, reason: 'limiter-absent' }),
+    context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }),
+  };
+  const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh: () => '' });
+  assert.ok(out.steps.every((s) => s.ok), 'limiter 不在でも全ステップ成功扱い');
 });
