@@ -36,6 +36,9 @@ import { browserIdFromWebSocketUrl, decideMuteAction } from './lib/mute_flag_rea
 import { nextGameInstanceId } from './lib/jev_game_nonce.mjs';
 import { resolveDropPieceId } from './lib/jev_drop_piece.mjs';
 import { GameObservationWriter } from './lib/game_observation.mjs';
+import { readBroadcastYieldState } from './lib/broadcast_yield.mjs';
+import { decidePipTarget, findGameWindowId, pipExit } from './lib/pip_control.mjs';
+import { convergeYieldStartup, decideYieldStartupLaunch, resolveYieldStateFile } from './lib/yield_startup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Shared broadcast-state rendering is owned by docich. Loading the reviewed
@@ -130,7 +133,14 @@ const GAME_INTERNAL_SIZE = parseUnityCanvasSize(process.env.SOREN_GAME_INTERNAL_
 // 消してゲームキャンバスだけを画面いっぱいに表示する。macOS の OBS window
 // capture はウィンドウ内だけを撮るので kiosk は使わない (従来動作を維持)。
 // SOREN_CHROME_KIOSK=0 で無効化できる。
-const CHROME_KIOSK = process.platform === 'linux' && !CHROME_HEADLESS
+//
+// ADR 0009 Blocker 2: broadcast yield が活性なら、新規起動/クラッシュ再起動でも
+// 最初は --kiosk で fullscreen map しない。activate/deactivate 時だけでなく、この
+// 起動経路自身がブラウザ起動直前に状態ファイルを読み、レールに触れない小窓で
+// 起動してから yield 形状へ収束する。非活性・壊れたファイル・期限切れでは従来どおり kiosk。
+const STARTUP_YIELD_STATE_FILE = resolveYieldStateFile(__dirname, process.env);
+const STARTUP_YIELD_WINDOWED = process.platform === 'linux' && !CHROME_HEADLESS;
+const CHROME_KIOSK_NORMAL = process.platform === 'linux' && !CHROME_HEADLESS
   && String(process.env.SOREN_CHROME_KIOSK || '1') !== '0';
 // OBS出力は30fpsなので、A1 LinuxではUnity描画も30fpsに上限を揃える。
 // --disable-frame-rate-limit はXvfbで1fps化する不具合を避けるため維持しつつ、
@@ -143,9 +153,6 @@ const GAME_RENDER_FPS_LIMIT = (() => {
   return Math.min(60, Math.max(15, Math.round(parsed)));
 })();
 const GAME_RENDER_HEALTH_INTERVAL_MS = 10000;
-// kiosk では Playwright の viewport エミュレーションを無効化し、ページビューポートを
-// 実ウィンドウ(1920x1080)に追従させる。通常(macOS/非kiosk)は従来どおり 1280x720。
-const CHROME_VIEWPORT = CHROME_KIOSK ? null : { width: 1280, height: 720 };
 // Unity WebGL can crash Chrome when AudioContext.setSinkId() is applied to its
 // context on some macOS audio graphs. Keep per-context routing opt-in; OBS
 // application-audio capture is safer for the live game.
@@ -2271,11 +2278,24 @@ async function runLocalController() {
   externalGameAudio.start();
   process.on('exit', () => externalGameAudio.shutdown());
 
+  // ブラウザ起動直前に読む。activate とクラッシュ再起動が接近しても、プロセス
+  // 起動時の古いスナップショットで kiosk 判定しないための境界。
+  // kiosk では Playwright の viewport エミュレーションを無効化し、ページビューポートを
+  // 実ウィンドウ(1920x1080)に追従させる。yield/通常の非kioskでは従来どおり 1280x720。
+  const startupYieldState = STARTUP_YIELD_WINDOWED
+    ? readBroadcastYieldState(STARTUP_YIELD_STATE_FILE)
+    : null;
+  const startupYieldLaunch = decideYieldStartupLaunch(startupYieldState);
+  const chromeKiosk = CHROME_KIOSK_NORMAL && !startupYieldLaunch.active;
+  const chromeViewport = chromeKiosk ? null : { width: 1280, height: 720 };
+
   try {
     fs.mkdirSync(path.dirname(USER_DATA_DIR), { recursive: true });
     seedChromeTranslatePreferences(USER_DATA_DIR);
     const launchArgs = [
-      `--window-size=${CHROME_WINDOW_SIZE}`,
+      ...(startupYieldLaunch.active
+        ? startupYieldLaunch.launchArgs
+        : [`--window-size=${CHROME_WINDOW_SIZE}`]),
       `--remote-debugging-port=${CDP_PORT}`,
       // 復旧時の kill -9 でプロファイルが unclean になり「正しく終了しませんでした」
       // 復元バブルが配信画面隅に出続けるのを抑止
@@ -2308,11 +2328,14 @@ async function runLocalController() {
       // 通常の kiosk 配信 (macOS window capture / Linux XSHM 全画面) には影響しない。
       '--test-type',
     ];
-    if (CHROME_KIOSK) {
+    if (chromeKiosk) {
       launchArgs.push('--kiosk');
+    }
+    if (CHROME_KIOSK_NORMAL) {
       // llvmpipe (ソフトウェア GL) 上で Unity WebGL の描画が vsync/フレームレート
       // 制限で 1fps 級に落ちるため、制限を解除して描画ループを最大限回す。
-      // Xvfb には実 vsync が無いので実害はない。
+      // Xvfb には実 vsync が無いので実害はない。yield 起動では --kiosk だけを
+      // 外すが、裏進行の描画自体は続くためこの描画制限解除は維持する。
       launchArgs.push('--disable-frame-rate-limit', '--disable-gpu-vsync');
     }
     const backgroundLaunch = CHROME_HEADLESS ? null : await launchPersistentContextWithoutFocus(USER_DATA_DIR, launchArgs).catch(err => {
@@ -2328,13 +2351,13 @@ async function runLocalController() {
         context = await withBrowserLaunchEnv(USER_DATA_DIR, launchEnv => chromium.launchPersistentContext(USER_DATA_DIR, {
           executablePath: process.env.SOREN_CHROME_EXECUTABLE_PATH || undefined,
           headless: CHROME_HEADLESS,
-          viewport: CHROME_VIEWPORT,
+          viewport: chromeViewport,
           // viewport: null (kiosk) のとき deviceScaleFactor は指定できない
-          deviceScaleFactor: CHROME_VIEWPORT ? 1 : undefined,
+          deviceScaleFactor: chromeViewport ? 1 : undefined,
           // kiosk 配信では Playwright が自動追加する --enable-automation を外して
           // 「自動テスト ソフトウェアによって制御されています」帯(約52px)を消す。
           // ゲーム操作 (evaluate/mouse) は CDP 経由なので自動化フラグは不要。
-          ignoreDefaultArgs: CHROME_KIOSK ? ['--enable-automation'] : undefined,
+          ignoreDefaultArgs: CHROME_KIOSK_NORMAL ? ['--enable-automation'] : undefined,
           env: launchEnv,
           args: launchArgs,
         }));
@@ -2628,6 +2651,29 @@ async function runLocalController() {
 
   await page.goto(gameOrigin, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
+  // ADR 0009 Blocker 2: yield 活性中に小窓起動した場合は、ページへ CSS/FPS を
+  // 適用できる最初の地点で startup convergence を行う。起動時点とここの間に
+  // yield が解除された場合は、逆に pipExit の冪等復帰で fullscreen へ戻す。
+  // これにより activate/deactivate 時の pip_control.ensure が新規ウィンドウを
+  // まだ掴めていなくても、起動経路だけで最終形状へ収束できる。
+  if (startupYieldLaunch.active) {
+    try {
+      let winId = null;
+      for (let i = 0; i < 20 && !winId; i++) {
+        winId = findGameWindowId({ display: process.env.DISPLAY || ':0', cdpPort: CDP_PORT });
+        if (!winId) await page.waitForTimeout(250);
+      }
+      const currentYieldState = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE);
+      const target = decidePipTarget(currentYieldState);
+      const convergence = target.mode === 'fullscreen'
+        ? await pipExit({ page, winId, display: process.env.DISPLAY || ':0' })
+        : await convergeYieldStartup({ page, winId, target, display: process.env.DISPLAY || ':0' });
+      console.log(`[YIELD-STARTUP] converged target=${target.mode} win=${winId || 'unresolved'} steps=${convergence.steps.map((s) => `${s.step}:${s.ok ? 'ok' : 'fail'}`).join(',')}`);
+    } catch (err) {
+      console.warn(`[YIELD-STARTUP] convergence failed: ${err.message}`);
+    }
+  }
+
   // Wait for Unity canvas to initialize
   let canvasReady = false;
   for (let i = 0; i < 60; i++) {
@@ -2773,7 +2819,7 @@ async function runLocalController() {
       stageMode: staged ? stage.mode : 'fullscreen',
       stageSidebarWidth: staged ? stage.sidebarWidth : 0,
     };
-  }, { kiosk: CHROME_KIOSK, stage: DIRECT_OVERLAY_CONFIG.stage });
+  }, { kiosk: chromeKiosk, stage: DIRECT_OVERLAY_CONFIG.stage });
   console.log('Canvas layout:', JSON.stringify(canvasInfo));
 
   try {

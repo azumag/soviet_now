@@ -103,17 +103,19 @@ test('buildPipEnterCommands chains size+move in one xdotool call, then above', (
 
 test('buildPipExitCommands converges move→size then re-adds fullscreen', () => {
   const cmds = buildPipExitCommands('12345');
-  assert.equal(cmds.length, 3);
+  assert.equal(cmds.length, 5);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,above'] });
+  assert.deepEqual(cmds[1], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,maximized_vert,maximized_horz'] });
   // 確定シーケンス: windowmove → windowsize の順（enter と逆）で1回に連鎖
-  assert.deepEqual(cmds[1], {
+  assert.deepEqual(cmds[2], {
     cmd: 'xdotool',
     args: ['windowmove', '12345', '0', '0', 'windowsize', '12345', '1280', '720'],
   });
   // kiosk 通常運用へ戻すため fullscreen を再付与する
-  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,fullscreen'] });
+  assert.deepEqual(cmds[3], { cmd: 'xdotool', args: ['windowmap', '12345'] });
+  assert.deepEqual(cmds[4], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,fullscreen'] });
   const custom = buildPipExitCommands('12345', { w: 1920, h: 1080, x: 0, y: 0 });
-  assert.ok(custom[1].args.includes('1920'));
+  assert.ok(custom[2].args.includes('1920'));
   assert.equal(DEFAULT_RESTORE_RECT.w, 1280);
   assert.equal(DEFAULT_RESTORE_RECT.h, 720);
 });
@@ -229,8 +231,10 @@ test('pipExit pairs CSS removal with CDP clear before window restore', async () 
   assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
   // その後 remove,above → move+size → add,fullscreen
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above' });
-  assert.deepEqual(ran[1], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
-  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
+  assert.deepEqual(ran[1], { cmd: 'wmctrl', args: '-i -r 99 -b remove,maximized_vert,maximized_horz' });
+  assert.deepEqual(ran[2], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
+  assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowmap 99' });
+  assert.deepEqual(ran[4], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
 });
 
 test('pipPark never re-adds fullscreen and restores presenter-rect geometry', async () => {

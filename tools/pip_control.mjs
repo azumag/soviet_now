@@ -31,6 +31,8 @@ import {
   DEFAULT_RESTORE_RECT,
   DEFAULT_PIP_RECT,
 } from '../lib/pip_control.mjs';
+import { readBroadcastYieldState } from '../lib/broadcast_yield.mjs';
+import { resolveYieldStateFile } from '../lib/yield_startup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -48,18 +50,11 @@ function cdpEndpoint() {
 }
 
 function yieldStateFile() {
-  return process.env.BROADCAST_YIELD_STATE_FILE || path.join(ROOT, 'tmp', 'state', 'broadcast_yield.json');
+  return resolveYieldStateFile(ROOT, process.env);
 }
 
 function readYieldState() {
-  try {
-    const state = JSON.parse(fs.readFileSync(yieldStateFile(), 'utf-8'));
-    if (!state || state.active !== true) return null;
-    if (typeof state.expires_at === 'number' && Date.now() / 1000 > state.expires_at) return null;
-    return state;
-  } catch {
-    return null;
-  }
+  return readBroadcastYieldState(yieldStateFile());
 }
 
 function restoreRect() {
