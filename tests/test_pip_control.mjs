@@ -15,6 +15,7 @@ import {
   pipExit,
   pipPark,
   pipMetricsOverride,
+  resolveCdpEndpoint,
   PIP_HIDE_SELECTORS,
   PIP_STYLE_ID,
   DEFAULT_PIP_RECT,
@@ -646,4 +647,42 @@ test('fps control is a no-op when the frame limiter is absent (no regression)', 
   };
   const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh: () => '' });
   assert.ok(out.steps.every((s) => s.ok), 'limiter 不在でも全ステップ成功扱い');
+});
+
+// ---------- CDP endpoint / port 解決（9322 vs 9222 不一致の回帰防止） ----------
+
+test('resolveCdpEndpoint keeps url and port consistent from endpoint file', () => {
+  assert.deepEqual(
+    resolveCdpEndpoint(JSON.stringify({ url: 'http://localhost:9322', port: 9322 }), {}),
+    { url: 'http://localhost:9322', port: 9322 },
+  );
+  assert.deepEqual(
+    resolveCdpEndpoint({ url: 'http://127.0.0.1:9444' }, { SOREN_CDP_PORT: '9222' }),
+    { url: 'http://127.0.0.1:9444', port: 9444 },
+  );
+  assert.deepEqual(
+    resolveCdpEndpoint({ port: 9555 }, { SOREN_CDP_PORT: '9222' }),
+    { url: 'http://localhost:9555', port: 9555 },
+  );
+  assert.deepEqual(
+    resolveCdpEndpoint({ url: 'http://localhost:9322', port: 9999 }, {}),
+    { url: 'http://localhost:9322', port: 9322 },
+  );
+});
+
+test('resolveCdpEndpoint falls back cleanly on missing or invalid data', () => {
+  assert.deepEqual(resolveCdpEndpoint(null, {}), { url: 'http://localhost:9222', port: 9222 });
+  assert.deepEqual(resolveCdpEndpoint('{broken', { SOREN_CDP_PORT: '9322' }), { url: 'http://localhost:9322', port: 9322 });
+  assert.deepEqual(resolveCdpEndpoint(null, { SOREN_CDP_PORT: '9322abc' }), { url: 'http://localhost:9222', port: 9222 });
+  assert.deepEqual(resolveCdpEndpoint({ url: 'not-a-url', port: 70000 }, {}), { url: 'http://localhost:9222', port: 9222 });
+  assert.deepEqual(resolveCdpEndpoint({ url: 'ftp://localhost:9322', port: 9322 }, {}), { url: 'http://localhost:9322', port: 9322 });
+});
+
+test('tools/pip_control.mjs wires resolved cdpUrl and cdpPort to all commands', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../tools/pip_control.mjs', import.meta.url), 'utf8');
+  assert.ok(src.includes('resolveCdpEndpoint'), 'must reuse shared resolveCdpEndpoint helper');
+  assert.equal((src.match(/findGameWindowId\(\{ display: DISPLAY, cdpPort \}\)/g) || []).length, 3);
+  assert.equal((src.match(/await connectGamePage\(cdpUrl\)/g) || []).length, 3);
+  assert.equal(src.includes('cdpPort: CDP_PORT'), false, 'must not pass static env port separately');
 });
