@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // tools/pip_control.mjs — ADR 0009 段階 3: yield PiP の制御 CLI。
 //
-//   node tools/pip_control.mjs enter "320x180 @ (960,540)"
+//   node tools/pip_control.mjs enter "256x144 @ (992,560)"
 //   node tools/pip_control.mjs exit
 //   node tools/pip_control.mjs ensure     # yield 状態ファイルからあるべき姿へ収束
 //   node tools/pip_control.mjs status
@@ -84,7 +84,7 @@ async function main() {
   if (CMD === 'enter') {
     const rect = parsePipRect(process.argv[3] || '');
     if (!rect) {
-      console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "320x180 @ (960,540)")`);
+      console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "256x144 @ (992,560)")`);
       process.exit(2);
     }
     const winId = findGameWindowId({ display: DISPLAY, cdpPort });
