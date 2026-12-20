@@ -16,7 +16,9 @@ import {
   pipPark,
   pipMetricsOverride,
   resolveCdpEndpoint,
+  resolvePipScale,
   PIP_HIDE_SELECTORS,
+  PIP_SCALE,
   PIP_STYLE_ID,
   DEFAULT_PIP_RECT,
   DEFAULT_RESTORE_RECT,
@@ -53,14 +55,34 @@ test('parsePipRect rejects broken/out-of-screen input fail-closed', () => {
 
 // ---------- pipCropGeometry ----------
 
-test('pipCropGeometry implements the 150% center crop example', () => {
-  const geo = pipCropGeometry(320, 180);
-  assert.equal(geo.canvasW, 480);
-  assert.equal(geo.canvasH, 270);
-  assert.equal(geo.offsetX, -80);
-  assert.equal(geo.offsetY, -45);
-  assert.equal(geo.canvasCenter.x + geo.offsetX, geo.viewportCenter.x);
-  assert.equal(geo.canvasCenter.y + geo.offsetY, geo.viewportCenter.y);
+test('pipCropGeometry defaults to full 100% frame and supports explicit zoom scale', () => {
+  assert.equal(PIP_SCALE, 1.0);
+  const full = pipCropGeometry(320, 180);
+  assert.equal(full.canvasW, 320);
+  assert.equal(full.canvasH, 180);
+  assert.equal(full.offsetX, 0);
+  assert.equal(full.offsetY, 0);
+  assert.equal(full.canvasCenter.x + full.offsetX, full.viewportCenter.x);
+  assert.equal(full.canvasCenter.y + full.offsetY, full.viewportCenter.y);
+
+  const zoomed = pipCropGeometry(320, 180, 1.5);
+  assert.equal(zoomed.canvasW, 480);
+  assert.equal(zoomed.canvasH, 270);
+  assert.equal(zoomed.offsetX, -80);
+  assert.equal(zoomed.offsetY, -45);
+});
+
+test('resolvePipScale defaults to 1.0 and validates SOREN_PIP_SCALE fail-closed', () => {
+  assert.equal(resolvePipScale({}), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '1' }), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '1.25' }), 1.25);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '1.5' }), 1.5);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '2.0' }), 2.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '0.5' }), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '2.5' }), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: 'abc' }), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '' }), 1.0);
+  assert.equal(resolvePipScale({ SOREN_PIP_SCALE: '1.5px' }), 1.0);
 });
 
 // ---------- buildPipCss ----------
@@ -72,12 +94,20 @@ test('buildPipCss resets the unity-desktop centering with transform none', () =>
   assert.match(css, /position:\s*fixed\s*!important/);
 });
 
-test('buildPipCss implements the 150% crop in viewport units', () => {
-  const css = buildPipCss();
-  assert.match(css, /width:\s*150vw\s*!important/);
-  assert.match(css, /height:\s*150vh\s*!important/);
-  assert.match(css, /left:\s*-25vw\s*!important/);
-  assert.match(css, /top:\s*-25vh\s*!important/);
+test('buildPipCss defaults to 100% full frame and supports explicit center crop scale', () => {
+  const full = buildPipCss();
+  assert.match(full, /width:\s*100vw\s*!important/);
+  assert.match(full, /height:\s*100vh\s*!important/);
+  assert.match(full, /left:\s*0vw\s*!important/);
+  assert.match(full, /top:\s*0vh\s*!important/);
+  assert.equal(full.includes('-0vw'), false);
+  assert.equal(full.includes('-0vh'), false);
+
+  const zoomed = buildPipCss({ scale: 1.5 });
+  assert.match(zoomed, /width:\s*150vw\s*!important/);
+  assert.match(zoomed, /height:\s*150vh\s*!important/);
+  assert.match(zoomed, /left:\s*-25vw\s*!important/);
+  assert.match(zoomed, /top:\s*-25vh\s*!important/);
 });
 
 test('buildPipCss hides rails, footer, loading bar, overlay iframes and scrollbars', () => {
@@ -512,10 +542,10 @@ test('browser roundtrip: crop applies over production-like inline layout and res
     });
     assert.equal(during.position, 'fixed');
     assert.equal(during.transform, 'none');
-    assert.ok(Math.abs(during.canvasRect.w - 480) < 1.5, `canvas width ~480, got ${during.canvasRect.w}`);
-    assert.ok(Math.abs(during.canvasRect.h - 270) < 1.5, `canvas height ~270, got ${during.canvasRect.h}`);
-    assert.ok(Math.abs(during.canvasRect.x - -80) < 1.5, `crop offset x ~-80, got ${during.canvasRect.x}`);
-    assert.ok(Math.abs(during.canvasRect.y - -45) < 1.5, `crop offset y ~-45, got ${during.canvasRect.y}`);
+    assert.ok(Math.abs(during.canvasRect.w - 320) < 1.5, `canvas width ~320, got ${during.canvasRect.w}`);
+    assert.ok(Math.abs(during.canvasRect.h - 180) < 1.5, `canvas height ~180, got ${during.canvasRect.h}`);
+    assert.ok(Math.abs(during.canvasRect.x - 0) < 1.5, `offset x ~0, got ${during.canvasRect.x}`);
+    assert.ok(Math.abs(during.canvasRect.y - 0) < 1.5, `offset y ~0, got ${during.canvasRect.y}`);
     assert.equal(during.footerVisible, false);
     assert.equal(during.loadingVisible, false);
     assert.equal(during.stageVisible, false);
