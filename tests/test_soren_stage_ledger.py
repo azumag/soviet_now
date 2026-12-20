@@ -197,12 +197,23 @@ class StageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as directory:
             path = Path(directory, "sample.jsonl")
             path.write_bytes(raw())
-            actual = m.os.stat
-            def mutate(p, **kwargs):
-                # is_symlink uses lstat, so this is the final consistency check.
-                path.write_bytes(raw(snapshots(False)))
-                return actual(p, **kwargs)
-            with patch.object(m.os, "stat", side_effect=mutate):
+            # Python 3.12+ pathlib is_symlink() routes through os.stat rather
+            # than lstat, so patching os.stat fires during the pre-open
+            # symlink precheck and the replacement lands BEFORE the read —
+            # which is legitimately consistent, not a mid-read swap.  Instead
+            # hook the after-read fstat (read_archive stats the fd exactly
+            # twice, before/after the read) so the swap lands after the final
+            # pre-read revision snapshot and the closing os.stat consistency
+            # check is what catches it, deterministically across versions.
+            actual = m.os.fstat
+            reads = []
+            def mutate(fd, *args, **kwargs):
+                result = actual(fd, *args, **kwargs)
+                reads.append(fd)
+                if len(reads) == 2:
+                    path.write_bytes(raw(snapshots(False)))
+                return result
+            with patch.object(m.os, "fstat", side_effect=mutate):
                 self.assertEqual(m.capture_stage_evidence(path, record())["stage_evidence"]["status"], "unavailable")
 
     def test_does_not_mutate_inputs(self):
