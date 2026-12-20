@@ -11,10 +11,8 @@
 #
 # pip_mode は hidden（既定）または show。show のとき pip_rect（例:
 # "256x144@992,560"）が必須で、両者は yield 状態ファイルに保存され、段階 3 の
-# PiP 制御経路（tools/pip_control.mjs）が参照する。pip_rect にはサイズの
-# プリセット名（default=256x144@(992,560), small=192x108@(1072,596),
-# 320p=320x180@(960,540)）も指定でき、状態ファイルには解決済みの実矩形を
-# 保存する（overlay 側スロット検証と一致させるため）。activate/deactivate は
+# PiP 制御経路（tools/pip_control.mjs）が参照する。pip_rect は具体矩形文字列を
+# そのまま保存し、プリセット名の解決は docich 側の責務とする。activate/deactivate は
 # それぞれ best-effort で PiP 収束を呼ぶ（失敗しても yield 制御自体は成功。
 # deactivate・非活性への収束は必ずフルサイズ復帰を試みる）。
 #
@@ -53,15 +51,8 @@ state = {
 }
 # 段階 3: pip_mode=show のときだけ矩形を状態へ載せる。hidden や不正値では
 # PiP 用のキーを残さない（fail-closed: pip 側は show+正当 rect のときだけ動く）。
-# プリセット名は実矩形へ解決してから保存する。未知の値は従来どおり
-# そのまま保存し、下流の fail-closed 検証で hidden に倒す。
-PRESET_RECTS = {
-    "default": "256x144@(992,560)",
-    "small": "192x108@(1072,596)",
-    "320p": "320x180@(960,540)",
-}
-if pip_rect:
-    pip_rect = PRESET_RECTS.get(pip_rect.strip().lower(), pip_rect)
+# 矩形文字列は docich 側でプリセット解決済みのものをそのまま保存する。未知の値は
+# 従来どおりそのまま保存し、下流の fail-closed 検証で hidden に倒す。
 if pip_mode == "show" and pip_rect:
     state["pip_mode"] = "show"
     state["pip_rect"] = pip_rect

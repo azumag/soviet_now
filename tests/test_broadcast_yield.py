@@ -102,7 +102,7 @@ class TestControl(unittest.TestCase):
         self.assertIn("inactive", proc.stdout)
 
 
-class TestPipRectPresets(unittest.TestCase):
+class TestPipRectPassthrough(unittest.TestCase):
     def _activate_show(self, pip_rect):
         y = YieldEnv(self)
         proc = run(
@@ -114,24 +114,24 @@ class TestPipRectPresets(unittest.TestCase):
         with open(y.state, encoding="utf-8") as fh:
             return json.load(fh)
 
-    def test_preset_names_are_resolved_to_concrete_rects_in_state(self):
-        for preset, expected in (
-            ("default", "256x144@(992,560)"),
-            ("small", "192x108@(1072,596)"),
-            ("320p", "320x180@(960,540)"),
-            ("SMALL", "192x108@(1072,596)"),
+    def test_concrete_rects_are_saved_verbatim_without_preset_resolution(self):
+        for rect in (
+            "256x144@(992,560)",
+            "192x108@(1072,596)",
+            "144x81@(808,635)",
         ):
-            with self.subTest(preset=preset):
-                state = self._activate_show(preset)
+            with self.subTest(rect=rect):
+                state = self._activate_show(rect)
                 self.assertEqual(state.get("pip_mode"), "show")
-                self.assertEqual(state.get("pip_rect"), expected)
+                self.assertEqual(state.get("pip_rect"), rect)
 
-    def test_concrete_rect_and_invalid_values_keep_fail_closed_contract(self):
-        state = self._activate_show("256x144@(992,560)")
-        self.assertEqual(state.get("pip_rect"), "256x144@(992,560)")
-        # 未知の値はそのまま保存し、下流の parsePipRect が hidden に倒す。
-        state = self._activate_show("unknown-size")
-        self.assertEqual(state.get("pip_rect"), "unknown-size")
+    def test_preset_like_names_are_not_resolved_in_soviet_now(self):
+        # プリセット名の解決は docich 側の責務。soviet_now は文字列をそのまま
+        # 状態へ保存し、下流の parsePipRect が不正値を hidden へ倒す。
+        for value in ("default", "small", "320p", "SMALL", "unknown-size"):
+            with self.subTest(value=value):
+                state = self._activate_show(value)
+                self.assertEqual(state.get("pip_rect"), value)
 
 
 class TestScriptGates(unittest.TestCase):

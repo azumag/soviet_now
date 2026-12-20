@@ -1,13 +1,8 @@
-# yield PiP サイズオプション（2026-12-20）
+# yield PiP 矩形契約（2026-12-21 責務分離）
 
-ADR 0009 の yield PiP は既定 `256x144@(992,560)` を維持しつつ、既存の `pip_rect` にプリセット名を指定して切り替えられます。
+`soviet_now` は X11/CDP による汎用的なウィンドウ縮小・移動・復帰のみを担当し、オーバーレイのレイアウトやスロット配置・プリセット名（`default` / `small` / `320p` / `live_status` 等）は `docich` 側が所有します。
 
-| プリセット | 矩形 | 根拠 |
-|---|---|---|
-| `default` | `256x144@(992,560)` | 現行既定（右レール内に左右32px・下16px余白） |
-| `small` | `192x108@(1072,596)` | 右レール右端寄せ（右・下16px余白）。16:9 でスロット下限 w>=160/h>=100 を満たす最小寸法 |
-| `320p` | `320x180@(960,540)` | #1095 前の既定（右レール幅いっぱいの16:9）。高さ320px の568x320は右レール幅320pxを超えるため不受理 |
-
-- `broadcast_yield_control.sh activate <corner> [ttl] [pip_mode] [pip_rect]` の `pip_rect` にプリセット名を指定でき、状態ファイルには解決済みの実矩形が保存されます（overlay のスロット検証と一致）。
-- `node tools/pip_control.mjs enter default|small|320p` で直接指定できます。無引数時は `SOREN_PIP_SIZE` を解決し、未指定・不正値は `default` にフォールバックします。
-- 右レール外・スロット非対応の矩形や未知のプリセット名は fail-closed（hidden）に倒します。既定 OFF のレイアウトは変更しません。
+- `broadcast_yield_control.sh activate <corner> [ttl] [pip_mode] [pip_rect]` の `pip_rect` には、呼び出し側（`docich`）で解決済みの具体矩形 `WxH@(X,Y)` を渡します。プリセット名の解決は `soviet_now` では行いません。
+- `node tools/pip_control.mjs enter "<WxH@(X,Y)>"` も具体矩形のみを受理します（不正値・未指定は exit 2）。
+- `lib/pip_control.mjs` の `parsePipRect()` は画面内汎用制約（`w>=64`, `h>=36`, `x>=0`, `y>=0`, `x+w<=1280`, `y+h<=720`）のみを検証し、不正値は fail-closed（hidden）へ倒します。
+- 復帰先フルサイズ（`SOREN_PIP_RESTORE_RECT`）は `parseRestoreRect()`（原点 `x=0, y=0`・`w>=16, h>=16`）で別途検証します。
