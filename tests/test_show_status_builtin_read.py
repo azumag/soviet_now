@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHOW = ROOT / "show_status.sh"
 
 
+@unittest.skipUnless(shutil.which("zsh"), "capability lane: zsh required (macOS lane; install zsh to run)")
 class ShowStatusBuiltinReadTests(unittest.TestCase):
     def test_one_line_state_reads_do_not_use_cat_command_substitutions(self):
         source = SHOW.read_text(encoding="utf-8")

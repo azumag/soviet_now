@@ -378,7 +378,7 @@ printf '%s\n' "$(date +%s)" >"$TMP_STATE_DIR/peak_hour_defer"
 _peak_defer_clear "peak_window_ended"
 
 old_epoch=$(date -j -f "%Y%m%d%H%M" "202001010000" +%s 2>/dev/null || echo 0)
-new_mtime=$(stat -f %m "$IMPROVE_LOCK_FILE" 2>/dev/null || stat -c %Y "$IMPROVE_LOCK_FILE" 2>/dev/null)
+new_mtime=$(stat -c %Y "$IMPROVE_LOCK_FILE" 2>/dev/null || stat -f %m "$IMPROVE_LOCK_FILE" 2>/dev/null)
 [ "$new_mtime" -gt "$old_epoch" ]
 [ $(( $(date +%s) - new_mtime )) -lt 5 ]
 ''',

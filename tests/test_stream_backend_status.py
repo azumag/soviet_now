@@ -2,6 +2,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipUnless(shutil.which("zsh"), "capability lane: show_status.sh requires zsh (macOS lane; install zsh to run)")
 class StreamBackendStatusTests(unittest.TestCase):
     def test_show_status_reports_running_ffmpeg_instead_of_expected_obs_down(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
