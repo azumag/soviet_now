@@ -1,0 +1,72 @@
+{
+  "experiment": "v771_CRITICAL_MERGE_PARITY_vs_root",
+  "hypothesis": "CRITICAL 帯 (max_y >= 2.894) で merge_mult=0.1390 へ潰れると、併合で盤面を圧縮できる終盤ほど併合が選ばれず、ピース蓄積が止まらず deadline_crossed 死へ固定される。merge_mult を MEDIUM  parity (0.699) へ戻すと終盤の併合が再開し、merges_per_turn と生存が改善する。",
+  "design_note": "B 腕は candidates/strategy_v771_critical_merge_parity.py——現 root (decide 285a32fb7a3c) からの完全コピーで、差分は CRITICAL phase の merge_mult 0.1390→0.699 の1行のみ (diff 検証済み)。A 腕は root 本体。env 不要で、ファイル分離なので sandbox AST gate による候補の黙った無効化 (2026-10-25〜11-03 の事案) は構造的に起きない。",
+  "evidence": {
+    "funnel": "#1073/#1088: 死亡時型分布が t1-t10 で平坦 (3,200-4,800 個ずつ全型が取り残される)、deadline_crossed 55%。CRITICAL 帯の merge_mult 0.1390 は LOW 2.027 / HIGH 1.633 に対し 1/12〜1/14 で、終盤の併合報酬が実質消滅している",
+    "mechanism": "併合は2ピースを1つへ圧縮し高さを下げうる唯一の手段。CRITICAL で併合を抑制すると高さ回避だけが支配し、併合なしの生存は流入に対して数学的に不可能",
+    "origin": "0.1390 は v42 時代の自律改善が選んだ値で、測定信号飢餓下の局所最適である可能性が #1088 で指摘されている"
+  },
+  "no_effect_prediction": "効果量の事前予測は載せない (v770 と同じ理由: shadow は効果量を予測できないと実証済み)。k は検出したい最小効果から決める。",
+  "arms": {
+    "A": {
+      "role": "control",
+      "decide_hash": "285a32fb7a3c"
+    },
+    "B": {
+      "role": "candidate",
+      "decide_hash": "33b5a07cadaa",
+      "candidate_file": "candidates/strategy_v771_critical_merge_parity.py"
+    }
+  },
+  "pattern": "ABBA",
+  "power": {
+    "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+    "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+    "chosen_k": 110,
+    "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計。v763 の実測効果 +0.0237 と同程度の当たりを捉えられる。横ばい・有害なら harm/futility 停止が早期に終わらせる。"
+  },
+  "preregistration": {
+    "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+    "secondary": "turns, score, T14/T15 到達率, pieces_at_40, deadline_crossed 終了理由の割合",
+    "guardrail": [
+      "score の block diff 90% CI 下限 > -300",
+      "併合回帰の禁止: B 腕の merge_grade 選択率が A 腕を 10% 以上下回らないこと"
+    ],
+    "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0)——v770 と同じ理由 (帰無でも 12.5% 落とす実測、issue #132 P0-1)。",
+    "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+    "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+    "final": "k=110 (各 220 試合)",
+    "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。",
+    "rule": {
+      "primary": "merges_per_turn",
+      "primary_kind": "block_diff",
+      "adopt_ci_lower_gt": 0.0,
+      "harm_min_blocks": 10,
+      "harm_ucb_lt": 0.0,
+      "harm_z": 2.3263,
+      "futility_cp_lt": 0.1,
+      "futility_min_blocks": 20,
+      "guardrail_t15_ratio": 0.0,
+      "final_blocks": 110,
+      "final_games_per_arm": 220
+    }
+  },
+  "sha256": {
+    "strategy.py": "7c6538c19caabc26ca81d3c728f4e8238860eb7df8cb0aa657447b5649bd562c",
+    "candidates/strategy_v771_critical_merge_parity.py": "cf800d14f434b3e8595444b87d6f14ef83f6c0533d9f61ba5949f356879318c7",
+    "analyze_board.py": "c01e4421464de306c4fca13dbc8ce55cbd40c09a45c4bf668c4b577bccb15f8e",
+    "strategy_runner.py": "e085b2419317b55d6c44a4f543db42b554530b2a4a4f6a9f16c8e21905e246fc",
+    "strategy_helpers/board_stats.py": "626f806cd161032ab44aa0b2b607a956678c13298ce3bfd79a6fd453e7ef3098",
+    "eloop.sh": "481f49f4d9ebee7d4d134ddf30cc0ae3d61408950d35aa0363256ba4060eff3c",
+    "eloop_lib.sh": "c10a9d9ad6ba497d0a49e47f05bce7102b74889e3fd6ae94688a6689239a4b34",
+    "soren_loop.sh": "3bf905efe507dc2fb2c460f3240e6121bb536e44ebda5ea7a7ba841cb5fdbf77",
+    "strategy/ab_interleave.sh": "21dbf52f6f0d1b4153f095e9e190964feed75abb1f20d4c40846a619d47a73f2",
+    "strategy/ab_gate.sh": "9b78a7e124999aace5dbcf0a3c36d9121b4de8bc4f23ec6eb2368570c98ffc2d",
+    "tools/ab_ctl.sh": "c0a12c7b71271f27877a2deb197b6bb7b68a9046eeed671483ba7680352b1b5a",
+    "tools/ab_verdict.py": "4c55fd101024dfb0e5d56c71c04204dc0ecebd1529d85a0683497b8621e596c8",
+    "tools/policy_bundle.py": "490144ea8226aac6ae4175ba52fe3f487c85e59f049d8ebffbb446f50380326c",
+    "wildcard_parallel.py": "24c93c7553acadefc43e7a5dfeb06dcc7dcfd061fc3d1f23ffc058377d428ae0"
+  },
+  "registration_note": "repo 側からの事前登録。started_at / game_num_start / toggles は VM 側で実験を開始する時点で確定させること (本 manifest は未開始の登録状態)。"
+}
