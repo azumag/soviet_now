@@ -160,12 +160,28 @@ def evaluate(manifest, rows):
             why = "CI90 lower %s <= %.1f" % ("%.1f" % ci_lo if ci_lo is not None else "n/a", R["adopt_ci_lower_gt"])
             if not guard:
                 why += " / guardrail failed (T15 %d vs %d)" % (t15a, t15b)
+    # soviet_now#1073: merges_per_turn は必要試合数が eval の 1/2.4〜1/12 で、
+    # 腕間比較でも eval 同等以上の検出力を示した副次主要指標候補。登録 primary が
+    # 何であれ並行して block diff を読み、判定そのものには使わない (感応性の
+    # 蓄積観測用)。primary に登録された実験では同じ値なので読み出しは省く。
+    secondary = None
+    if R["primary"] != "merges_per_turn":
+        mpt_diffs = blocks(clean, R["pattern"], key="merges_per_turn")
+        if len(mpt_diffs) > 1:
+            mpt_mean = st.mean(mpt_diffs)
+            mpt_sd = st.pstdev(mpt_diffs)
+            secondary = {"mean": mpt_mean,
+                         "se": (mpt_sd / math.sqrt(len(mpt_diffs))) if mpt_sd else None,
+                         "k": len(mpt_diffs)}
+        elif mpt_diffs:
+            secondary = {"mean": st.mean(mpt_diffs), "se": None, "k": len(mpt_diffs)}
     return {
         "verdict": verdict, "reason": why, "rule": R,
         "k": k, "n": n, "primary_mean": mean, "primary_se": se,
         "ci90_lower": ci_lo, "ucb90": ucb,
         "t15": {"A": t15a, "B": t15b}, "guardrail_ok": guard,
         "soviet_created": soviet,
+        "secondary_merges_per_turn": secondary,
         "excluded": {"malformed": malformed, "tainted": tainted, "duplicate_idx": dropped_dup},
     }
 
@@ -197,6 +213,11 @@ def main():
     print("  T15 A=%d B=%d guardrail=%s | 建国 A=%d B=%d | 除外 %s"
           % (out["t15"]["A"], out["t15"]["B"], out["guardrail_ok"],
              out["soviet_created"]["A"], out["soviet_created"]["B"], out["excluded"]))
+    sec = out.get("secondary_merges_per_turn")
+    if sec:
+        print("  [副次] merges_per_turn diff mean %s SE %s (k=%d, 判定不使用)"
+              % ("%+.4f" % sec["mean"] if sec["mean"] is not None else "n/a",
+                 "%.4f" % sec["se"] if sec["se"] else "n/a", sec["k"]))
     print("  VERDICT: %s (%s)" % (out["verdict"], out["reason"]))
 
 
