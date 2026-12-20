@@ -91,31 +91,35 @@ test('buildPipCss hides rails, footer, loading bar, overlay surfaces and scrollb
 
 test('buildPipEnterCommands chains size+move in one xdotool call, then above', () => {
   const cmds = buildPipEnterCommands('12345', { w: 320, h: 180, x: 960, y: 540 });
-  assert.equal(cmds.length, 3);
+  assert.equal(cmds.length, 4);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,fullscreen'] });
   // 確定シーケンス: windowsize → windowmove を1回の xdotool で連鎖する
   assert.deepEqual(cmds[1], {
     cmd: 'xdotool',
     args: ['windowsize', '12345', '320', '180', 'windowmove', '12345', '960', '540'],
   });
-  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
+  // hidden park の below と競合しないよう、above を立てる前に剥がす（ペア管理）
+  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,below'] });
+  assert.deepEqual(cmds[3], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
 });
 
 test('buildPipExitCommands converges move→size then re-adds fullscreen', () => {
   const cmds = buildPipExitCommands('12345');
-  assert.equal(cmds.length, 5);
+  assert.equal(cmds.length, 6);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,above'] });
-  assert.deepEqual(cmds[1], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,maximized_vert,maximized_horz'] });
+  // hidden park の below を残したまま fullscreen 復帰すると配信面の背面に埋もれる
+  assert.deepEqual(cmds[1], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,below'] });
+  assert.deepEqual(cmds[2], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,maximized_vert,maximized_horz'] });
   // 確定シーケンス: windowmove → windowsize の順（enter と逆）で1回に連鎖
-  assert.deepEqual(cmds[2], {
+  assert.deepEqual(cmds[3], {
     cmd: 'xdotool',
     args: ['windowmove', '12345', '0', '0', 'windowsize', '12345', '1280', '720'],
   });
   // kiosk 通常運用へ戻すため fullscreen を再付与する
-  assert.deepEqual(cmds[3], { cmd: 'xdotool', args: ['windowmap', '12345'] });
-  assert.deepEqual(cmds[4], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,fullscreen'] });
+  assert.deepEqual(cmds[4], { cmd: 'xdotool', args: ['windowmap', '12345'] });
+  assert.deepEqual(cmds[5], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,fullscreen'] });
   const custom = buildPipExitCommands('12345', { w: 1920, h: 1080, x: 0, y: 0 });
-  assert.ok(custom[2].args.includes('1920'));
+  assert.ok(custom[3].args.includes('1920'));
   assert.equal(DEFAULT_RESTORE_RECT.w, 1280);
   assert.equal(DEFAULT_RESTORE_RECT.h, 720);
 });
@@ -128,6 +132,9 @@ test('buildPipParkCommands removes above, never re-adds fullscreen', () => {
   // presenter 矩形内 (0,0) へ通常サイズで移動する
   const move = cmds.find((c) => c.cmd === 'xdotool');
   assert.deepEqual(move.args, ['windowmove', '12345', '0', '0', 'windowsize', '12345', '1280', '720']);
+  // Shared overlay は非 ABOVE なので、z-order で背面へ落とす below が必須
+  // （Step 3 本番検証で左余白カードを覆った実測）。末尾で付与される。
+  assert.deepEqual(cmds[cmds.length - 1], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,below'] });
 });
 
 // ---------- pipMetricsOverride ----------
@@ -188,10 +195,11 @@ test('pipEnter follows the confirmed sequence order', async () => {
   const rect = { w: 320, h: 180, x: 960, y: 540 };
   const out = await pipEnter({ page, winId: '99', rect, xsh });
 
-  // X11 側: remove,fullscreen → 連鎖 size+move → add,above
+  // X11 側: remove,fullscreen → 連鎖 size+move → remove,below → add,above
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,fullscreen' });
   assert.deepEqual(ran[1], { cmd: 'xdotool', args: 'windowsize 99 320 180 windowmove 99 960 540' });
-  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b add,above' });
+  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b remove,below' });
+  assert.deepEqual(ran[3], { cmd: 'wmctrl', args: '-i -r 99 -b add,above' });
 
   // CDP override は CSS 注入より先（確定シーケンス 3→4）
   const cdpIdx = out.steps.findIndex((s) => s.step === 'cdp.setDeviceMetricsOverride');
@@ -204,7 +212,7 @@ test('pipEnter follows the confirmed sequence order', async () => {
   // 全体順序: window ops → cdp → css → fps.set → above
   const order = out.steps.map((s) => s.step);
   assert.deepEqual(order, [
-    'remove,fullscreen', 'windowsize+windowmove',
+    'remove,fullscreen', 'windowsize+windowmove', 'remove,below',
     'cdp.setDeviceMetricsOverride', 'css.apply', 'fps.set', 'add,above',
   ]);
   assert.ok(out.steps.every((s) => s.ok));
@@ -216,7 +224,7 @@ test('pipEnter continues remaining steps when one fails', async () => {
   const xsh = (cmd, args) => { ran.push({ cmd }); return ''; };
   const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh });
   assert.equal(out.steps.find((s) => s.step === 'css.apply').ok, false);
-  assert.equal(ran.length, 3, 'window ops must still run');
+  assert.equal(ran.length, 4, 'window ops must still run');
 });
 
 test('pipExit pairs CSS removal with CDP clear before window restore', async () => {
@@ -229,12 +237,13 @@ test('pipExit pairs CSS removal with CDP clear before window restore', async () 
   // yield FPS 制限の復元（fps.restore）が teardown 内で続く
   assert.deepEqual(order.slice(0, 3), ['css.remove', 'cdp.clearDeviceMetricsOverride', 'fps.restore']);
   assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
-  // その後 remove,above → move+size → add,fullscreen
+  // その後 remove,above → remove,below → remove,maximized → move+size → windowmap → add,fullscreen
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above' });
-  assert.deepEqual(ran[1], { cmd: 'wmctrl', args: '-i -r 99 -b remove,maximized_vert,maximized_horz' });
-  assert.deepEqual(ran[2], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
-  assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowmap 99' });
-  assert.deepEqual(ran[4], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
+  assert.deepEqual(ran[1], { cmd: 'wmctrl', args: '-i -r 99 -b remove,below' });
+  assert.deepEqual(ran[2], { cmd: 'wmctrl', args: '-i -r 99 -b remove,maximized_vert,maximized_horz' });
+  assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
+  assert.deepEqual(ran[4], { cmd: 'xdotool', args: 'windowmap 99' });
+  assert.deepEqual(ran[5], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
 });
 
 test('pipPark never re-adds fullscreen and restores presenter-rect geometry', async () => {
@@ -250,6 +259,8 @@ test('pipPark never re-adds fullscreen and restores presenter-rect geometry', as
   assert.equal(ran.some((r) => r.args.includes('remove,above')), true);
   const move = ran.find((r) => r.cmd === 'xdotool');
   assert.deepEqual(move.args, 'windowmove 99 0 0 windowsize 99 1280 720');
+  // z-order でも背面へ落とす: 非 ABOVE の Shared overlay の前面に出ないよう below を立てる
+  assert.equal(ran.some((r) => r.args.includes('add,below')), true, 'park must drop z-order below the overlay');
 });
 
 // ---------- zero-residue DOM contract ----------
@@ -473,4 +484,68 @@ test('fps control is a no-op when the frame limiter is absent (no regression)', 
   };
   const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh: () => '' });
   assert.ok(out.steps.every((s) => s.ok), 'limiter 不在でも全ステップ成功扱い');
+});
+
+// ---------- overlay surface の PiP hide クラス（2026-12-20 Step 3 本番バグの退行防止） ----------
+
+// 本番で PiP 小窓の中身がミニ overlay 画面になっていた原因は、overlay iframe に
+// PIP_HIDE_SELECTORS の `.soren-direct-overlay-surface` が一度も付与されていなかった
+// ことにある。インストーラが生成する全 iframe にクラスが乗ることを行動レベルで固定する。
+test('overlay installers tag created iframes with the PiP hide surface class', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, '../lib/direct_overlay.mjs'), 'utf8');
+
+  // 最小 DOM シム: id/className/style/dataset/setAttribute を持つ iframe もどき。
+  const makeDocumentShim = () => {
+    const created = [];
+    const body = { appendChild: (el) => created.push(el) };
+    return {
+      created,
+      shim: {
+        body,
+        getElementById: () => null,
+        createElement: () => ({
+          id: '', className: '', title: '', style: {}, dataset: {},
+          attrs: {},
+          setAttribute(name, value) { this.attrs[name] = value; },
+          addEventListener() {},
+        }),
+      },
+    };
+  };
+
+  // swap インストーラ（addInitScript 経路。外部URL 1面で同期に作られる）。
+  const swapStart = source.indexOf('function overlayInstaller(surfaces) {');
+  const swapEnd = source.indexOf('\n\n// #3553:', swapStart);
+  assert.ok(swapStart > 0 && swapEnd > swapStart, 'overlayInstaller source extractable');
+  const swapSource = source.slice(swapStart, swapEnd);
+  {
+    const { created, shim } = makeDocumentShim();
+    const windowShim = {};
+    windowShim.top = windowShim; // window.top === window
+    const fn = new Function('document', 'window', 'fetch', 'console',
+      `${swapSource}; return overlayInstaller;`);
+    const installer = fn(shim, windowShim, async () => ({ ok: false }), { warn() {} });
+    installer([{ key: 'twica', elementId: 'ovl-twica', route: '/twica', srcUrl: 'https://example.invalid/', region: 'sidebar' }]);
+    assert.equal(created.length, 1, 'external surface creates one frame');
+    assert.equal(created[0].className, 'soren-direct-overlay-surface',
+      'swap installer frame must carry the PiP hide class');
+  }
+
+  // inline broadcast インストーラ（page.evaluate 経路）。
+  {
+    const inlineMatch = source.match(/frame\.id = item\.elementId;\n(?:.*\n){0,3}\s*frame\.className = 'soren-direct-overlay-surface';/);
+    assert.ok(inlineMatch, 'inline broadcast installer must assign the PiP hide class right after the id');
+  }
+
+  // legacy TwiCa 経路（reconcileLegacyFrame）も同じクラスを付ける。
+  {
+    const legacy = fs.readFileSync(path.resolve(import.meta.dirname, '../lib/twica_legacy_owner.mjs'), 'utf8');
+    const m = legacy.match(/frame\.id = id;\n(?:.*\n){0,3}\s*frame\.className = 'soren-direct-overlay-surface';/);
+    assert.ok(m, 'legacy TwiCa frame must carry the PiP hide class');
+  }
+
+  // PIP_HIDE_SELECTORS 側に収束クラスがあること（既存契約の再確認）。
+  assert.ok(PIP_HIDE_SELECTORS.includes('.soren-direct-overlay-surface'));
 });

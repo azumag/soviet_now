@@ -350,7 +350,9 @@ test('show startup converges DOM first and only then moves to pip above', async 
   ]);
   assert.ok(steps.indexOf('pip.add,above') > steps.indexOf('fps.set'), 'above is after convergence');
   assert.equal(ran.filter((r) => r.cmd === 'xdotool').length, 2, 'size/move and windowmap are separate xdotool invocations');
-  assert.equal(ran.at(-2).args, 'windowmap 99');
+  assert.equal(ran.at(-3).args, 'windowmap 99');
+  // hidden 収束済みの窓を show へ乗せ替える経路に備え、above の前に below を剥がす
+  assert.equal(ran.at(-2).args, '-i -r 99 -b remove,below');
   assert.equal(ran.at(-1).args, '-i -r 99 -b add,above');
   assert.ok(out.steps.every((s) => s.ok));
 });
@@ -372,6 +374,8 @@ test('hidden startup skips metrics override, limits fps, then parks under presen
   assert.equal(ran.some((r) => r.args.includes('add,fullscreen')), false);
   assert.equal(ran.some((r) => r.args.includes('windowsize 99 500 180 windowmove 99 100 150')), true);
   assert.equal(ran.some((r) => r.args.includes('1280') || r.args.includes('720')), false);
+  // 小矩形だけでは左余白カードとの幾何重なりが残るため、z-order でも背面へ落とす
+  assert.equal(ran.some((r) => r.args.includes('add,below')), true, 'hidden park must drop z-order below the overlay');
   assert.ok(steps.indexOf('park.window') > steps.indexOf('fps.set'), 'park movement is after convergence');
 });
 
