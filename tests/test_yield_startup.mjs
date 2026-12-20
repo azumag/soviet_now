@@ -468,6 +468,8 @@ test('soviet_local wires launch mode, fail-closed startup pages, stage layout, c
   assert.match(src, /reconcileStartupPagesAfterGoto\(context, page, gameOrigin\)/);
   assert.match(src, /decideGameStageLayout\(\{/);
   assert.match(src, /const canvasInfo = await applyGameStageLayout\(page, stageLayout\)/);
+  assert.match(src, /canvas\.style\.width = '100vw'/);
+  assert.match(src, /canvas\.style\.height = '100vh'/);
   assert.equal(src.includes('{ kiosk: chromeKiosk, stage:'), false, 'browser-side canvas layout must not recalculate kiosk');
   assert.match(src, /if \(startupYieldLaunch\.active\) \{/);
   assert.match(src, /convergeYieldStartup\(\{\s*page,\s*winId,\s*target/);

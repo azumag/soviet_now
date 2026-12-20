@@ -2328,8 +2328,10 @@ async function applyGameStageLayout(page, layout) {
         canvas.style.width = `${layout.gameWidth}px`;
         canvas.style.height = `${layout.gameHeight}px`;
       } else if (layout.canvasSizing === 'window') {
-        canvas.style.width = window.innerWidth + 'px';
-        canvas.style.height = window.innerHeight + 'px';
+        // ピクセル固定だと PiP 中の reload で小窓寸法が inline に焼き付くため、
+        // viewport 単位で追従させる（PiP 中は yield CSS の !important が勝つ）。
+        canvas.style.width = '100vw';
+        canvas.style.height = '100vh';
       } else {
         canvas.style.width = '1280px';
         canvas.style.height = '720px';
