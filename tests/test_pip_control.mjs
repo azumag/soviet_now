@@ -631,14 +631,14 @@ test('browser roundtrip: crop applies over production-like inline layout and res
 
 // ---------- yield FPS 制限のペア管理（段階 3 追加要件） ----------
 
-test('yieldRenderFps defaults to 5 and honors env override with fallback', async () => {
+test('yieldRenderFps defaults to 3 and honors env override with fallback', async () => {
   const { yieldRenderFps, DEFAULT_YIELD_RENDER_FPS } = await import('../lib/pip_control.mjs');
-  assert.equal(DEFAULT_YIELD_RENDER_FPS, 5);
-  assert.equal(yieldRenderFps({}), 5);
-  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '3' }), 3);
-  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '0' }), 5);
-  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: 'abc' }), 5);
-  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '-2' }), 5);
+  assert.equal(DEFAULT_YIELD_RENDER_FPS, 3);
+  assert.equal(yieldRenderFps({}), 3);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '7' }), 7);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '0' }), 3);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: 'abc' }), 3);
+  assert.equal(yieldRenderFps({ SOREN_YIELD_RENDER_FPS: '-2' }), 3);
 });
 
 test('fps pairing: enter sets low fps, park keeps it, exit restores startup fps', async () => {
@@ -660,13 +660,13 @@ test('fps pairing: enter sets low fps, park keeps it, exit restores startup fps'
   const rect = { w: 320, h: 180, x: 960, y: 540 };
 
   await pipEnter({ page, winId: '99', rect, xsh });
-  assert.deepEqual(fpsLog, [5], 'enter は既定 5fps へ落とす');
+  assert.deepEqual(fpsLog, [3], 'enter は既定 3fps へ落とす');
 
   await pipPark({ page, winId: '99', xsh });
-  assert.deepEqual(fpsLog, [5, 5], 'park でも yield fps を維持（復元しない）');
+  assert.deepEqual(fpsLog, [3, 3], 'park でも yield fps を維持（復元しない）');
 
   await pipExit({ page, winId: '99', xsh });
-  assert.deepEqual(fpsLog, [5, 5, 0], 'exit は 0=起動時 FPS 復元で必ずペアを閉じる');
+  assert.deepEqual(fpsLog, [3, 3, 0], 'exit は 0=起動時 FPS 復元で必ずペアを閉じる');
 });
 
 test('fps restore happens even when window id is missing (fail-closed pair)', async () => {
