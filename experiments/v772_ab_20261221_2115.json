@@ -1,0 +1,54 @@
+{
+  "experiment": "v772_NN_LANE_WALL_vs_root",
+  "hypothesis": "v767 束ね候補 (2026-09-03) は事前登録の判定に到達せず futility 停止したが、副次指標はすべて正だった (turns +5.46 CI90[0.87,], score +186 CI90[33.6,], t15 A 2/73 vs B 8/74)。採用も棄却もされていない。決定層の2成分 (nextNext レーン維持 +300 / 壁際中型回避 -250) を現 root へ無条件移植し、score ではなく分散の小さい turns を主指標として再検証する。レーンが残る置き方は併合機会の供給を増やし、壁際の中型駒は併合不能資産として盤面を塞ぐので、両者の修正は生存ターンを伸ばすはず。",
+  "design_note": "B腕は candidates/strategy_v772_nn_lane_wall.py — 現 root (decide 285a32fb7a3c) の完全コピーに v767 ファイルの決定層2成分を無条件 (重み1.0焼き込み) で移植したもの (diff 66行、helper は v767 ファイルから verbatim)。成分3 (runtime headroom 選択) は strategy_runner 側なのでスコープ外。env を読まないファイル分離なので sandbox AST gate による黙った無効化 (2026-10-25〜11-03 の事案) は構造的に起きない。v767 の環境変数ゲートは当時の shadow で decision_change 0.0438 が確認されているが、今回はその検証自体が不要な設計。",
+  "evidence": {
+    "v767_outcome": "experiments/v767_ab_20260903_0031.json: FUTILITY_STOP (ユーザー承認の特例、k=36/200)。『この結果を事前登録どおりの棄却として引用しないこと』と明記。turns/score/t15 すべて正方向",
+    "funnel": "#1073 投稿のファネル実測: 全帳簿2,390試合で t14→t15 転換 10.6%、soviet_created 0 件。ff848a960084 (=v767 B腕) は転換率 24.2% で全バリアント最高 (n=74)",
+    "mechanism": "成分1の実測根拠 (v764): nextNext 露出同型が残る手は機会率 +8.6pt、上界 +0.097 併合/手。成分2の実測根拠 (v767): 型5-8 の壁際落下は30手以内の併合率が -6.6〜-15.4pt 一貫して低い",
+    "overlap_note": "v763 (surface diversity) は現 root に本番重みで入っており、v767 実験時も root 側に存在した。本候補の2成分はその上乗せとして測られたもので、二重計上ではない"
+  },
+  "no_effect_prediction": "効果量の事前予測は載せない (v770/v771 と同じ理由)。k は検出したい最小効果から決める。",
+  "arms": {
+    "A": {
+      "role": "control",
+      "decide_hash": "285a32fb7a3c"
+    },
+    "B": {
+      "role": "candidate",
+      "decide_hash": "f76abc166963",
+      "candidate_file": "candidates/strategy_v772_nn_lane_wall.py"
+    }
+  },
+  "pattern": "ABBA",
+  "power": {
+    "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+    "turns": "mean 95.80 sd 22.11、+5% 検出に 335 試合/腕",
+    "chosen_k": 110,
+    "note": "k=110 ブロック = 220 試合/腕で turns +6.2% を power 0.8 で検出できる設計。v767 の実測点推定 +5.7% はわずかに届かないが、harm/futility 停止が早期に終わらせる。主指標を turns にした理由: score は分散が大きく (+10% でさえ 268 試合/腕必要)、max_type/t15 率は現実的な効果量で数千試合必要になり実行不能 (転換率10.6→20%の改善でさえ max_type 平均を +0.31% しか動かさない)。merges_per_turn は v767 で動かなかった実績があり、機会創出系の介入は併合率ではなく生存に出る可能性が高い。"
+  },
+  "preregistration": {
+    "primary_report": "turns (block diff) 90% CI lower > 0",
+    "secondary": "merges_per_turn, score, T14/T15 到達率, pieces_at_40, deadline_crossed 終了理由の割合",
+    "guardrail": [
+      "score の block diff 90% CI 下限 > -300",
+      "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+    ],
+    "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771 と同じ理由 (帰無でも 12.5% 落とす実測、issue #132 P0-1)。",
+    "harm_stop": "k>=10 で turns UCB99 < 0 なら finish A",
+    "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+    "final": "k=110 (各 220 試合)",
+    "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。v767 の教訓: futility 停止は実装が事前登録に入っている場合のみ発動可能。",
+    "rule": {
+      "primary": "turns",
+      "primary_kind": "block_diff",
+      "adopt_ci_lower_gt": 0.0,
+      "harm_min_blocks": 10,
+      "harm_ucb_lt": 0.0,
+      "harm_z": 2.3263,
+      "futility_cp_lt": 0.1,
+      "futility_min_blocks": 20,
+      "guardrail_t15_ratio": 0.0
+    }
+  }
+}
