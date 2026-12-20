@@ -31,6 +31,7 @@ class MarchChartEvidenceTest(unittest.TestCase):
         rows = _hanjuku_moves(policy(80, "overdue"), 2000)
         self.assertEqual(rows[0]["status"], "tracking_unknown")
         value = {
+            "availability": "fresh",
             "gap": {
                 "left": 0, "width": 239, "side": "left", "until": 10000.0,
                 "moves": rows,
