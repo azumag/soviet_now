@@ -139,7 +139,7 @@ printf '200'
         supervisor = (root / "start_all.sh").read_text(encoding="utf-8")
         self.assertIn("[配信目標達成]", response)
         self.assertIn("./workers/goal_worker.sh", supervisor)
-        self.assertIn('goal_worker) echo "tmp/state/goal_worker.pid"', supervisor)
+        self.assertIn('goal_worker) _worker_lookup_value="tmp/state/goal_worker.pid" ;;', supervisor)
 
 
 if __name__ == "__main__":

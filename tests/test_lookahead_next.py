@@ -19,6 +19,15 @@ from strategy_helpers import lookahead  # noqa: E402
 
 FX = os.path.join(ROOT, "tests", "fixtures")
 TAG = "LOOKAHEAD_NEXT"
+
+# #139 classification: the decide() lookahead wiring was deliberately removed by
+# revert 9143d4654 (v739 interleaved A/B REJECT_FUTILE, merges/turn 0.493 vs 0.494).
+# Tests that assert LOOKAHEAD_NEXT on decide() output are stale until a future
+# candidate rewires the module; they are skipped explicitly rather than deleted so
+# the fixture expectations survive for that reuse. Module-level tests still run.
+import unittest as _unittest  # noqa: E402
+_WIRING_REVERTED = "decide() lookahead wiring reverted in 9143d4654 (v739 A/B REJECT_FUTILE)"
+
 FLIPS = ("lookahead_t9_nnt9_turn43.json", "lookahead_t6_nnt10_turn31.json", "lookahead_t8_nnt10_turn65.json")
 
 
@@ -60,6 +69,7 @@ def _ply1(gs, an=None):
 
 
 class LookaheadNextTest(unittest.TestCase):
+    @_unittest.skip(_WIRING_REVERTED)
     def test_flip_fixtures_take_lookahead_pick(self):
         for name in FLIPS:
             with self.subTest(fixture=name):
@@ -76,6 +86,7 @@ class LookaheadNextTest(unittest.TestCase):
                 # 併合手 (DIRECT/NEAR) を捨てていない
                 self.assertFalse(chosen1["merge_grade"] in ("DIRECT", "NEAR") and chosen["merge_grade"] == "NO")
 
+    @_unittest.skip(_WIRING_REVERTED)
     def test_lambda_zero_never_flips(self):
         for name in FLIPS:
             fx = _load(name)
@@ -96,6 +107,7 @@ class LookaheadNextTest(unittest.TestCase):
             cfg0["lam"] = 0.0
             self.assertIsNone(real(gs["pieces"], gs["shapes"], fx["next_type"], fx["next_next_type"], captured["cands"], cfg0), name)
 
+    @_unittest.skip(_WIRING_REVERTED)
     def test_no_next_next_or_low_margin_disables(self):
         fx = _load(FLIPS[0])
         gs = _gs(fx, with_nnt=False)
@@ -128,6 +140,7 @@ class LookaheadNextTest(unittest.TestCase):
         self.assertAlmostEqual(x, x1, delta=1e-6)
         self.assertNotIn(TAG, reason)
 
+    @_unittest.skip(_WIRING_REVERTED)
     def test_call_budget_and_latency(self):
         fx = _load("lookahead_t8_nnt10_turn65.json")
         self.assertGreaterEqual(len(fx["pieces"]), 30)

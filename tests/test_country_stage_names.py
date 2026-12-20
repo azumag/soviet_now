@@ -228,6 +228,7 @@ class CountryStageNamesTest(unittest.TestCase):
                     status_dashboard.ansi_display_width(line), status_dashboard.W
                 )
 
+    @unittest.skipUnless(shutil.which("node"), "capability lane: node required for country_names.mjs evaluation")
     def test_ranking_prompt_and_raw_comment_normalizer_use_country_names(self):
         script = """
 import { COUNTRY_NAMES, normalizeCountryReferences } from './soren91/country_names.mjs';
