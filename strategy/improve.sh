@@ -8,8 +8,8 @@ if ! command -v _journal_begin >/dev/null 2>&1; then
 	unset _improve_shim_dir
 fi
 
-# broadcast yield 契約 (PiP/yield 表示中の WILDCARD 抑制ガード) を利用する。
-if ! command -v broadcast_yield_pip_show_active >/dev/null 2>&1; then
+# broadcast yield 契約 (yield 中は WILDCARD を抑制するガード) を利用する。
+if ! command -v broadcast_yield_active >/dev/null 2>&1; then
 	_improve_yield_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 	[ -f "$_improve_yield_dir/lib/broadcast_yield.sh" ] && source "$_improve_yield_dir/lib/broadcast_yield.sh"
 	unset _improve_yield_dir
@@ -3786,16 +3786,6 @@ PY
 			log "[WILDCARD] ab_rejection_streak=${_ab_reject_streak} >= ${AB_REJECTION_TRIGGER_STREAK:-3} → wildcard モードで起動"
 		fi
 	fi
-	if [ "$improve_reason" = "wildcard" ] && command -v broadcast_yield_pip_show_active >/dev/null 2>&1 && broadcast_yield_pip_show_active; then
-		log "[WILDCARD] broadcast yield pip_mode=show active → wildcard を抑制して通常改善へ"
-		_improve_flow_notify \
-			"wildcard_suppressed_yield_pip" \
-			"wildcard suppressed during yield PiP" \
-			"broadcast yield active pip_mode=show; improve_reason=normal" \
-			"改善フロー: PiP/yield表示中のためWILDCARDを抑制します。" \
-			"warn"
-		improve_reason="normal"
-	fi
 	if [ "$russia_recovery_mode" = "1" ] && { [ "$improve_reason" = "wildcard" ] || [ "$improve_reason" = "escape_ai" ]; }; then
 		if _archive_restart_should_run 999; then
 			improve_reason="archive_restart"
@@ -3834,6 +3824,21 @@ PY
 				"改善フロー: seeded escape_ai candidate exists? no。有効な脱出先なしとしてfallback改善に入ります。" \
 				"warn"
 		fi
+	fi
+
+	# WILDCARD はソレンゲームがメイン (yield 非活性) のときだけ動かす。
+	# improve_reason の全分岐 (stagnation/regression/AB streak/Russia recovery)
+	# を通過した最終地点で抑制し、yield 中 (pip_mode=show/hidden を問わず)
+	# は通常改善へフォールバックする。
+	if [ "$improve_reason" = "wildcard" ] && command -v broadcast_yield_active >/dev/null 2>&1 && broadcast_yield_active; then
+		log "[WILDCARD] broadcast yield active → wildcard を抑制して通常改善へ"
+		_improve_flow_notify \
+			"wildcard_suppressed_yield" \
+			"wildcard suppressed during broadcast yield" \
+			"broadcast yield active; improve_reason=normal" \
+			"改善フロー: yield/コーナー中のためWILDCARDを抑制し、通常改善を行います。" \
+			"warn"
+		improve_reason="normal"
 	fi
 
 	if _start_improvement_job "$all_history_files" "$all_scores" "$any_soviet" "$acc_count" "$improve_reason"; then

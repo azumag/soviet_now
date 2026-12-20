@@ -435,6 +435,14 @@ PY
 
 _post_improve_param_parallel_trial() {
 	[ "${POST_IMPROVE_PARAM_PARALLEL_ENABLED:-0}" = "1" ] || return 0
+	# 候補Chromeを大量起動する wildcard_parallel 評価は、ソレンゲームが
+	# メイン (yield 非活性) のときだけ動かす。yield 中 (pip_mode=show/hidden
+	# を問わず) は CPU をゲーム本体と分け合わないようスキップする。
+	if command -v broadcast_yield_active >/dev/null 2>&1 && broadcast_yield_active; then
+		log "[PARAM-PARALLEL] broadcast yield active → skip isolated param trial"
+		_improve_progress "post_improve" "86" "post_improve_param_parallel_skipped_yield"
+		return 0
+	fi
 	[ "${WILDCARD_PARALLEL_ENABLED:-1}" = "1" ] || return 0
 	[ -f "$STRATEGY_FILE" ] || return 0
 
@@ -1189,9 +1197,9 @@ _improve_progress "summary" "5" "building_batch_summary"
 
 # F: wildcard モードの場合は AI を介さずパラメータ摂動で staging を作る
 if [ "${IMPROVE_REASON:-normal}" = "wildcard" ]; then
-	if command -v broadcast_yield_pip_show_active >/dev/null 2>&1 && broadcast_yield_pip_show_active; then
-		log "[WILDCARD] broadcast yield pip_mode=show active → wildcard を作動させない"
-		_improve_progress "wildcard_skipped_yield" "100" "yield_pip_show_active"
+	if command -v broadcast_yield_active >/dev/null 2>&1 && broadcast_yield_active; then
+		log "[WILDCARD] broadcast yield active → wildcard を作動させない"
+		_improve_progress "wildcard_skipped_yield" "100" "yield_active"
 		exit 0
 	fi
 	log "[WILDCARD] AI 改善をスキップして wildcard_perturb を実行"

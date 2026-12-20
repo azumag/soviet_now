@@ -122,13 +122,13 @@ class TestAbRejectionStreak(unittest.TestCase):
             self.assertEqual(out.stdout.strip(), "1")
 
 
-class TestYieldPipGuard(unittest.TestCase):
+class TestYieldGuard(unittest.TestCase):
     def _guard(self, state_file):
         env = dict(os.environ)
         env["BROADCAST_YIELD_STATE_FILE"] = str(state_file)
         script = (
             "source lib/broadcast_yield.sh && "
-            "if broadcast_yield_pip_show_active; then echo blocked; else echo allowed; fi"
+            "if broadcast_yield_active; then echo blocked; else echo allowed; fi"
         )
         proc = subprocess.run(
             ["bash", "-c", script], cwd=REPO, env=env, capture_output=True, text=True, timeout=20
@@ -136,27 +136,29 @@ class TestYieldPipGuard(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout.strip()
 
-    def test_pip_show_blocks_and_deactivate_allows(self):
+    def test_yield_active_blocks_regardless_of_pip_mode(self):
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / "broadcast_yield.json"
             env = dict(os.environ)
             env["BROADCAST_YIELD_STATE_FILE"] = str(state)
-            subprocess.run(
-                ["./broadcast_yield_control.sh", "activate", "weather", "3600", "show", "256x144@992,560"],
-                cwd=REPO, env=env, capture_output=True, text=True, timeout=20,
-            )
-            self.assertEqual(self._guard(state), "blocked")
+            for pip_mode in ("show", "hidden"):
+                subprocess.run(
+                    ["./broadcast_yield_control.sh", "activate", "weather", "3600", pip_mode, "256x144@992,560"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(self._guard(state), "blocked", pip_mode)
             subprocess.run(
                 ["./broadcast_yield_control.sh", "deactivate"],
                 cwd=REPO, env=env, capture_output=True, text=True, timeout=20,
             )
             self.assertEqual(self._guard(state), "allowed")
 
-    def test_hidden_expired_broken_are_allowed(self):
+    def test_expired_broken_missing_are_allowed(self):
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / "broadcast_yield.json"
-            state.write_text(json.dumps({"active": True, "pip_mode": "hidden"}), encoding="utf-8")
-            self.assertEqual(self._guard(state), "allowed")
+            state.write_text(json.dumps({"active": True, "pip_mode": "show"}), encoding="utf-8")
+            # expires_at 無しでも active:true なら blocked (期限は任意の安全弁)
+            self.assertEqual(self._guard(state), "blocked")
             state.write_text(json.dumps({"active": True, "pip_mode": "show", "expires_at": 1}), encoding="utf-8")
             self.assertEqual(self._guard(state), "allowed")
             state.write_text("{broken", encoding="utf-8")
@@ -174,8 +176,9 @@ class TestStaticWiring(unittest.TestCase):
         self.assertIn("ab_rejection_streak.py", improve)
         self.assertIn("AB_REJECTION_TRIGGER_STREAK", improve)
         self.assertIn("ab_rejection_streak_wildcard", improve)
-        self.assertIn("broadcast_yield_pip_show_active", improve)
-        self.assertIn("broadcast_yield_pip_show_active", eloop)
+        self.assertIn("broadcast_yield_active", improve)
+        self.assertIn("broadcast_yield_active", eloop)
+        self.assertIn("post_improve_param_parallel_skipped_yield", eloop)
         self.assertIn("_emit_wildcard_winner_to_ab_gate", eloop)
         self.assertIn("ab_rejection_streak.py", gate)
         self.assertIn("AB_REJECTION_TRIGGER_STREAK", config)

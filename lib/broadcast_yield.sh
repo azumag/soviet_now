@@ -47,28 +47,7 @@ sys.exit(0)
 PY
 }
 
-# PiP/yield が表示中 (active かつ pip_mode=show) か。WILDCARD 候補の作動ガードに使う。
-# 状態ファイル・有効期限・active の判定は broadcast_yield_active と同じ契約。
-broadcast_yield_pip_show_active() {
-	local state_file
-	state_file="$(broadcast_yield_state_file)"
-	[ -f "$state_file" ] || return 1
-	python3 - "$state_file" <<'PY' 2>/dev/null
-import json, sys, time
-try:
-    state = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-if not isinstance(state, dict) or state.get("active") is not True:
-    sys.exit(1)
-expires = state.get("expires_at")
-if isinstance(expires, (int, float)) and time.time() > expires:
-    sys.exit(1)
-sys.exit(0 if state.get("pip_mode") == "show" else 1)
-PY
-}
-
-# 抑制イベントを監査 jsonl に追記する。失敗しても呼び出し側を止めない。
+# 監査イベントを監査 jsonl に追記する。失敗しても呼び出し側を止めない。
 broadcast_yield_audit() {
 	local component="$1" action="$2" detail="${3:-}"
 	python3 - "$(broadcast_yield_audit_file)" "$component" "$action" "$detail" <<'PY' 2>/dev/null || true
