@@ -8,8 +8,14 @@ import { readBroadcastYieldState } from '../lib/broadcast_yield.mjs';
 import { pipExit } from '../lib/pip_control.mjs';
 import {
   buildRemoveDecorationsCommand,
+  classifyStartupPages,
   convergeYieldStartup,
+  decideChromeLaunchMode,
+  decideGameStageLayout,
+  decidePostGotoPageAction,
+  decideStartupPageAction,
   decideYieldStartupLaunch,
+  isBlankStartupUrl,
   resolveYieldStateFile,
   YIELD_SAFE_LAUNCH_RECT,
 } from '../lib/yield_startup.mjs';
@@ -39,6 +45,13 @@ function fakePage() {
       return { ok: true };
     },
     context: () => ({ newCDPSession: async () => client }),
+  };
+}
+
+function recordingXsh(ran) {
+  return (cmd, args) => {
+    ran.push({ cmd, args: args.join(' '), argv: [...args] });
+    return '';
   };
 }
 
@@ -88,37 +101,246 @@ test('broken show rect fails closed to hidden rather than launching toward rails
   assert.equal(decision.target.mode, 'hidden');
 });
 
-test('Motif decoration removal command uses decorations=0', () => {
-  assert.deepEqual(buildRemoveDecorationsCommand('99'), {
-    cmd: 'xprop',
-    args: [
-      '-id', '99',
-      '-f', '_MOTIF_WM_HINTS', '32c',
-      '-set', '_MOTIF_WM_HINTS',
-      '0x2, 0x0, 0x0, 0x0, 0x0',
-    ],
+// ---------- decideChromeLaunchMode ----------
+
+test('decideChromeLaunchMode covers kiosk, yield app-mode, non-kiosk, macOS, and headless launches', () => {
+  const gameOrigin = 'http://localhost:8080';
+  const cases = [
+    {
+      name: 'linux headed normal kiosk',
+      input: { platform: 'linux', headless: false, kioskRequested: true, yieldActive: false, gameOrigin },
+      expected: { kiosk: true, appMode: false, appArg: null, viewport: null, deviceScaleFactor: undefined, stageLayoutKiosk: true, fullscreenCanvasKiosk: true },
+    },
+    {
+      name: 'linux headed yield app-mode with kiosk requested',
+      input: { platform: 'linux', headless: false, kioskRequested: true, yieldActive: true, gameOrigin },
+      expected: { kiosk: false, appMode: true, appArg: '--app=http://localhost:8080', viewport: null, deviceScaleFactor: undefined, stageLayoutKiosk: true, fullscreenCanvasKiosk: false },
+    },
+    {
+      name: 'linux headed yield app-mode without kiosk requested',
+      input: { platform: 'linux', headless: false, kioskRequested: false, yieldActive: true, gameOrigin },
+      expected: { kiosk: false, appMode: true, appArg: '--app=http://localhost:8080', viewport: null, deviceScaleFactor: undefined, stageLayoutKiosk: false, fullscreenCanvasKiosk: false },
+    },
+    {
+      name: 'linux headed non-kiosk normal launch',
+      input: { platform: 'linux', headless: false, kioskRequested: false, yieldActive: false, gameOrigin },
+      expected: { kiosk: false, appMode: false, appArg: null, viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, stageLayoutKiosk: false, fullscreenCanvasKiosk: false },
+    },
+    {
+      name: 'macOS headed launch keeps the legacy fixed viewport',
+      input: { platform: 'darwin', headless: false, kioskRequested: true, yieldActive: false, gameOrigin },
+      expected: { kiosk: false, appMode: false, appArg: null, viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, stageLayoutKiosk: false, fullscreenCanvasKiosk: false },
+    },
+    {
+      name: 'linux headless launch keeps the fixed viewport',
+      input: { platform: 'linux', headless: true, kioskRequested: true, yieldActive: false, gameOrigin },
+      expected: { kiosk: false, appMode: false, appArg: null, viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, stageLayoutKiosk: false, fullscreenCanvasKiosk: false },
+    },
+  ];
+  for (const { name, input, expected } of cases) {
+    assert.deepEqual(decideChromeLaunchMode(input), expected, name);
+  }
+});
+
+test('decideChromeLaunchMode preserves viewport/scale exclusivity and app-mode invariants', () => {
+  for (const platform of ['linux', 'darwin']) {
+    for (const headless of [false, true]) {
+      for (const kioskRequested of [false, true]) {
+        for (const yieldActive of [false, true]) {
+          const mode = decideChromeLaunchMode({
+            platform,
+            headless,
+            kioskRequested,
+            yieldActive,
+            gameOrigin: 'http://localhost:8080',
+          });
+          assert.equal(mode.viewport === null, mode.deviceScaleFactor === undefined);
+          assert.equal(mode.kiosk && mode.appMode, false, 'kiosk and app-mode are mutually exclusive');
+          assert.equal(mode.appMode, platform === 'linux' && !headless && yieldActive);
+        }
+      }
+    }
+  }
+  assert.throws(() => decideChromeLaunchMode({
+    platform: 'linux',
+    headless: false,
+    kioskRequested: true,
+    yieldActive: true,
+    gameOrigin: '',
+  }), /gameOrigin/);
+});
+
+// ---------- classifyStartupPages ----------
+
+test('classifyStartupPages matches the game page by exact origin only', () => {
+  const out = classifyStartupPages([
+    'http://localhost:8080/',
+    'http://localhost:8080/index.html?x=1',
+    'http://localhost:80800/',
+    'http://127.0.0.1:8080/',
+  ], 'http://localhost:8080');
+  assert.deepEqual(out.game, [0, 1]);
+  assert.deepEqual(out.blank, []);
+  assert.deepEqual(out.other, [2, 3]);
+});
+
+test('classifyStartupPages classifies blank variants, unknown pages, empty input, and invalid URLs', () => {
+  assert.deepEqual(classifyStartupPages([
+    '',
+    'about:blank',
+    'chrome://newtab',
+    'chrome://newtab/',
+    'chrome://new-tab-page',
+  ], 'http://localhost:8080').blank, [0, 1, 2, 3, 4]);
+  assert.deepEqual(classifyStartupPages(['about:blank'], 'http://localhost:8080'), {
+    game: [], blank: [0], other: [],
+  });
+  assert.deepEqual(classifyStartupPages(['https://example.com/'], 'http://localhost:8080'), {
+    game: [], blank: [], other: [0],
+  });
+  assert.deepEqual(classifyStartupPages([], 'http://localhost:8080'), {
+    game: [], blank: [], other: [],
+  });
+  assert.deepEqual(classifyStartupPages(['not a url'], 'http://localhost:8080'), {
+    game: [], blank: [], other: [0],
   });
 });
+
+// ---------- decideGameStageLayout ----------
+
+test('decideGameStageLayout keeps the dashboard stage during yield app-mode', () => {
+  assert.deepEqual(decideGameStageLayout({
+    stageEnabled: true,
+    stageLayoutKiosk: true,
+    fullscreenCanvasKiosk: false,
+  }), { staged: true, canvasSizing: 'stage' });
+});
+
+test('decideGameStageLayout uses fixed 1280x720 for yield app-mode without stage', () => {
+  assert.deepEqual(decideGameStageLayout({
+    stageEnabled: false,
+    stageLayoutKiosk: true,
+    fullscreenCanvasKiosk: false,
+  }), { staged: false, canvasSizing: 'fixed-1280x720' });
+});
+
+test('decideGameStageLayout uses window sizing only for an actual fullscreen kiosk without stage', () => {
+  assert.deepEqual(decideGameStageLayout({
+    stageEnabled: false,
+    stageLayoutKiosk: true,
+    fullscreenCanvasKiosk: true,
+  }), { staged: false, canvasSizing: 'window' });
+});
+
+test('decideGameStageLayout uses fixed 1280x720 for kiosk=0, macOS, and headless shapes', () => {
+  // これらの起動形状は layout 判定入力上は同じく stageLayoutKiosk=false /
+  // fullscreenCanvasKiosk=false へ畳まれる。stage 有効でも無効でも fixed へ倒す。
+  for (const stageEnabled of [true, false]) {
+    assert.deepEqual(decideGameStageLayout({
+      stageEnabled,
+      stageLayoutKiosk: false,
+      fullscreenCanvasKiosk: false,
+    }), {
+      staged: false,
+      canvasSizing: 'fixed-1280x720',
+    });
+  }
+});
+
+// ---------- Motif decoration removal ----------
+
+test('Motif decoration removal uses python/Xlib with a Motif-typed property', () => {
+  const command = buildRemoveDecorationsCommand('99');
+  assert.equal(command.cmd, 'python3');
+  assert.equal(command.args[0], '-c');
+  assert.equal(command.args.at(-1), '99');
+  const script = command.args[1];
+  assert.equal(script.includes('xprop'), false);
+  assert.equal(script.includes('32c'), false);
+  assert.match(script, /libX11\.so\.6/);
+  assert.match(script, /_MOTIF_WM_HINTS/);
+  assert.match(script, /XInternAtom/);
+  assert.match(script, /XChangeProperty/);
+  assert.match(script, /int\(sys\.argv\[1\], 0\)/);
+  assert.match(script, /if not dpy:/);
+  assert.match(script, /atom == 0/);
+  assert.match(script, /XCloseDisplay/);
+  assert.match(script, /x11\.XFlush\(dpy\)/);
+  assert.match(script, /x11\.XSync\.argtypes\s*=\s*\[ctypes\.c_void_p,\s*ctypes\.c_int\]/);
+  assert.match(script, /x11\.XSync\(dpy,\s*0\)/);
+  assert.match(script, /ctypes\.c_ulong \* 5/);
+});
+
+// ---------- decideStartupPageAction / decidePostGotoPageAction / isBlankStartupUrl ----------
+
+test('isBlankStartupUrl identifies only known blank startup pages', () => {
+  assert.equal(isBlankStartupUrl(''), true);
+  assert.equal(isBlankStartupUrl('about:blank'), true);
+  assert.equal(isBlankStartupUrl('chrome://newtab/'), true);
+  assert.equal(isBlankStartupUrl('chrome://new-tab-page'), true);
+  assert.equal(isBlankStartupUrl('http://localhost:8080/'), false);
+  assert.equal(isBlankStartupUrl('https://example.com/'), false);
+});
+
+test('decideStartupPageAction fails closed on duplicate game, duplicate blank, and mixed unknown origins', () => {
+  const origin = 'http://localhost:8080';
+  assert.deepEqual(
+    decideStartupPageAction([`${origin}/`, 'about:blank'], origin),
+    {
+      action: 'select',
+      index: 0,
+      closeBlankIndexes: [1],
+      classes: { game: [0], blank: [1], other: [] },
+    },
+  );
+  assert.equal(decideStartupPageAction([`${origin}/`, 'https://evil.example/'], origin).action, 'fail');
+  assert.equal(decideStartupPageAction([`${origin}/`, `${origin}/other`], origin).action, 'fail');
+  assert.equal(decideStartupPageAction(['about:blank', 'chrome://newtab'], origin).action, 'fail');
+  assert.equal(decideStartupPageAction(['about:blank'], origin, { timedOut: false }).action, 'wait');
+  assert.deepEqual(
+    decideStartupPageAction(['about:blank'], origin, { timedOut: true }),
+    {
+      action: 'select',
+      index: 0,
+      closeBlankIndexes: [],
+      classes: { game: [], blank: [0], other: [] },
+    },
+  );
+  assert.equal(decideStartupPageAction(['https://evil.example/'], origin, { timedOut: true }).action, 'fail');
+  assert.equal(decideStartupPageAction([], origin, { timedOut: true }).action, 'fail');
+});
+
+test('decidePostGotoPageAction verifies selected game page and rejects unknown or duplicate origins', () => {
+  const origin = 'http://localhost:8080';
+  assert.deepEqual(
+    decidePostGotoPageAction([`${origin}/`, 'about:blank'], origin, 0),
+    { action: 'ok', closeBlankIndexes: [1], classes: { game: [0], blank: [1], other: [] } },
+  );
+  assert.equal(decidePostGotoPageAction([`${origin}/`, 'https://evil.example/'], origin, 0).action, 'fail');
+  assert.equal(decidePostGotoPageAction([`${origin}/`, `${origin}/2`], origin, 0).action, 'fail');
+  assert.equal(decidePostGotoPageAction(['about:blank'], origin, 0).action, 'fail');
+  assert.equal(decidePostGotoPageAction(['about:blank', `${origin}/`], origin, 0).action, 'fail');
+});
+
+// ---------- startup convergence ----------
 
 test('show startup converges DOM first and only then moves to pip above', async () => {
   const page = fakePage();
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
   const out = await convergeYieldStartup({
     page,
     winId: '99',
     target: { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } },
-    xsh,
+    xsh: recordingXsh(ran),
   });
 
   assert.deepEqual(page.cdpCalls[0], {
     method: 'Emulation.setDeviceMetricsOverride',
     params: { width: 320, height: 180, deviceScaleFactor: 1, mobile: false },
   });
-  assert.deepEqual(ran[0], {
-    cmd: 'xprop',
-    args: '-id 99 -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS 0x2, 0x0, 0x0, 0x0, 0x0',
-  });
+  assert.equal(ran[0].cmd, 'python3');
+  assert.deepEqual(ran[0].argv.slice(0, 1), ['-c']);
+  assert.equal(ran[0].argv.at(-1), '99');
   const steps = out.steps.map((s) => s.step);
   assert.deepEqual(steps.slice(0, 4), [
     'decorations.remove',
@@ -136,12 +358,11 @@ test('show startup converges DOM first and only then moves to pip above', async 
 test('hidden startup skips metrics override, limits fps, then parks under presenter', async () => {
   const page = fakePage();
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
   const out = await convergeYieldStartup({
     page,
     winId: '99',
     target: { mode: 'hidden' },
-    xsh,
+    xsh: recordingXsh(ran),
   });
 
   assert.equal(page.cdpCalls.length, 0, 'CDP metrics override is show-only');
@@ -154,11 +375,43 @@ test('hidden startup skips metrics override, limits fps, then parks under presen
   assert.ok(steps.indexOf('park.window') > steps.indexOf('fps.set'), 'park movement is after convergence');
 });
 
+test('show startup without winId degrades to hidden and skips CDP/X11 convergence', async () => {
+  const page = fakePage();
+  const ran = [];
+  const out = await convergeYieldStartup({
+    page,
+    winId: null,
+    target: { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } },
+    xsh: recordingXsh(ran),
+  });
+
+  assert.equal(out.degraded, 'win-id-unresolved');
+  assert.deepEqual(out.steps[0], { step: 'winId.resolve', ok: false, reason: 'unresolved' });
+  assert.equal(page.cdpCalls.length, 0, 'degraded show must not send Emulation.setDeviceMetricsOverride');
+  assert.equal(ran.length, 0, 'degraded show must not run X11 commands');
+  assert.deepEqual(out.steps.map((s) => s.step).slice(1), ['css.apply', 'fps.set']);
+});
+
+test('hidden startup without winId applies only DOM CSS/FPS and is not marked degraded', async () => {
+  const page = fakePage();
+  const ran = [];
+  const out = await convergeYieldStartup({
+    page,
+    winId: '',
+    target: { mode: 'hidden' },
+    xsh: recordingXsh(ran),
+  });
+
+  assert.equal(out.degraded, undefined);
+  assert.equal(page.cdpCalls.length, 0);
+  assert.equal(ran.length, 0);
+  assert.deepEqual(out.steps.map((s) => s.step), ['css.apply', 'fps.set']);
+});
+
 test('yield-launched window restore uses the complete pipExit sequence', async () => {
   const page = fakePage();
   const ran = [];
-  const xsh = (cmd, args) => { ran.push({ cmd, args: args.join(' ') }); return ''; };
-  const out = await pipExit({ page, winId: '99', xsh });
+  const out = await pipExit({ page, winId: '99', xsh: recordingXsh(ran) });
   assert.deepEqual(out.steps.map((s) => s.step).slice(0, 3), [
     'css.remove',
     'cdp.clearDeviceMetricsOverride',
@@ -168,8 +421,9 @@ test('yield-launched window restore uses the complete pipExit sequence', async (
   assert.equal(ran.at(-1).args, '-i -r 99 -b add,fullscreen');
 });
 
-test('state reader returns pip fields only for a live active state file', () => {
+test('state reader returns pip fields only for a live active state file', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yield-startup-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'broadcast_yield.json');
   fs.writeFileSync(file, JSON.stringify(activeState({
     pip_mode: 'show',
@@ -193,16 +447,35 @@ test('relative state file resolves against the repository root', () => {
   );
 });
 
-test('soviet_local itself wires launch-time yield reading, convergence, and restore', () => {
+test('soviet_local wires launch mode, fail-closed startup pages, stage layout, convergence, and restore', () => {
   const src = fs.readFileSync(new URL('../soviet_local.mjs', import.meta.url), 'utf8');
   assert.match(src, /readBroadcastYieldState\(STARTUP_YIELD_STATE_FILE\)/);
   assert.match(src, /decideYieldStartupLaunch\(startupYieldState\)/);
   assert.match(src, /STARTUP_YIELD_WINDOWED[\s\S]*readBroadcastYieldState\(STARTUP_YIELD_STATE_FILE\)/);
-  assert.match(src, /CHROME_KIOSK_NORMAL && !startupYieldLaunch\.active/);
+  assert.match(src, /decideChromeLaunchMode\(\{/);
+  assert.match(src, /yieldActive:\s*startupYieldLaunch\.active/);
+  assert.equal(src.includes('const chromeKiosk ='), false, 'unused chromeKiosk variable must stay removed');
   assert.match(src, /startupYieldLaunch\.active\s*\?\s*startupYieldLaunch\.launchArgs/);
+  assert.match(src, /if \(launchMode\.appArg\)/);
+  assert.match(src, /if \(launchMode\.kiosk\)/);
+  assert.match(src, /viewport:\s*launchMode\.viewport/);
+  assert.match(src, /deviceScaleFactor:\s*launchMode\.deviceScaleFactor/);
+  assert.match(src, /launchMode\.appMode\s*\?\s*await resolveStartupPage\(context, gameOrigin\)/);
+  assert.match(src, /decideStartupPageAction\(/);
+  assert.match(src, /decidePostGotoPageAction\(/);
+  assert.match(src, /if \(!isBlankStartupUrl\(blankPage\.url\(\)\)\) return;/);
+  assert.match(src, /close\(\{ runBeforeUnload: false \}\)/);
+  assert.match(src, /reconcileStartupPagesAfterGoto\(context, page, gameOrigin\)/);
+  assert.match(src, /decideGameStageLayout\(\{/);
+  assert.match(src, /const canvasInfo = await applyGameStageLayout\(page, stageLayout\)/);
+  assert.equal(src.includes('{ kiosk: chromeKiosk, stage:'), false, 'browser-side canvas layout must not recalculate kiosk');
   assert.match(src, /if \(startupYieldLaunch\.active\) \{/);
-  assert.match(src, /convergeYieldStartup\(\{ page, winId, target/);
+  assert.match(src, /convergeYieldStartup\(\{\s*page,\s*winId,\s*target/);
+  assert.match(src, /target\.mode === 'fullscreen' && !winId/);
+  assert.match(src, /degraded=hidden reason=\$\{convergence\.degraded\}/);
   assert.match(src, /pipExit\(\{ page, winId/);
+  assert.match(src, /else if \(yieldModeSeen\) \{/);
+  assert.match(src, /await page\.reload\([\s\S]*?await applyGameStageLayout\(page, stageLayout\)[\s\S]*?readBroadcastYieldState\(STARTUP_YIELD_STATE_FILE\)[\s\S]*?convergeYieldStartup\(\{[\s\S]*?pipExit\(\{/);
   // 非 kiosk 起動でも Linux 配布経路の automation 帯抑制と Xvfb 描画設定は維持する。
   assert.match(src, /ignoreDefaultArgs: CHROME_KIOSK_NORMAL \? \['--enable-automation'\] : undefined/);
   assert.match(src, /if \(CHROME_KIOSK_NORMAL\) \{[\s\S]*--disable-frame-rate-limit/);
