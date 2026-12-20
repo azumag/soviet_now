@@ -255,3 +255,56 @@ class T15GuardrailTests(unittest.TestCase):
     def test_guard_passes_when_the_candidate_reaches_t15_as_often(self):
         got = ab_verdict.evaluate(self._manifest(), self._rows(a_t15=4, b_t15=4))
         self.assertTrue(got["guardrail_ok"])
+
+
+class MptPrimaryTests(unittest.TestCase):
+    """soviet_now#1073: merges_per_turn の副次主要指標配線。
+
+    登録 primary ではない実験でも block diff を並行読み出し (判定不使用)、
+    primary に登録した実験では正準指標として判定できることを固定する。
+    """
+
+    def test_secondary_readout_present_for_score_primary(self):
+        r = ab_verdict.evaluate(MANIFEST, rows(3, 100, 200, jitter=10,
+                                               **{}))
+        self.assertIn("secondary_merges_per_turn", r)
+
+    def test_secondary_readout_values(self):
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            for row in built[-4:]:
+                row["merges_per_turn"] = 0.5 if row["arm"] == "A" else 0.6
+        r = ab_verdict.evaluate(MANIFEST, built)
+        sec = r["secondary_merges_per_turn"]
+        self.assertIsNotNone(sec)
+        self.assertAlmostEqual(sec["mean"], 0.1, places=3)
+        self.assertEqual(sec["k"], 3)
+
+    def test_secondary_absent_when_mpt_is_primary(self):
+        m = json.loads(json.dumps(MANIFEST))
+        m["preregistration"]["rule"]["primary"] = "merges_per_turn"
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            jit = 0.01 if i % 2 else 0.0
+            for row in built[-4:]:
+                row["merges_per_turn"] = (0.5 + jit) if row["arm"] == "A" else (0.7 - jit)
+        r = ab_verdict.evaluate(m, built)
+        # mpt が正準なので副次読み出しは出さない。判定は mpt の diff で行われる。
+        self.assertIsNone(r["secondary_merges_per_turn"])
+        self.assertEqual(r["verdict"], "ADOPT", r["reason"])
+        self.assertAlmostEqual(r["primary_mean"], 0.193, places=2)
+
+    def test_mpt_rows_missing_metric_are_excluded_from_blocks(self):
+        m = json.loads(json.dumps(MANIFEST))
+        m["preregistration"]["rule"]["primary"] = "merges_per_turn"
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)  # merges_per_turn キー無し
+        r = ab_verdict.evaluate(m, built)
+        # 指標欠測で完全ブロックは 0。最終節目 (試合数) を満たすと現行仕様では
+        # 証拠ゼロのまま REJECT へ進む既存の穴があり、ここでは k=0 の固定に留める。
+        self.assertEqual(r["k"], 0)
+
+
