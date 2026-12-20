@@ -102,6 +102,38 @@ class TestControl(unittest.TestCase):
         self.assertIn("inactive", proc.stdout)
 
 
+class TestPipRectPresets(unittest.TestCase):
+    def _activate_show(self, pip_rect):
+        y = YieldEnv(self)
+        proc = run(
+            ["./broadcast_yield_control.sh", "activate", "hanjuku-hero",
+             "3600", "show", pip_rect],
+            env_extra=y.env(),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(y.state, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_preset_names_are_resolved_to_concrete_rects_in_state(self):
+        for preset, expected in (
+            ("default", "256x144@(992,560)"),
+            ("small", "192x108@(1072,596)"),
+            ("320p", "320x180@(960,540)"),
+            ("SMALL", "192x108@(1072,596)"),
+        ):
+            with self.subTest(preset=preset):
+                state = self._activate_show(preset)
+                self.assertEqual(state.get("pip_mode"), "show")
+                self.assertEqual(state.get("pip_rect"), expected)
+
+    def test_concrete_rect_and_invalid_values_keep_fail_closed_contract(self):
+        state = self._activate_show("256x144@(992,560)")
+        self.assertEqual(state.get("pip_rect"), "256x144@(992,560)")
+        # 未知の値はそのまま保存し、下流の parsePipRect が hidden に倒す。
+        state = self._activate_show("unknown-size")
+        self.assertEqual(state.get("pip_rect"), "unknown-size")
+
+
 class TestScriptGates(unittest.TestCase):
     """各スクリプトが yield ON で早期 exit 0 し、OFF ではゲートを通過すること。"""
 

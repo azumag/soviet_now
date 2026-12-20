@@ -10,6 +10,9 @@ import {
   buildPipParkCommands,
   decidePipTarget,
   parsePipRect,
+  resolvePipSizeEnv,
+  resolvePipSizeOption,
+  resolvePipSizePreset,
   pipCropGeometry,
   pipEnter,
   pipExit,
@@ -19,8 +22,10 @@ import {
   resolvePipScale,
   PIP_HIDE_SELECTORS,
   PIP_SCALE,
+  PIP_SIZE_PRESETS,
   PIP_STYLE_ID,
   DEFAULT_PIP_RECT,
+  DEFAULT_PIP_SIZE,
   DEFAULT_RESTORE_RECT,
   HIDDEN_PARK_RECT,
 } from '../lib/pip_control.mjs';
@@ -55,6 +60,78 @@ test('parsePipRect rejects broken/out-of-screen input fail-closed', () => {
     '256x144@992,577', '256x144@992,300', '320x200@1060,540', null, undefined, 42]) {
     assert.equal(parsePipRect(bad), null, `must reject: ${String(bad)}`);
   }
+});
+
+// ---------- PiP サイズオプション（既定不変・小型・320p・fail-closed） ----------
+
+test('PiP size presets keep the default and define small/320p inside the right rail', () => {
+  assert.equal(DEFAULT_PIP_SIZE, 'default');
+  assert.deepEqual(PIP_SIZE_PRESETS.default, DEFAULT_PIP_RECT);
+  assert.deepEqual(PIP_SIZE_PRESETS.default, { w: 256, h: 144, x: 992, y: 560 });
+  // small: 右レール右端寄せ（右・下 16px 余白）。16:9 でスロット下限を満たす最小寸法。
+  assert.deepEqual(PIP_SIZE_PRESETS.small, { w: 192, h: 108, x: 1072, y: 596 });
+  // 320p: #1095 前の既定 320x180（右レール幅いっぱい、下端一致）。
+  assert.deepEqual(PIP_SIZE_PRESETS['320p'], { w: 320, h: 180, x: 960, y: 540 });
+  for (const [name, rect] of Object.entries(PIP_SIZE_PRESETS)) {
+    const parsed = parsePipRect(`${rect.w}x${rect.h}@${rect.x},${rect.y}`);
+    assert.deepEqual(parsed, rect, `${name} must satisfy the slot bounds`);
+  }
+  assert.equal(parsePipRect('568x320@960,400'), null,
+    'height-320 16:9 cannot fit the 320px right rail');
+});
+
+test('resolvePipSizePreset validates names and slot geometry fail-closed', () => {
+  assert.deepEqual(resolvePipSizePreset('default'),
+    { name: 'default', rect: { w: 256, h: 144, x: 992, y: 560 } });
+  assert.deepEqual(resolvePipSizePreset(' small '),
+    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
+  assert.deepEqual(resolvePipSizePreset('320P'),
+    { name: '320p', rect: { w: 320, h: 180, x: 960, y: 540 } });
+  for (const bad of ['', '   ', 'tiny', '568p', null, undefined, 42, {}]) {
+    assert.equal(resolvePipSizePreset(bad), null, `must reject preset: ${String(bad)}`);
+  }
+});
+
+test('resolvePipSizeOption accepts presets or explicit rects and rejects invalid geometry', () => {
+  assert.deepEqual(resolvePipSizeOption('small'),
+    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
+  assert.deepEqual(resolvePipSizeOption('320x180@(960,540)'),
+    { name: 'custom', rect: { w: 320, h: 180, x: 960, y: 540 } });
+  for (const bad of [
+    '', 'garbage', '999x999@(0,0)', '568x320@(960,400)',
+    '160x90@(1120,630)', '256x144@(1030,560)', '256x144@(992,300)',
+    '320x180@959,540', '256x99@(992,560)', '256x401@(992,0)',
+    null, undefined, 42,
+  ]) {
+    assert.equal(resolvePipSizeOption(bad), null, `must reject option: ${String(bad)}`);
+  }
+});
+
+test('resolvePipSizeEnv defaults to current rect and falls back fail-closed on invalid values', () => {
+  const def = { name: 'default', rect: { w: 256, h: 144, x: 992, y: 560 } };
+  assert.deepEqual(resolvePipSizeEnv({}), def);
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '' }), def);
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: 'small' }),
+    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '320p' }),
+    { name: '320p', rect: { w: 320, h: 180, x: 960, y: 540 } });
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: 'not-a-size' }), def);
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '568x320@(960,400)' }), def);
+  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '320x180@(960,0)' }),
+    { name: 'custom', rect: { w: 320, h: 180, x: 960, y: 0 } });
+});
+
+test('decidePipTarget accepts resolved small/320p rects and rejects unresolved preset names in state', () => {
+  assert.deepEqual(
+    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '192x108@(1072,596)' }),
+    { mode: 'pip', rect: { w: 192, h: 108, x: 1072, y: 596 } });
+  assert.deepEqual(
+    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@(960,540)' }),
+    { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } });
+  // 状態ファイルは解決済みの実矩形のみ受理する（overlay 側検証と一致）。
+  assert.deepEqual(
+    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: 'small' }),
+    { mode: 'hidden' });
 });
 
 // ---------- pipCropGeometry ----------

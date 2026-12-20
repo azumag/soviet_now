@@ -2,6 +2,7 @@
 // tools/pip_control.mjs — ADR 0009 段階 3: yield PiP の制御 CLI。
 //
 //   node tools/pip_control.mjs enter "256x144 @ (992,560)"
+//   node tools/pip_control.mjs enter default|small|320p
 //   node tools/pip_control.mjs exit
 //   node tools/pip_control.mjs ensure     # yield 状態ファイルからあるべき姿へ収束
 //   node tools/pip_control.mjs status
@@ -24,6 +25,8 @@ import {
   decidePipTarget,
   findGameWindowId,
   parsePipRect,
+  resolvePipSizeEnv,
+  resolvePipSizeOption,
   pipEnter,
   pipExit,
   pipPark,
@@ -82,9 +85,16 @@ async function connectGamePage(cdpUrl) {
 async function main() {
   const { url: cdpUrl, port: cdpPort } = readCdpEndpoint();
   if (CMD === 'enter') {
-    const rect = parsePipRect(process.argv[3] || '');
+    // 明示引数はプリセット名（default/small/320p）または WxH@(X,Y) を受理し、
+    // 不正・スロット非対応は fail-closed で終了する。無引数は SOREN_PIP_SIZE
+    // を解決し、未指定・不正値は default にフォールバックする。
+    const rawArg = process.argv[3];
+    const resolved = rawArg === undefined || rawArg === ''
+      ? resolvePipSizeEnv(process.env)
+      : resolvePipSizeOption(rawArg);
+    const rect = resolved?.rect || null;
     if (!rect) {
-      console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "256x144 @ (992,560)")`);
+      console.error(`pip_control: invalid rect "${rawArg || ''}" (例: "256x144 @ (992,560)" / small / 320p)`);
       process.exit(2);
     }
     const winId = findGameWindowId({ display: DISPLAY, cdpPort });
@@ -97,7 +107,7 @@ async function main() {
     }
     const out = await pipEnter({ page, winId, rect, display: DISPLAY });
     if (browser) await browser.close().catch(() => {});
-    console.log(JSON.stringify({ action: 'enter', rect, winId, ...out }));
+    console.log(JSON.stringify({ action: 'enter', rect, preset: resolved.name, winId, ...out }));
     return;
   }
 
@@ -145,7 +155,7 @@ async function main() {
     return;
   }
 
-  console.error('Usage: pip_control.mjs enter "<WxH @ (x,y)>" | exit | ensure | status');
+  console.error('Usage: pip_control.mjs enter "<WxH @ (x,y)>"|default|small|320p | exit | ensure | status');
   process.exit(2);
 }
 
