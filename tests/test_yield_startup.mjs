@@ -18,6 +18,7 @@ import {
   decideStartupPageAction,
   decideYieldStartupLaunch,
   isBlankStartupUrl,
+  parseViewportSpec,
   resolveYieldStateFile,
   YIELD_SAFE_LAUNCH_RECT,
 } from '../lib/yield_startup.mjs';
@@ -151,6 +152,47 @@ test('decideChromeLaunchMode covers kiosk, yield app-mode, non-kiosk, macOS, and
   for (const { name, input, expected } of cases) {
     assert.deepEqual(decideChromeLaunchMode(input), expected, name);
   }
+});
+
+test('parseViewportSpec accepts WxH and W,H and fails closed to 1280x720', () => {
+  assert.deepEqual(parseViewportSpec('640x360'), { width: 640, height: 360 });
+  assert.deepEqual(parseViewportSpec('640,360'), { width: 640, height: 360 });
+  assert.deepEqual(parseViewportSpec(' 480X270 '), { width: 480, height: 270 });
+  for (const bad of ['', undefined, null, 'abc', '100x100', '9999x9999', '640', '640x']) {
+    assert.deepEqual(parseViewportSpec(bad), { width: 1280, height: 720 }, String(bad));
+  }
+});
+
+test('decideChromeLaunchMode honors a small headless viewport and keeps kiosk null', () => {
+  const small = decideChromeLaunchMode({
+    platform: 'linux',
+    headless: true,
+    kioskRequested: true,
+    yieldActive: false,
+    gameOrigin: 'http://localhost:8080',
+    viewportSize: { width: 640, height: 360 },
+  });
+  assert.deepEqual(small.viewport, { width: 640, height: 360 });
+  assert.equal(small.deviceScaleFactor, 1);
+  const kiosk = decideChromeLaunchMode({
+    platform: 'linux',
+    headless: false,
+    kioskRequested: true,
+    yieldActive: false,
+    gameOrigin: 'http://localhost:8080',
+    viewportSize: { width: 640, height: 360 },
+  });
+  assert.equal(kiosk.viewport, null);
+  assert.equal(kiosk.deviceScaleFactor, undefined);
+  const invalid = decideChromeLaunchMode({
+    platform: 'linux',
+    headless: true,
+    kioskRequested: false,
+    yieldActive: false,
+    gameOrigin: 'http://localhost:8080',
+    viewportSize: '10x10',
+  });
+  assert.deepEqual(invalid.viewport, { width: 1280, height: 720 });
 });
 
 test('decideChromeLaunchMode preserves viewport/scale exclusivity and app-mode invariants', () => {

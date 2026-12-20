@@ -14,6 +14,7 @@ AB_ALT_HELPERS_DIR="${AB_ALT_HELPERS_DIR:-${TMP_STATE_DIR:-tmp/state}/ab_alt_hel
 AB_HISTORY_DIR="${AB_HISTORY_DIR:-tmp/history}"
 AB_HISTORY_FILE="${AB_HISTORY_FILE:-${AB_HISTORY_DIR:-tmp/history}/ab_history.jsonl}"
 AB_REJECTED_FILE="${REJECTED_HASHES_FILE:-${TMP_STATE_DIR:-tmp/state}/rejected_hashes.txt}"
+AB_REJECTION_STREAK_FILE="${AB_REJECTION_STREAK_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_rejection_streak.json}"
 # _ab_gate_emit_candidate が emit を中止した理由を呼出側へ渡す固定コード。
 #   candidate_unchanged      … hash が空、または base (live) と同一
 #   candidate_lint_rejected  … 候補が base に無い semantic lint 欠陥を持ち込んだ
@@ -581,6 +582,9 @@ PY
 		fi
 		log "[AB] finish: A 維持 (B=${b:0:12} 棄却) reason=$reason"
 	fi
+	# A/B の最終結果を連続不採用カウンタへ記録する (B=0 クリア, A=+1)。
+	# 3 回連続不採用は WILDCARD 投入トリガ (strategy/improve.sh) の入力になる。
+	python3 "${ELOOP_LIB_DIR:-.}/tools/ab_rejection_streak.py" record --file "$AB_REJECTION_STREAK_FILE" --winner "$winner" >/dev/null 2>&1 || true
 	if [ "$winner" = "B" ]; then
 		# A's deferred batch is not evidence for the newly adopted B. Archive
 		# metadata before clearing the old cycle; game histories remain intact.

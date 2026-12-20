@@ -8,6 +8,13 @@ if ! command -v _journal_begin >/dev/null 2>&1; then
 	unset _improve_shim_dir
 fi
 
+# broadcast yield 契約 (PiP/yield 表示中の WILDCARD 抑制ガード) を利用する。
+if ! command -v broadcast_yield_pip_show_active >/dev/null 2>&1; then
+	_improve_yield_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+	[ -f "$_improve_yield_dir/lib/broadcast_yield.sh" ] && source "$_improve_yield_dir/lib/broadcast_yield.sh"
+	unset _improve_yield_dir
+fi
+
 
 #=== spawn 排他 mutex (kernel-lease-v1) ===
 # The directory preserves ordinary PID/TTL recovery. Every acquire/release also
@@ -3760,6 +3767,34 @@ PY
 				log "[WILDCARD] regression_streak=$rstreak だが cooldown 中 → 今回は通常改善 (churn緩和)"
 			fi
 		fi
+	fi
+	# A/B で候補 B が連続不採用 (既定 3 回) なら WILDCARD へ投入する。
+	# stagnation / regression トリガが既に improve_reason を変えた場合は重複しない。
+	if { [ "$improve_reason" = "normal" ] || [ "$improve_reason" = "post_regression" ]; } && [ "${WILDCARD_ENABLED:-0}" = "1" ] && [ "$russia_recovery_mode" != "1" ] && [ "$current_russia_progress" != "1" ]; then
+		local _ab_reject_streak _improve_root_dir
+		_improve_root_dir="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+		_ab_reject_streak=$(python3 "$_improve_root_dir/tools/ab_rejection_streak.py" get --file "${AB_REJECTION_STREAK_FILE:-tmp/state/ab_rejection_streak.json}" 2>/dev/null || echo 0)
+		case "$_ab_reject_streak" in ''|*[!0-9]*) _ab_reject_streak=0 ;; esac
+		if [ "$_ab_reject_streak" -ge "${AB_REJECTION_TRIGGER_STREAK:-3}" ]; then
+			improve_reason="wildcard"
+			_improve_flow_notify \
+				"ab_rejection_streak_wildcard" \
+				"A/B candidate B rejected repeatedly" \
+				"ab_rejection_streak=${_ab_reject_streak}/${AB_REJECTION_TRIGGER_STREAK:-3}; improve_reason=wildcard" \
+				"改善フロー: A/B候補が連続不採用のためWILDCARDで構造変異候補を評価します。" \
+				"warn"
+			log "[WILDCARD] ab_rejection_streak=${_ab_reject_streak} >= ${AB_REJECTION_TRIGGER_STREAK:-3} → wildcard モードで起動"
+		fi
+	fi
+	if [ "$improve_reason" = "wildcard" ] && command -v broadcast_yield_pip_show_active >/dev/null 2>&1 && broadcast_yield_pip_show_active; then
+		log "[WILDCARD] broadcast yield pip_mode=show active → wildcard を抑制して通常改善へ"
+		_improve_flow_notify \
+			"wildcard_suppressed_yield_pip" \
+			"wildcard suppressed during yield PiP" \
+			"broadcast yield active pip_mode=show; improve_reason=normal" \
+			"改善フロー: PiP/yield表示中のためWILDCARDを抑制します。" \
+			"warn"
+		improve_reason="normal"
 	fi
 	if [ "$russia_recovery_mode" = "1" ] && { [ "$improve_reason" = "wildcard" ] || [ "$improve_reason" = "escape_ai" ]; }; then
 		if _archive_restart_should_run 999; then

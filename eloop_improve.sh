@@ -23,6 +23,7 @@ _improve_job_override="${SOREN_IMPROVE_JOB_BUDGET_SEC-}"
 _improve_analysis_override="${SOREN_IMPROVE_ANALYSIS_BUDGET_SEC-}"
 source ./eloop_lib.sh
 source ./strategy/retry_policy.sh
+[ -f "$HOST_ROOT/lib/broadcast_yield.sh" ] && source "$HOST_ROOT/lib/broadcast_yield.sh"
 
 # Scope MiniMax/fallback suppression to this improvement worker only.
 export RUN_AI_IMPROVEMENT_MODE=1
@@ -69,6 +70,39 @@ _atomic_pin_advance_after_apply() {
 		bt=$(_branch_transition_after_improve "$prev_hash" "$new_hash" 2>/dev/null || true)
 		log "[PIN] atomic advance (${tag}): ${prev_hash:0:8} -> ${new_hash:0:8}${bt:+ ($bt)}"
 	fi
+}
+
+# WILDCARD 勝者を A/B 候補 B として投入する (AB ゲート有効時のみ)。
+# 成功時は連続不採用カウンタをクリアし、root には直接適用しない。
+_emit_wildcard_winner_to_ab_gate() {
+	local winner_path="$1" label="${2:-wildcard}" tmpd rc=0 helpers_src winner_dir
+	command -v _ab_gate_enabled >/dev/null 2>&1 || return 1
+	_ab_gate_enabled || return 1
+	[ -n "$winner_path" ] && [ -f "$winner_path" ] || return 1
+	tmpd=$(mktemp -d "${TMPDIR:-/tmp}/wildcard_ab_emit.XXXXXX") || return 1
+	mkdir -p "$tmpd/logs" "$tmpd/strategy_helpers"
+	cp -p "$winner_path" "$tmpd/strategy.py.staging" || { rm -rf "$tmpd"; return 1; }
+	winner_dir=$(dirname "$winner_path")
+	if [ -d "$winner_dir/strategy_helpers" ]; then
+		helpers_src="$winner_dir/strategy_helpers"
+	elif [ -d "$SCRIPT_DIR/strategy_helpers" ]; then
+		helpers_src="$SCRIPT_DIR/strategy_helpers"
+	else
+		helpers_src=""
+	fi
+	if [ -n "$helpers_src" ]; then
+		cp -R "$helpers_src/." "$tmpd/strategy_helpers/" 2>/dev/null || true
+	fi
+	if _ab_gate_emit_candidate "$tmpd" "${HASH_BEFORE:-$IMPROVE_BASE_HASH}" "${GAME_NUM_SNAPSHOT:-}" "${SCORES:-}"; then
+		python3 "$SCRIPT_DIR/tools/ab_rejection_streak.py" clear --file "${AB_REJECTION_STREAK_FILE:-$TMP_STATE_DIR/ab_rejection_streak.json}" >/dev/null 2>&1 || true
+		log "[WILDCARD] winner emitted as A/B candidate B (${label}); ab rejection streak cleared"
+		rc=0
+	else
+		log "[WILDCARD] AB gate candidate emission failed (${label})${AB_GATE_EMIT_FAILURE_CODE:+: $AB_GATE_EMIT_FAILURE_CODE}"
+		rc=1
+	fi
+	rm -rf "$tmpd"
+	return "$rc"
 }
 
 # --- 引数 ---
@@ -1155,6 +1189,11 @@ _improve_progress "summary" "5" "building_batch_summary"
 
 # F: wildcard モードの場合は AI を介さずパラメータ摂動で staging を作る
 if [ "${IMPROVE_REASON:-normal}" = "wildcard" ]; then
+	if command -v broadcast_yield_pip_show_active >/dev/null 2>&1 && broadcast_yield_pip_show_active; then
+		log "[WILDCARD] broadcast yield pip_mode=show active → wildcard を作動させない"
+		_improve_progress "wildcard_skipped_yield" "100" "yield_pip_show_active"
+		exit 0
+	fi
 	log "[WILDCARD] AI 改善をスキップして wildcard_perturb を実行"
 	wildcard_adapt_json=$(python3 - \
 		"${WILDCARD_ATTEMPT_STATE_FILE:-tmp/state/wildcard_attempt_state.json}" \
@@ -1548,6 +1587,21 @@ PY
 			wildcard_parallel_restore_once
 			exit 1
 		fi
+		if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
+			if _emit_wildcard_winner_to_ab_gate "$wildcard_winner_path" "wildcard-parallel"; then
+				_import_wildcard_parallel_game_stats "$wildcard_result" "" || true
+				wildcard_parallel_cleanup_sessions
+				_improve_progress "done" "100" "candidate_ready"
+				wildcard_parallel_restore_once
+				exit 0
+			fi
+			log "[WILDCARD] parallel winner AB emit failed → no direct apply"
+			_import_wildcard_parallel_game_stats "$wildcard_result" "" || true
+			wildcard_parallel_cleanup_sessions
+			_improve_progress "wildcard_validate_fail" "100" "ab_gate_emit_failed"
+			wildcard_parallel_restore_once
+			exit 1
+		fi
 		if _improve_promote_via_pr_record "$wildcard_winner_path" "wildcard-parallel"; then
 			strategy_runtime_atomic_apply_then \
 				"$wildcard_winner_path" "$STRATEGY_FILE" \
@@ -1708,7 +1762,18 @@ except Exception:
 		_improve_progress "wildcard_validate_fail" "100" "invalid_perturbation"
 		exit 1
 	fi
-	# 摂動結果を適用
+	# 摂動結果を適用 (AB ゲート有効時は勝者を候補 B として投入する)
+	if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
+		if _emit_wildcard_winner_to_ab_gate "strategy.py.staging" "wildcard-direct"; then
+			rm -f "strategy.py.staging"
+			_improve_progress "done" "100" "candidate_ready"
+			exit 0
+		fi
+		log "[WILDCARD] direct winner AB emit failed → no direct apply"
+		rm -f "strategy.py.staging"
+		_improve_progress "wildcard_validate_fail" "100" "ab_gate_emit_failed"
+		exit 1
+	fi
 	if _improve_promote_via_pr_record "strategy.py.staging" "wildcard-direct"; then
 		strategy_runtime_atomic_apply_then \
 			"strategy.py.staging" "$STRATEGY_FILE" \
