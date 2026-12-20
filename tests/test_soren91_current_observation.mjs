@@ -98,6 +98,21 @@ test('a sent drop can use a settled first post-drop board delta instead of a sec
   assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
 }));
 
+test('a merge-flash frame cannot use the bounded post-drop fast path', () => withRemoteCadence(() => {
+  const cal = calibration();
+  assertBlocked(gateObservation(observation([1, 1, 1], 0), cal, 1000), 'confirm-frame');
+  assert.equal(gateObservation(observation([1, 1, 1], 0), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  assertBlocked(gateObservation(observation([1, 1, 1], 1, { mergeFlash: true }), cal, 6000), 'merge-flash');
+}));
+
+test('a merge-flash frame is classified before current identity and cannot seed continuity', () => withRemoteCadence(() => {
+  const cal = calibration();
+  assertBlocked(gateObservation(observation([null, 2, 3], 0, { mergeFlash: true }), cal, 1000), 'merge-flash');
+  assertBlocked(gateObservation(observation([1, 1, 1], 0), cal, 4000), 'confirm-frame');
+  assert.equal(gateObservation(observation([1, 1, 1], 0), cal, 7000).state, 'MOVE');
+}));
+
 const board = entries => entries.map(([type, x, y]) =>
   ({ type, x, y, r: 0.207, confidence: 0.9 }));
 

@@ -638,10 +638,12 @@ export function gateObservation(state, calibration, now = Date.now()) {
   // calibration and physical board are sound, only the current piece could not
   // be identified". A blind fallback drop must never be triggered by a broken
   // calibration or a corrupt board reading, which would otherwise hide behind
-  // the missing current piece. `usable` / `frameValid` are unchanged: all three
-  // reasons already withhold both.
+  // the missing current piece. A merge flash also means the physical board
+  // reading is transiently contaminated, so it is classified before the
+  // controllable piece and never becomes the escape's healthy-board evidence.
   if (!usableCalibration(calibration, calibration.screen?.width, calibration.screen?.height)) reason = 'uncalibrated';
   else if (state.pieces.length > 256 || state.pieces.some(p => ![p.x, p.y, p.r].every(Number.isFinite) || p.r <= 0)) reason = 'invalid-board';
+  else if (state.mergeFlash === true) reason = 'merge-flash';
   else if (!next || next.fallback || !(next.confidence >= 0.58)) reason = 'unknown-current';
   else if (!previous || !(previous.usable || (postDropWindow && previous.frameValid))
       || previous.geometry !== geometry || now < previous.at) reason = 'confirm-frame';
@@ -722,12 +724,13 @@ export function gateObservation(state, calibration, now = Date.now()) {
     }
   }
 
-  current.usable = !['unknown-current', 'uncalibrated', 'invalid-board'].includes(reason);
+  current.usable = !['unknown-current', 'uncalibrated', 'invalid-board', 'merge-flash'].includes(reason);
   // A frame whose calibration and board reading are sound stays a valid
   // continuity baseline even when the controllable piece was not identified
   // yet (unknown-current). Only the bounded post-drop window may use it, so a
-  // generic detection miss still requires a fresh confirmation.
-  current.frameValid = !['uncalibrated', 'invalid-board'].includes(reason);
+  // generic detection miss still requires a fresh confirmation. A merge flash
+  // is not a sound board reading and must not seed either continuity path.
+  current.frameValid = !['uncalibrated', 'invalid-board', 'merge-flash'].includes(reason);
 
   const rawHoldPresent = Boolean(state.hold);
   const rawHoldKnown = rawHoldPresent && !state.hold.fallback && state.hold.confidence >= 0.6;
