@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { readBroadcastYieldState } from '../lib/broadcast_yield.mjs';
-import { pipExit } from '../lib/pip_control.mjs';
+import { buildPipParkCommands, HIDDEN_PARK_RECT, pipExit } from '../lib/pip_control.mjs';
 import {
+  buildHiddenStartupParkCommands,
   buildRemoveDecorationsCommand,
+  buildShowStartupEnterCommands,
   classifyStartupPages,
   convergeYieldStartup,
   decideChromeLaunchMode,
@@ -99,6 +101,15 @@ test('broken show rect fails closed to hidden rather than launching toward rails
     pip_rect: '320x180@959,540',
   }));
   assert.equal(decision.target.mode, 'hidden');
+});
+
+test('startup command builders share the pip park contract and safe rect constant', () => {
+  assert.equal(YIELD_SAFE_LAUNCH_RECT, HIDDEN_PARK_RECT);
+  assert.deepEqual(buildHiddenStartupParkCommands('99'), buildPipParkCommands('99'));
+  assert.deepEqual(buildHiddenStartupParkCommands('99'), buildPipParkCommands('99', HIDDEN_PARK_RECT));
+  const show = buildShowStartupEnterCommands('99', { w: 320, h: 180, x: 960, y: 540 });
+  assert.deepEqual(show[0], { cmd: 'wmctrl', args: ['-i', '-r', '99', '-b', 'remove,above,below'] });
+  assert.deepEqual(show.at(-1), { cmd: 'wmctrl', args: ['-i', '-r', '99', '-b', 'add,above'] });
 });
 
 // ---------- decideChromeLaunchMode ----------
@@ -341,6 +352,7 @@ test('show startup converges DOM first and only then moves to pip above', async 
   assert.equal(ran[0].cmd, 'python3');
   assert.deepEqual(ran[0].argv.slice(0, 1), ['-c']);
   assert.equal(ran[0].argv.at(-1), '99');
+  assert.equal(ran[1].args, '-i -r 99 -b remove,above,below', 'show convergence resets z-order before geometry');
   const steps = out.steps.map((s) => s.step);
   assert.deepEqual(steps.slice(0, 4), [
     'decorations.remove',
@@ -348,11 +360,17 @@ test('show startup converges DOM first and only then moves to pip above', async 
     'css.apply',
     'fps.set',
   ]);
+  assert.deepEqual(steps.slice(4), [
+    'pip.remove,above,below',
+    'pip.remove,fullscreen',
+    'pip.remove,maximized',
+    'pip.window',
+    'pip.windowmap',
+    'pip.add,above',
+  ]);
   assert.ok(steps.indexOf('pip.add,above') > steps.indexOf('fps.set'), 'above is after convergence');
   assert.equal(ran.filter((r) => r.cmd === 'xdotool').length, 2, 'size/move and windowmap are separate xdotool invocations');
-  assert.equal(ran.at(-3).args, 'windowmap 99');
-  // hidden 収束済みの窓を show へ乗せ替える経路に備え、above の前に below を剥がす
-  assert.equal(ran.at(-2).args, '-i -r 99 -b remove,below');
+  assert.equal(ran.at(-2).args, 'windowmap 99');
   assert.equal(ran.at(-1).args, '-i -r 99 -b add,above');
   assert.ok(out.steps.every((s) => s.ok));
 });
@@ -370,12 +388,20 @@ test('hidden startup skips metrics override, limits fps, then parks under presen
   assert.equal(page.cdpCalls.length, 0, 'CDP metrics override is show-only');
   const steps = out.steps.map((s) => s.step);
   assert.deepEqual(steps.slice(0, 3), ['decorations.remove', 'css.apply', 'fps.set']);
+  assert.deepEqual(steps.slice(3), [
+    'park.remove,above,below',
+    'park.add,below',
+    'park.remove,fullscreen',
+    'park.remove,maximized',
+    'park.window',
+    'park.windowmap',
+    'park.add,below',
+  ]);
+  assert.equal(steps.filter((step) => step === 'park.add,below').length, 2, 'below is applied before and after windowmap');
   assert.equal(ran.some((r) => r.args.includes('add,above')), false);
   assert.equal(ran.some((r) => r.args.includes('add,fullscreen')), false);
   assert.equal(ran.some((r) => r.args.includes('windowsize 99 500 180 windowmove 99 100 150')), true);
   assert.equal(ran.some((r) => r.args.includes('1280') || r.args.includes('720')), false);
-  // 小矩形だけでは左余白カードとの幾何重なりが残るため、z-order でも背面へ落とす
-  assert.equal(ran.some((r) => r.args.includes('add,below')), true, 'hidden park must drop z-order below the overlay');
   assert.ok(steps.indexOf('park.window') > steps.indexOf('fps.set'), 'park movement is after convergence');
 });
 
@@ -412,6 +438,33 @@ test('hidden startup without winId applies only DOM CSS/FPS and is not marked de
   assert.deepEqual(out.steps.map((s) => s.step), ['css.apply', 'fps.set']);
 });
 
+test('convergeYieldStartup is fail-closed when z-order reset fails in show and hidden modes', async () => {
+  for (const mode of ['pip', 'hidden']) {
+    const ran = [];
+    const xsh = (cmd, args) => {
+      const joined = args.join(' ');
+      ran.push({ cmd, args: joined });
+      if (joined.includes('remove,above,below')) throw new Error('wmctrl unavailable');
+      return '';
+    };
+    const out = await convergeYieldStartup({
+      page: fakePage(),
+      winId: '99',
+      target: mode === 'pip'
+        ? { mode, rect: { w: 320, h: 180, x: 960, y: 540 } }
+        : { mode },
+      xsh,
+    });
+    const prefix = mode === 'pip' ? 'pip' : 'park';
+    const terminal = mode === 'pip' ? 'add,above' : 'add,below';
+    assert.equal(ran.some((r) => r.args.includes(terminal)), false, `${mode} must not execute terminal ${terminal}`);
+    const skipped = out.steps.filter((s) => s.step === `${prefix}.${terminal}`
+      && s.ok === false && s.error === 'zorder-reset-failed');
+    assert.equal(skipped.length, mode === 'pip' ? 1 : 2, `${mode} records every skipped terminal z-order transition`);
+    assert.equal(ran.some((r) => r.args.includes('remove,fullscreen')), true, `${mode} still performs best-effort geometry teardown`);
+  }
+});
+
 test('yield-launched window restore uses the complete pipExit sequence', async () => {
   const page = fakePage();
   const ran = [];
@@ -421,6 +474,8 @@ test('yield-launched window restore uses the complete pipExit sequence', async (
     'cdp.clearDeviceMetricsOverride',
     'fps.restore',
   ]);
+  assert.equal(ran[0].cmd, 'wmctrl');
+  assert.equal(ran[0].args, '-i -r 99 -b remove,above,below');
   assert.equal(ran.some((r) => r.args.includes('windowmove 99 0 0 windowsize 99 1280 720')), true);
   assert.equal(ran.at(-1).args, '-i -r 99 -b add,fullscreen');
 });

@@ -114,7 +114,7 @@ async function main() {
     if (target.mode === 'pip') {
       out = await pipEnter({ page, winId, rect: target.rect, display: DISPLAY });
     } else if (target.mode === 'hidden') {
-      out = await pipPark({ page, winId, display: DISPLAY, restore: restoreRect() });
+      out = await pipPark({ page, winId, display: DISPLAY });
     } else {
       out = await pipExit({ page, winId, display: DISPLAY, restore: restoreRect() });
     }
