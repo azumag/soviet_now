@@ -77,11 +77,11 @@ test('buildPipCss implements the 150% crop in viewport units', () => {
   assert.match(css, /top:\s*-25vh\s*!important/);
 });
 
-test('buildPipCss hides rails, footer, loading bar and scrollbars', () => {
+test('buildPipCss hides rails, footer, loading bar, overlay surfaces and scrollbars', () => {
   const css = buildPipCss();
   assert.match(css, /::-webkit-scrollbar\s*\{\s*display:\s*none\s*!important/);
-  for (const selector of ['#unity-footer', '#unity-loading-bar', '#soren-direct-stream-stage']) {
-    assert.ok(css.includes(selector), `must hide ${selector}`);
+  for (const selector of ['#unity-footer', '#unity-loading-bar', '#soren-direct-stream-stage', '.soren-direct-overlay-surface']) {
+    assert.ok(css.includes(`${selector} { display: none !important; }`), `must hide ${selector} with display:none !important`);
     assert.ok(PIP_HIDE_SELECTORS.includes(selector));
   }
   assert.match(css, /overflow:\s*hidden\s*!important/);
@@ -298,8 +298,8 @@ test('apply/remove roundtrip leaves zero residue in a fake DOM', async () => {
   }
 });
 
-test('applyPipDom never writes inline styles (residue-free by construction)', () => {
-  const src = applyPipDom.toString() + '\n' + buildPipCss.toString();
+test('apply/remove PipDom never writes inline styles (residue-free by construction)', () => {
+  const src = applyPipDom.toString() + '\n' + removePipDom.toString() + '\n' + buildPipCss.toString();
   assert.equal(src.includes('.style.'), false, 'must not touch element inline styles');
 });
 

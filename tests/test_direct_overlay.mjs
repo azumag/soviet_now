@@ -214,11 +214,12 @@ test('stage validates dashboard room and supports explicit fullscreen compatibil
 
 test('stage changes only canvas CSS size, never the Unity drawing buffer', () => {
   const source = fs.readFileSync(path.join(TEST_DIR, '..', 'soviet_local.mjs'), 'utf8');
-  const start = source.indexOf('// Linux FFmpeg dashboard');
-  const end = source.indexOf("console.log('Canvas layout:'", start);
+  const start = source.indexOf('async function applyGameStageLayout(');
+  const end = source.indexOf('\n}\n\nasync function runLocalController', start);
+  assert.ok(start >= 0 && end > start, 'applyGameStageLayout definition must exist');
   const layout = source.slice(start, end);
-  assert.match(layout, /stage[.]gameWidth/);
-  assert.match(layout, /stage[.]gameHeight/);
+  assert.match(layout, /layout[.]gameWidth/);
+  assert.match(layout, /layout[.]gameHeight/);
   assert.match(layout, /imageRendering = staged \? 'pixelated'/);
   assert.doesNotMatch(layout, /canvas[.]width\s*=/);
   assert.doesNotMatch(layout, /canvas[.]height\s*=/);

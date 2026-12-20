@@ -38,7 +38,16 @@ import { resolveDropPieceId } from './lib/jev_drop_piece.mjs';
 import { GameObservationWriter } from './lib/game_observation.mjs';
 import { readBroadcastYieldState } from './lib/broadcast_yield.mjs';
 import { decidePipTarget, findGameWindowId, pipExit } from './lib/pip_control.mjs';
-import { convergeYieldStartup, decideYieldStartupLaunch, resolveYieldStateFile } from './lib/yield_startup.mjs';
+import {
+  convergeYieldStartup,
+  decideChromeLaunchMode,
+  decideGameStageLayout,
+  decidePostGotoPageAction,
+  decideStartupPageAction,
+  decideYieldStartupLaunch,
+  isBlankStartupUrl,
+  resolveYieldStateFile,
+} from './lib/yield_startup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Shared broadcast-state rendering is owned by docich. Loading the reviewed
@@ -2182,6 +2191,167 @@ async function restoreLocalPageLifecycleAfterReap(page, context) {
   }
 }
 
+
+function startupPageUrls(pages) {
+  return pages.map((p) => {
+    try { return p.url(); } catch { return ''; }
+  });
+}
+
+async function closeStartupBlankPages(pages, indexes, { exceptPage = null } = {}) {
+  await Promise.all((indexes || []).map(async (index) => {
+    const blankPage = pages[index];
+    if (!blankPage || blankPage === exceptPage) return;
+    try {
+      if (typeof blankPage.isClosed === 'function' && blankPage.isClosed()) return;
+      // スナップショット後に blank から別ページへ遷移したタブを誤って閉じない。
+      if (!isBlankStartupUrl(blankPage.url())) return;
+      await blankPage.close({ runBeforeUnload: false });
+    } catch (err) {
+      console.warn(`[STARTUP-PAGE] failed to close blank page: ${(err && err.message) || err}`);
+    }
+  }));
+}
+
+// `--app=<gameOrigin>` startup can transiently expose both the app page and a
+// blank browser-startup page. Choose the single game-origin page once it appears,
+// close only blank siblings, and fail closed for duplicate game/unknown pages.
+// A lone blank page after the timeout is still usable because page.goto(gameOrigin)
+// below navigates it explicitly; what we must never do is silently fall back to kiosk.
+async function resolveStartupPage(context, gameOrigin, { timeoutMs = 4000, intervalMs = 200 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const pages = context.pages();
+    const timedOut = Date.now() >= deadline;
+    const decision = decideStartupPageAction(startupPageUrls(pages), gameOrigin, { timedOut });
+    if (decision.action === 'select') {
+      const selected = pages[decision.index];
+      await closeStartupBlankPages(pages, decision.closeBlankIndexes, { exceptPage: selected });
+      return selected;
+    }
+    if (decision.action === 'fail') {
+      throw new Error(decision.reason);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+// page.goto 後にも startup page 集合を確定する。追加の game page・未知オリジン・
+// 選択済み page の非 game 化は fail-closed、blank page は残留として閉じる。
+async function reconcileStartupPagesAfterGoto(context, page, gameOrigin) {
+  const pages = context.pages();
+  const selectedIndex = pages.indexOf(page);
+  const decision = decidePostGotoPageAction(startupPageUrls(pages), gameOrigin, selectedIndex);
+  if (decision.action === 'fail') {
+    throw new Error(decision.reason);
+  }
+  await closeStartupBlankPages(pages, decision.closeBlankIndexes, { exceptPage: page });
+}
+
+// Linux FFmpeg dashboard では Unity の内部描画 buffer を変えず、CSS 表示だけを
+// 960x540 へ縮める。layout.staged / layout.canvasSizing は decideGameStageLayout
+// が browser 外で決めた値で、ページ内では kiosk 状態を再計算しない。
+async function applyGameStageLayout(page, layout) {
+  return page.evaluate((layout) => {
+    const staged = Boolean(layout.staged);
+    // Hide footer
+    const footer = document.getElementById('unity-footer');
+    if (footer) footer.style.display = 'none';
+    // Hide loading bar
+    const loadingBar = document.getElementById('unity-loading-bar');
+    if (loadingBar) loadingBar.style.display = 'none';
+    // Reset body
+    document.body.style.margin = '0';
+    document.body.style.padding = '0';
+    document.body.style.overflow = 'hidden';
+    document.body.style.background = staged ? '#050914' : '';
+    document.documentElement.style.background = staged ? '#050914' : '';
+
+    const oldStage = document.getElementById(layout?.elementId || 'soren-direct-stream-stage');
+    if (oldStage) oldStage.remove();
+    if (staged) {
+      const stageElement = document.createElement('div');
+      stageElement.id = layout.elementId;
+      stageElement.setAttribute('aria-hidden', 'true');
+      Object.assign(stageElement.style, {
+        position: 'fixed',
+        inset: '0',
+        width: `${layout.outputWidth}px`,
+        height: `${layout.outputHeight}px`,
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        zIndex: '0',
+        background: '#050914',
+      });
+      const panel = (style) => {
+        const element = document.createElement('div');
+        Object.assign(element.style, { position: 'absolute', boxSizing: 'border-box', ...style });
+        stageElement.appendChild(element);
+      };
+      panel({
+        left: `${layout.sidebarLeft}px`, top: '0', width: `${layout.sidebarWidth}px`,
+        height: `${layout.outputHeight}px`,
+        background: 'linear-gradient(180deg, #07111f 0%, #030914 100%)',
+        borderLeft: '1px solid rgba(56,189,248,.28)',
+      });
+      panel({
+        left: '0', top: '0', width: `${layout.gameWidth}px`, height: `${layout.topRailHeight}px`,
+        background: 'linear-gradient(180deg, #07111f 0%, #050b15 100%)',
+        borderBottom: '1px solid rgba(56,189,248,.22)',
+      });
+      panel({
+        left: '0', top: `${layout.bottomRailTop}px`, width: `${layout.gameWidth}px`,
+        height: `${layout.bottomRailHeight}px`,
+        background: 'linear-gradient(180deg, #050b15 0%, #07111f 100%)',
+        borderTop: '1px solid rgba(56,189,248,.22)',
+      });
+      document.body.appendChild(stageElement);
+    }
+
+    // Override container — remove centering transform and place it in the stage.
+    const container = document.getElementById('unity-container');
+    if (container) {
+      container.style.position = staged ? 'fixed' : 'absolute';
+      container.style.left = staged ? `${layout.gameLeft}px` : '0';
+      container.style.top = staged ? `${layout.gameTop}px` : '0';
+      container.style.width = staged ? `${layout.gameWidth}px` : '';
+      container.style.height = staged ? `${layout.gameHeight}px` : '';
+      container.style.transform = 'none';
+      container.style.overflow = 'hidden';
+      container.style.zIndex = staged ? '1' : '';
+      container.style.boxShadow = staged ? '0 0 0 1px rgba(148, 205, 255, .28)' : '';
+    }
+    // Keep the Unity drawing buffer unchanged; only its CSS display box changes.
+    const canvas = document.getElementById('unity-canvas');
+    if (canvas) {
+      if (layout.canvasSizing === 'stage') {
+        canvas.style.width = `${layout.gameWidth}px`;
+        canvas.style.height = `${layout.gameHeight}px`;
+      } else if (layout.canvasSizing === 'window') {
+        // ピクセル固定だと PiP 中の reload で小窓寸法が inline に焼き付くため、
+        // viewport 単位で追従させる（PiP 中は yield CSS の !important が勝つ）。
+        canvas.style.width = '100vw';
+        canvas.style.height = '100vh';
+      } else {
+        canvas.style.width = '1280px';
+        canvas.style.height = '720px';
+      }
+      canvas.style.display = 'block';
+      canvas.style.imageRendering = staged ? 'pixelated' : '';
+    }
+    return {
+      canvasWidth: canvas?.width,
+      canvasHeight: canvas?.height,
+      cssWidth: canvas?.style.width,
+      cssHeight: canvas?.style.height,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      stageMode: staged ? layout.mode : 'fullscreen',
+      stageSidebarWidth: staged ? layout.sidebarWidth : 0,
+    };
+  }, layout);
+}
+
 async function runLocalController() {
   // Check build directory exists
   if (!fs.existsSync(BUILD_DIR)) {
@@ -2278,16 +2448,39 @@ async function runLocalController() {
   externalGameAudio.start();
   process.on('exit', () => externalGameAudio.shutdown());
 
+  // Keep the literal 'localhost' host here (not '127.0.0.1'/STATIC_BIND_ADDRESS):
+  // chrome_audio_player.mjs, main_audio_route_watchdog.mjs, screenshot_bridge.mjs
+  // and tools/soren91_iso_probe.mjs all locate this page by matching
+  // `page.url().startsWith('http://localhost:8080')`. Chromium's own
+  // happy-eyeballs handling of 'localhost' resolving to both loopback
+  // addresses is what makes navigation still reach STATIC_BIND_ADDRESS.
+  const gameOrigin = `http://localhost:${SERVE_PORT}`;
+
   // ブラウザ起動直前に読む。activate とクラッシュ再起動が接近しても、プロセス
   // 起動時の古いスナップショットで kiosk 判定しないための境界。
-  // kiosk では Playwright の viewport エミュレーションを無効化し、ページビューポートを
-  // 実ウィンドウ(1920x1080)に追従させる。yield/通常の非kioskでは従来どおり 1280x720。
+  // kiosk/app-mode では Playwright の viewport エミュレーションを無効化し、
+  // ページビューポートを実ウィンドウへ追従させる。yield app-mode はタブバー等の
+  // Chrome UI を出さず、起動引数の小矩形から yield 形状へ収束する。
   const startupYieldState = STARTUP_YIELD_WINDOWED
     ? readBroadcastYieldState(STARTUP_YIELD_STATE_FILE)
     : null;
   const startupYieldLaunch = decideYieldStartupLaunch(startupYieldState);
-  const chromeKiosk = CHROME_KIOSK_NORMAL && !startupYieldLaunch.active;
-  const chromeViewport = chromeKiosk ? null : { width: 1280, height: 720 };
+  const launchMode = decideChromeLaunchMode({
+    platform: process.platform,
+    headless: CHROME_HEADLESS,
+    kioskRequested: String(process.env.SOREN_CHROME_KIOSK || '1') !== '0',
+    yieldActive: startupYieldLaunch.active,
+    gameOrigin,
+  });
+  let yieldModeSeen = startupYieldLaunch.active;
+  const stageLayout = {
+    ...(DIRECT_OVERLAY_CONFIG.stage || {}),
+    ...decideGameStageLayout({
+      stageEnabled: DIRECT_OVERLAY_CONFIG.stage?.enabled,
+      stageLayoutKiosk: launchMode.stageLayoutKiosk,
+      fullscreenCanvasKiosk: launchMode.fullscreenCanvasKiosk,
+    }),
+  };
 
   try {
     fs.mkdirSync(path.dirname(USER_DATA_DIR), { recursive: true });
@@ -2328,7 +2521,10 @@ async function runLocalController() {
       // 通常の kiosk 配信 (macOS window capture / Linux XSHM 全画面) には影響しない。
       '--test-type',
     ];
-    if (chromeKiosk) {
+    if (launchMode.appArg) {
+      launchArgs.push(launchMode.appArg);
+    }
+    if (launchMode.kiosk) {
       launchArgs.push('--kiosk');
     }
     if (CHROME_KIOSK_NORMAL) {
@@ -2351,9 +2547,9 @@ async function runLocalController() {
         context = await withBrowserLaunchEnv(USER_DATA_DIR, launchEnv => chromium.launchPersistentContext(USER_DATA_DIR, {
           executablePath: process.env.SOREN_CHROME_EXECUTABLE_PATH || undefined,
           headless: CHROME_HEADLESS,
-          viewport: chromeViewport,
-          // viewport: null (kiosk) のとき deviceScaleFactor は指定できない
-          deviceScaleFactor: chromeViewport ? 1 : undefined,
+          viewport: launchMode.viewport,
+          // viewport: null (kiosk/app-mode) のとき deviceScaleFactor は指定できない
+          deviceScaleFactor: launchMode.deviceScaleFactor,
           // kiosk 配信では Playwright が自動追加する --enable-automation を外して
           // 「自動テスト ソフトウェアによって制御されています」帯(約52px)を消す。
           // ゲーム操作 (evaluate/mouse) は CDP 経由なので自動化フラグは不要。
@@ -2431,7 +2627,17 @@ async function runLocalController() {
     console.warn(`Failed to write CDP endpoint file: ${e.message}`);
   }
 
-  const page = context.pages()[0] || await context.newPage();
+  let page;
+  try {
+    page = launchMode.appMode
+      ? await resolveStartupPage(context, gameOrigin)
+      : (context.pages()[0] || await context.newPage());
+  } catch (err) {
+    console.error(`Failed to resolve startup page fail-closed: ${err.message}`);
+    try { await closeBrowser(); } catch {}
+    try { server.close(); } catch {}
+    throw err;
+  }
 
   // --- ブラウザ死亡時の確実・即時クリーンexit (ハング/ゾンビ根絶) ---
   // 復旧は soren_loop の inline _ensure_bridge_alive に委ねる2層設計。
@@ -2486,13 +2692,6 @@ async function runLocalController() {
 
   console.log('=== Soren Local Game Controller ===');
 
-  // Keep the literal 'localhost' host here (not '127.0.0.1'/STATIC_BIND_ADDRESS):
-  // chrome_audio_player.mjs, main_audio_route_watchdog.mjs, screenshot_bridge.mjs
-  // and tools/soren91_iso_probe.mjs all locate this page by matching
-  // `page.url().startsWith('http://localhost:8080')`. Chromium's own
-  // happy-eyeballs handling of 'localhost' resolving to both loopback
-  // addresses is what makes navigation still reach STATIC_BIND_ADDRESS.
-  const gameOrigin = `http://localhost:${SERVE_PORT}`;
   let speakerPermissionSession = null;
   const grantAudioPermissions = async () => {
     try {
@@ -2649,7 +2848,18 @@ async function runLocalController() {
 
   console.log(`Navigating to http://localhost:${SERVE_PORT}...`);
 
-  await page.goto(gameOrigin, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  try {
+    await page.goto(gameOrigin, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    if (launchMode.appMode) {
+      await reconcileStartupPagesAfterGoto(context, page, gameOrigin);
+    }
+  } catch (err) {
+    // app-mode/kiosk のどちらへも黙ってフォールバックしない。browser/server を
+    // 確実に閉じて supervisor 側の次回正常起動へ委ねる。
+    try { await closeBrowser(); } catch {}
+    try { server.close(); } catch {}
+    throw err;
+  }
 
   // ADR 0009 Blocker 2: yield 活性中に小窓起動した場合は、ページへ CSS/FPS を
   // 適用できる最初の地点で startup convergence を行う。起動時点とここの間に
@@ -2657,18 +2867,33 @@ async function runLocalController() {
   // これにより activate/deactivate 時の pip_control.ensure が新規ウィンドウを
   // まだ掴めていなくても、起動経路だけで最終形状へ収束できる。
   if (startupYieldLaunch.active) {
+    let winId = null;
+    for (let i = 0; i < 20 && !winId; i++) {
+      winId = findGameWindowId({ display: process.env.DISPLAY || ':0', cdpPort: CDP_PORT });
+      if (!winId) await page.waitForTimeout(250);
+    }
+    const currentYieldState = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE);
+    const target = decidePipTarget(currentYieldState);
+    if (target.mode === 'fullscreen' && !winId) {
+      // fullscreen 復帰先のウィンドウを特定できないまま pipExit の X11 部分だけを
+      // 省略すると、通常 kiosk 配信へ戻らない。誤った別 Chromium を掴むより、
+      // この起動を閉じて supervisor の次回通常 kiosk 起動で自己復旧させる。
+      console.error('[YIELD-STARTUP] fatal: fullscreen restore target window unresolved');
+      try { await closeBrowser(); } catch {}
+      try { server.close(); } catch {}
+      throw new Error('yield startup fullscreen restore window unresolved');
+    }
     try {
-      let winId = null;
-      for (let i = 0; i < 20 && !winId; i++) {
-        winId = findGameWindowId({ display: process.env.DISPLAY || ':0', cdpPort: CDP_PORT });
-        if (!winId) await page.waitForTimeout(250);
-      }
-      const currentYieldState = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE);
-      const target = decidePipTarget(currentYieldState);
       const convergence = target.mode === 'fullscreen'
         ? await pipExit({ page, winId, display: process.env.DISPLAY || ':0' })
         : await convergeYieldStartup({ page, winId, target, display: process.env.DISPLAY || ':0' });
       console.log(`[YIELD-STARTUP] converged target=${target.mode} win=${winId || 'unresolved'} steps=${convergence.steps.map((s) => `${s.step}:${s.ok ? 'ok' : 'fail'}`).join(',')}`);
+      if (target.mode === 'fullscreen' && convergence.steps.every((s) => s.ok)) {
+        yieldModeSeen = false;
+      }
+      if (convergence.degraded) {
+        console.warn(`[YIELD-STARTUP] degraded=hidden reason=${convergence.degraded}`);
+      }
     } catch (err) {
       console.warn(`[YIELD-STARTUP] convergence failed: ${err.message}`);
     }
@@ -2725,101 +2950,10 @@ async function runLocalController() {
     console.warn(`Failed to route Chrome audio: ${e.message}`);
   }
 
-  // Linux FFmpeg dashboardではUnityの内部描画bufferを変えず、CSS表示だけを
-  // 960x540へ縮める。残りの右320pxと上下90pxはoverlay専用stageにする。
-  // fullscreen/OBS/macOSは従来のviewport全面表示を維持する。
-  const canvasInfo = await page.evaluate(({ kiosk, stage }) => {
-    const staged = Boolean(kiosk && stage?.enabled);
-    // Hide footer
-    const footer = document.getElementById('unity-footer');
-    if (footer) footer.style.display = 'none';
-    // Hide loading bar
-    const loadingBar = document.getElementById('unity-loading-bar');
-    if (loadingBar) loadingBar.style.display = 'none';
-    // Reset body
-    document.body.style.margin = '0';
-    document.body.style.padding = '0';
-    document.body.style.overflow = 'hidden';
-    document.body.style.background = staged ? '#050914' : '';
-    document.documentElement.style.background = staged ? '#050914' : '';
-
-    const oldStage = document.getElementById(stage?.elementId || 'soren-direct-stream-stage');
-    if (oldStage) oldStage.remove();
-    if (staged) {
-      const stageElement = document.createElement('div');
-      stageElement.id = stage.elementId;
-      stageElement.setAttribute('aria-hidden', 'true');
-      Object.assign(stageElement.style, {
-        position: 'fixed',
-        inset: '0',
-        width: `${stage.outputWidth}px`,
-        height: `${stage.outputHeight}px`,
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        zIndex: '0',
-        background: '#050914',
-      });
-      const panel = (style) => {
-        const element = document.createElement('div');
-        Object.assign(element.style, { position: 'absolute', boxSizing: 'border-box', ...style });
-        stageElement.appendChild(element);
-      };
-      panel({
-        left: `${stage.sidebarLeft}px`, top: '0', width: `${stage.sidebarWidth}px`,
-        height: `${stage.outputHeight}px`,
-        background: 'linear-gradient(180deg, #07111f 0%, #030914 100%)',
-        borderLeft: '1px solid rgba(56,189,248,.28)',
-      });
-      panel({
-        left: '0', top: '0', width: `${stage.gameWidth}px`, height: `${stage.topRailHeight}px`,
-        background: 'linear-gradient(180deg, #07111f 0%, #050b15 100%)',
-        borderBottom: '1px solid rgba(56,189,248,.22)',
-      });
-      panel({
-        left: '0', top: `${stage.bottomRailTop}px`, width: `${stage.gameWidth}px`,
-        height: `${stage.bottomRailHeight}px`,
-        background: 'linear-gradient(180deg, #050b15 0%, #07111f 100%)',
-        borderTop: '1px solid rgba(56,189,248,.22)',
-      });
-      document.body.appendChild(stageElement);
-    }
-
-    // Override container — remove centering transform and place it in the stage.
-    const container = document.getElementById('unity-container');
-    if (container) {
-      container.style.position = staged ? 'fixed' : 'absolute';
-      container.style.left = staged ? `${stage.gameLeft}px` : '0';
-      container.style.top = staged ? `${stage.gameTop}px` : '0';
-      container.style.width = staged ? `${stage.gameWidth}px` : '';
-      container.style.height = staged ? `${stage.gameHeight}px` : '';
-      container.style.transform = 'none';
-      container.style.overflow = 'hidden';
-      container.style.zIndex = staged ? '1' : '';
-      container.style.boxShadow = staged ? '0 0 0 1px rgba(148, 205, 255, .28)' : '';
-    }
-    // Keep the Unity drawing buffer unchanged; only its CSS display box changes.
-    const canvas = document.getElementById('unity-canvas');
-    if (canvas) {
-      canvas.style.width = staged
-        ? `${stage.gameWidth}px`
-        : (kiosk ? (window.innerWidth + 'px') : '1280px');
-      canvas.style.height = staged
-        ? `${stage.gameHeight}px`
-        : (kiosk ? (window.innerHeight + 'px') : '720px');
-      canvas.style.display = 'block';
-      canvas.style.imageRendering = staged ? 'pixelated' : '';
-    }
-    return {
-      canvasWidth: canvas?.width,
-      canvasHeight: canvas?.height,
-      cssWidth: canvas?.style.width,
-      cssHeight: canvas?.style.height,
-      innerWidth: window.innerWidth,
-      innerHeight: window.innerHeight,
-      stageMode: staged ? stage.mode : 'fullscreen',
-      stageSidebarWidth: staged ? stage.sidebarWidth : 0,
-    };
-  }, { kiosk: chromeKiosk, stage: DIRECT_OVERLAY_CONFIG.stage });
+  // Linux FFmpeg dashboard でも yield app-mode でも、stage/canvas 形状は
+  // decideGameStageLayout が決めた layout に従う。browser 内で kiosk 状態を
+  // 再計算すると app-mode を非 kiosk と誤認して fullscreen canvas へ戻る。
+  const canvasInfo = await applyGameStageLayout(page, stageLayout);
   console.log('Canvas layout:', JSON.stringify(canvasInfo));
 
   try {
@@ -3238,6 +3372,47 @@ async function runLocalController() {
             // the new match and mask its real GAME OVER).
             gameObservation.reset();
             await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+            // Reload resets the DOM, so restore the stage/canvas layout before the
+            // bridge resumes observation. If yield is active (or was active before
+            // reload and just ended), reconcile CSS/CDP/FPS/window state too.
+            try {
+              await applyGameStageLayout(page, stageLayout);
+              const reloadYieldState = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE);
+              const reloadYieldTarget = decidePipTarget(reloadYieldState);
+              if (reloadYieldTarget.mode === 'pip' || reloadYieldTarget.mode === 'hidden') {
+                yieldModeSeen = true;
+                let reloadWinId = null;
+                for (let i = 0; i < 8 && !reloadWinId; i++) {
+                  reloadWinId = findGameWindowId({ display: process.env.DISPLAY || ':0', cdpPort: CDP_PORT });
+                  if (!reloadWinId) await page.waitForTimeout(250);
+                }
+                const reconvergence = await convergeYieldStartup({
+                  page,
+                  winId: reloadWinId,
+                  target: reloadYieldTarget,
+                  display: process.env.DISPLAY || ':0',
+                });
+                console.log(`[YIELD-STARTUP] reload reconverged target=${reloadYieldTarget.mode} win=${reloadWinId || 'unresolved'} steps=${reconvergence.steps.map((s) => `${s.step}:${s.ok ? 'ok' : 'fail'}`).join(',')}`);
+                if (reconvergence.degraded) {
+                  console.warn(`[YIELD-STARTUP] degraded=hidden reason=${reconvergence.degraded}`);
+                }
+              } else if (yieldModeSeen) {
+                let reloadWinId = null;
+                for (let i = 0; i < 8 && !reloadWinId; i++) {
+                  reloadWinId = findGameWindowId({ display: process.env.DISPLAY || ':0', cdpPort: CDP_PORT });
+                  if (!reloadWinId) await page.waitForTimeout(250);
+                }
+                const restore = await pipExit({
+                  page,
+                  winId: reloadWinId,
+                  display: process.env.DISPLAY || ':0',
+                });
+                console.log(`[YIELD-STARTUP] reload restored target=fullscreen win=${reloadWinId || 'unresolved'} steps=${restore.steps.map((s) => `${s.step}:${s.ok ? 'ok' : 'fail'}`).join(',')}`);
+                if (reloadWinId && restore.steps.every((s) => s.ok)) yieldModeSeen = false;
+              }
+            } catch (yieldErr) {
+              console.warn(`[YIELD-STARTUP] reload reconvergence failed: ${(yieldErr && yieldErr.message) || yieldErr}`);
+            }
             // Wait for Unity canvas + Bridge to re-init
             for (let i = 0; i < 60; i++) {
               const s = await getGameState(page);
