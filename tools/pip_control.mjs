@@ -27,6 +27,7 @@ import {
   pipEnter,
   pipExit,
   pipPark,
+  resolveCdpEndpoint,
   PIP_STYLE_ID,
   DEFAULT_RESTORE_RECT,
   DEFAULT_PIP_RECT,
@@ -39,14 +40,14 @@ const ROOT = path.join(HERE, '..');
 
 const CMD = process.argv[2] || 'status';
 const DISPLAY = process.env.DISPLAY || ':0';
-const CDP_PORT = parseInt(process.env.SOREN_CDP_PORT || '9222', 10);
+const CDP_ENDPOINT_FILE = path.join(ROOT, 'tmp', 'cdp_endpoint.json');
 
-function cdpEndpoint() {
+function readCdpEndpoint() {
+  let raw = null;
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(ROOT, 'tmp', 'cdp_endpoint.json'), 'utf-8'));
-    if (j.url) return j.url;
-  } catch { /* fall through */ }
-  return `http://localhost:${CDP_PORT}`;
+    raw = fs.readFileSync(CDP_ENDPOINT_FILE, 'utf-8');
+  } catch { /* fall through to env/default */ }
+  return resolveCdpEndpoint(raw, process.env);
 }
 
 function yieldStateFile() {
@@ -63,8 +64,8 @@ function restoreRect() {
   return parsed || DEFAULT_RESTORE_RECT;
 }
 
-async function connectGamePage() {
-  const browser = await chromium.connectOverCDP(cdpEndpoint(), { timeout: 8000 });
+async function connectGamePage(cdpUrl) {
+  const browser = await chromium.connectOverCDP(cdpUrl, { timeout: 8000 });
   try {
     const ctx = browser.contexts()[0];
     if (!ctx) throw new Error('no context');
@@ -79,17 +80,18 @@ async function connectGamePage() {
 }
 
 async function main() {
+  const { url: cdpUrl, port: cdpPort } = readCdpEndpoint();
   if (CMD === 'enter') {
     const rect = parsePipRect(process.argv[3] || '');
     if (!rect) {
       console.error(`pip_control: invalid rect "${process.argv[3] || ''}" (例: "320x180 @ (960,540)")`);
       process.exit(2);
     }
-    const winId = findGameWindowId({ display: DISPLAY, cdpPort: CDP_PORT });
+    const winId = findGameWindowId({ display: DISPLAY, cdpPort });
     let page = null;
     let browser = null;
     try {
-      ({ browser, page } = await connectGamePage());
+      ({ browser, page } = await connectGamePage(cdpUrl));
     } catch (err) {
       console.warn(`pip_control: CDP unavailable (${err.message}); window-only enter`);
     }
@@ -102,11 +104,11 @@ async function main() {
   if (CMD === 'exit' || CMD === 'ensure') {
     // ensure: yield 状態があるべき姿を決める。exit は無条件のフルサイズ復帰。
     const target = CMD === 'exit' ? { mode: 'fullscreen' } : decidePipTarget(readYieldState());
-    const winId = findGameWindowId({ display: DISPLAY, cdpPort: CDP_PORT });
+    const winId = findGameWindowId({ display: DISPLAY, cdpPort });
     let page = null;
     let browser = null;
     try {
-      ({ browser, page } = await connectGamePage());
+      ({ browser, page } = await connectGamePage(cdpUrl));
     } catch (err) {
       console.warn(`pip_control: CDP unavailable (${err.message}); window-only ${target.mode}`);
     }
@@ -125,10 +127,10 @@ async function main() {
 
   if (CMD === 'status') {
     const state = readYieldState();
-    const winId = findGameWindowId({ display: DISPLAY, cdpPort: CDP_PORT });
+    const winId = findGameWindowId({ display: DISPLAY, cdpPort });
     let pipCssApplied = null;
     try {
-      const { browser, page } = await connectGamePage();
+      const { browser, page } = await connectGamePage(cdpUrl);
       pipCssApplied = await page.evaluate((id) => Boolean(document.getElementById(id)), PIP_STYLE_ID);
       await browser.close().catch(() => {});
     } catch { /* CDP down */ }
