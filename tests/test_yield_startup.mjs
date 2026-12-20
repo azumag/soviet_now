@@ -96,10 +96,10 @@ test('active show yield uses the same safe launch and keeps the valid pip target
   assert.equal(decision.launchArgs.includes('--window-position=100,150'), true);
 });
 
-test('broken show rect fails closed to hidden rather than launching toward rails', () => {
+test('broken show rect fails closed to hidden rather than launching with invalid geometry', () => {
   const decision = decideYieldStartupLaunch(activeState({
     pip_mode: 'show',
-    pip_rect: '320x180@959,540',
+    pip_rect: '320x180@961,540',
   }));
   assert.equal(decision.target.mode, 'hidden');
 });
@@ -110,6 +110,12 @@ test('startup command builders share the pip park contract and safe rect constan
   assert.deepEqual(buildHiddenStartupParkCommands('99'), buildPipParkCommands('99', HIDDEN_PARK_RECT));
   const show = buildShowStartupEnterCommands('99', { w: 320, h: 180, x: 960, y: 540 });
   assert.deepEqual(show[0], { cmd: 'wmctrl', args: ['-i', '-r', '99', '-b', 'remove,above,below'] });
+  assert.equal(show[3].cmd, 'python3', 'show startup relaxes kiosk minimum size before resize');
+  assert.match(show[3].args[1], /XSetWMNormalHints/);
+  assert.deepEqual(show[4], {
+    cmd: 'xdotool',
+    args: ['windowsize', '99', '320', '180', 'windowmove', '99', '960', '540'],
+  });
   assert.deepEqual(show.at(-1), { cmd: 'wmctrl', args: ['-i', '-r', '99', '-b', 'add,above'] });
 });
 
@@ -406,6 +412,7 @@ test('show startup converges DOM first and only then moves to pip above', async 
     'pip.remove,above,below',
     'pip.remove,fullscreen',
     'pip.remove,maximized',
+    'pip.relax-min-size',
     'pip.window',
     'pip.windowmap',
     'pip.add,above',

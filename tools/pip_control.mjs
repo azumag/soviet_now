@@ -2,7 +2,6 @@
 // tools/pip_control.mjs — ADR 0009 段階 3: yield PiP の制御 CLI。
 //
 //   node tools/pip_control.mjs enter "256x144 @ (992,560)"
-//   node tools/pip_control.mjs enter default|small|320p
 //   node tools/pip_control.mjs exit
 //   node tools/pip_control.mjs ensure     # yield 状態ファイルからあるべき姿へ収束
 //   node tools/pip_control.mjs status
@@ -25,15 +24,13 @@ import {
   decidePipTarget,
   findGameWindowId,
   parsePipRect,
-  resolvePipSizeEnv,
-  resolvePipSizeOption,
+  parseRestoreRect,
   pipEnter,
   pipExit,
   pipPark,
   resolveCdpEndpoint,
   PIP_STYLE_ID,
   DEFAULT_RESTORE_RECT,
-  DEFAULT_PIP_RECT,
 } from '../lib/pip_control.mjs';
 import { readBroadcastYieldState } from '../lib/broadcast_yield.mjs';
 import { resolveYieldStateFile } from '../lib/yield_startup.mjs';
@@ -63,7 +60,7 @@ function readYieldState() {
 
 function restoreRect() {
   // 復帰先フルサイズは環境で上書き可能にする（本番 1280x720 以外の検証用）。
-  const parsed = parsePipRect(process.env.SOREN_PIP_RESTORE_RECT || '');
+  const parsed = parseRestoreRect(process.env.SOREN_PIP_RESTORE_RECT || '');
   return parsed || DEFAULT_RESTORE_RECT;
 }
 
@@ -85,16 +82,12 @@ async function connectGamePage(cdpUrl) {
 async function main() {
   const { url: cdpUrl, port: cdpPort } = readCdpEndpoint();
   if (CMD === 'enter') {
-    // 明示引数はプリセット名（default/small/320p）または WxH@(X,Y) を受理し、
-    // 不正・スロット非対応は fail-closed で終了する。無引数は SOREN_PIP_SIZE
-    // を解決し、未指定・不正値は default にフォールバックする。
-    const rawArg = process.argv[3];
-    const resolved = rawArg === undefined || rawArg === ''
-      ? resolvePipSizeEnv(process.env)
-      : resolvePipSizeOption(rawArg);
-    const rect = resolved?.rect || null;
+    // enter は具体矩形だけを受理する。プリセット名の解決は docich 側の責務で、
+    // ここへ名前や環境変数経由の暗黙既定を残さない。
+    const rawArg = process.argv[3] || '';
+    const rect = parsePipRect(rawArg);
     if (!rect) {
-      console.error(`pip_control: invalid rect "${rawArg || ''}" (例: "256x144 @ (992,560)" / small / 320p)`);
+      console.error(`pip_control: invalid rect "${rawArg}" (例: "256x144 @ (992,560)")`);
       process.exit(2);
     }
     const winId = findGameWindowId({ display: DISPLAY, cdpPort });
@@ -107,7 +100,7 @@ async function main() {
     }
     const out = await pipEnter({ page, winId, rect, display: DISPLAY });
     if (browser) await browser.close().catch(() => {});
-    console.log(JSON.stringify({ action: 'enter', rect, preset: resolved.name, winId, ...out }));
+    console.log(JSON.stringify({ action: 'enter', rect, winId, ...out }));
     return;
   }
 
@@ -155,7 +148,7 @@ async function main() {
     return;
   }
 
-  console.error('Usage: pip_control.mjs enter "<WxH @ (x,y)>"|default|small|320p | exit | ensure | status');
+  console.error('Usage: pip_control.mjs enter "<WxH @ (x,y)>" | exit | ensure | status');
   process.exit(2);
 }
 

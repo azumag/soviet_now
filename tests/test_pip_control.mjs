@@ -10,9 +10,7 @@ import {
   buildPipParkCommands,
   decidePipTarget,
   parsePipRect,
-  resolvePipSizeEnv,
-  resolvePipSizeOption,
-  resolvePipSizePreset,
+  parseRestoreRect,
   pipCropGeometry,
   pipEnter,
   pipExit,
@@ -22,116 +20,49 @@ import {
   resolvePipScale,
   PIP_HIDE_SELECTORS,
   PIP_SCALE,
-  PIP_SIZE_PRESETS,
   PIP_STYLE_ID,
   DEFAULT_PIP_RECT,
-  DEFAULT_PIP_SIZE,
   DEFAULT_RESTORE_RECT,
   HIDDEN_PARK_RECT,
 } from '../lib/pip_control.mjs';
 import { loadDirectOverlayConfig } from '../lib/direct_overlay.mjs';
 
-// ---------- parsePipRect（右端寄せ制約つき） ----------
+// ---------- parsePipRect / parseRestoreRect（汎用画面内矩形） ----------
 
-test('parsePipRect accepts the confirmed bottom-right rect forms', () => {
+test('parsePipRect accepts concrete rects anywhere inside the 1280x720 screen', () => {
   assert.deepEqual(parsePipRect('256x144@992,560'), { w: 256, h: 144, x: 992, y: 560 });
   assert.deepEqual(parsePipRect('256x144 @ (992,560)'), { w: 256, h: 144, x: 992, y: 560 });
   assert.deepEqual(parsePipRect('320x180@960,540'), { w: 320, h: 180, x: 960, y: 540 });
-  assert.deepEqual(parsePipRect('320x180 @ (960,540)'), { w: 320, h: 180, x: 960, y: 540 });
-  assert.deepEqual(parsePipRect('320x180@(960,540)'), { w: 320, h: 180, x: 960, y: 540 });
-  assert.deepEqual(parsePipRect('320x180 @ (960,0)'), { w: 320, h: 180, x: 960, y: 0 });
+  // docich の右レール外でも、画面内に収まる安全な矩形なら受理する。
+  assert.deepEqual(parsePipRect('144x81@(808,635)'), { w: 144, h: 81, x: 808, y: 635 });
+  assert.deepEqual(parsePipRect('64x36@(0,0)'), { w: 64, h: 36, x: 0, y: 0 });
+  assert.deepEqual(parsePipRect('1280x720@(0,0)'), { w: 1280, h: 720, x: 0, y: 0 });
+  assert.deepEqual(parsePipRect('568x320@(400,400)'), { w: 568, h: 320, x: 400, y: 400 },
+    'width is no longer capped to the docich right rail');
 });
 
-test('parsePipRect keeps the rect inside the right rail with margins allowed', () => {
-  // 右レール x=960..1280 内なら右端一致でなくても受理する（余白付き配置）。
-  assert.deepEqual(parsePipRect('256x144@1008,560'), { w: 256, h: 144, x: 1008, y: 560 });
-  assert.deepEqual(parsePipRect('160x100@960,620'), { w: 160, h: 100, x: 960, y: 620 });
-  assert.deepEqual(parsePipRect('256x144@992,0'), { w: 256, h: 144, x: 992, y: 0 });
-  for (const bad of ['320x180@959,540', '320x180@968,540', '320x180@0,540',
-    '256x144@1040,560', '159x144@992,560', '256x99@992,560', '320x401@960,0',
-    '256x144@992,300']) {
-    assert.equal(parsePipRect(bad), null, `must reject outside rail/band bounds: ${bad}`);
-  }
-});
-
-test('parsePipRect rejects broken/out-of-screen input fail-closed', () => {
+test('parsePipRect rejects broken, tiny, negative, or out-of-screen input fail-closed', () => {
   for (const bad of ['', 'abc', '320x180', '320x180@', 'x180@960,540', '320x180@960',
-    '0x180@960,540', '8x8@960,540', '256x144@-1,560', '256x144@992,-5',
-    '256x144@992,577', '256x144@992,300', '320x200@1060,540', null, undefined, 42]) {
+    '0x180@960,540', '8x8@960,540', '63x36@960,540', '64x35@960,540',
+    '256x144@-1,560', '256x144@992,-5', '256x144@992,577',
+    '64x36@1217,0', '64x36@0,685', null, undefined, 42]) {
     assert.equal(parsePipRect(bad), null, `must reject: ${String(bad)}`);
   }
 });
 
-// ---------- PiP サイズオプション（既定不変・小型・320p・fail-closed） ----------
+test('parseRestoreRect accepts only origin-anchored restore rectangles inside the screen', () => {
+  assert.deepEqual(parseRestoreRect('1280x720@(0,0)'), { w: 1280, h: 720, x: 0, y: 0 });
+  assert.deepEqual(parseRestoreRect('1280x720@0,0'), { w: 1280, h: 720, x: 0, y: 0 });
+  assert.deepEqual(parseRestoreRect('640x360@(0,0)'), { w: 640, h: 360, x: 0, y: 0 });
+  assert.deepEqual(parseRestoreRect('16x16@(0,0)'), { w: 16, h: 16, x: 0, y: 0 });
+});
 
-test('PiP size presets keep the default and define small/320p inside the right rail', () => {
-  assert.equal(DEFAULT_PIP_SIZE, 'default');
-  assert.deepEqual(PIP_SIZE_PRESETS.default, DEFAULT_PIP_RECT);
-  assert.deepEqual(PIP_SIZE_PRESETS.default, { w: 256, h: 144, x: 992, y: 560 });
-  // small: 右レール右端寄せ（右・下 16px 余白）。16:9 でスロット下限を満たす最小寸法。
-  assert.deepEqual(PIP_SIZE_PRESETS.small, { w: 192, h: 108, x: 1072, y: 596 });
-  // 320p: #1095 前の既定 320x180（右レール幅いっぱい、下端一致）。
-  assert.deepEqual(PIP_SIZE_PRESETS['320p'], { w: 320, h: 180, x: 960, y: 540 });
-  for (const [name, rect] of Object.entries(PIP_SIZE_PRESETS)) {
-    const parsed = parsePipRect(`${rect.w}x${rect.h}@${rect.x},${rect.y}`);
-    assert.deepEqual(parsed, rect, `${name} must satisfy the slot bounds`);
+test('parseRestoreRect rejects non-origin, tiny, broken, or out-of-screen input fail-closed', () => {
+  for (const bad of ['', 'abc', '1280x720@(1,0)', '1280x720@(0,1)',
+    '640x360@(100,100)', '15x16@(0,0)', '16x15@(0,0)', '1281x720@(0,0)',
+    '1280x721@(0,0)', '144x81@(808,635)', null, undefined, 42]) {
+    assert.equal(parseRestoreRect(bad), null, `must reject restore rect: ${String(bad)}`);
   }
-  assert.equal(parsePipRect('568x320@960,400'), null,
-    'height-320 16:9 cannot fit the 320px right rail');
-});
-
-test('resolvePipSizePreset validates names and slot geometry fail-closed', () => {
-  assert.deepEqual(resolvePipSizePreset('default'),
-    { name: 'default', rect: { w: 256, h: 144, x: 992, y: 560 } });
-  assert.deepEqual(resolvePipSizePreset(' small '),
-    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
-  assert.deepEqual(resolvePipSizePreset('320P'),
-    { name: '320p', rect: { w: 320, h: 180, x: 960, y: 540 } });
-  for (const bad of ['', '   ', 'tiny', '568p', null, undefined, 42, {}]) {
-    assert.equal(resolvePipSizePreset(bad), null, `must reject preset: ${String(bad)}`);
-  }
-});
-
-test('resolvePipSizeOption accepts presets or explicit rects and rejects invalid geometry', () => {
-  assert.deepEqual(resolvePipSizeOption('small'),
-    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
-  assert.deepEqual(resolvePipSizeOption('320x180@(960,540)'),
-    { name: 'custom', rect: { w: 320, h: 180, x: 960, y: 540 } });
-  for (const bad of [
-    '', 'garbage', '999x999@(0,0)', '568x320@(960,400)',
-    '160x90@(1120,630)', '256x144@(1030,560)', '256x144@(992,300)',
-    '320x180@959,540', '256x99@(992,560)', '256x401@(992,0)',
-    null, undefined, 42,
-  ]) {
-    assert.equal(resolvePipSizeOption(bad), null, `must reject option: ${String(bad)}`);
-  }
-});
-
-test('resolvePipSizeEnv defaults to current rect and falls back fail-closed on invalid values', () => {
-  const def = { name: 'default', rect: { w: 256, h: 144, x: 992, y: 560 } };
-  assert.deepEqual(resolvePipSizeEnv({}), def);
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '' }), def);
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: 'small' }),
-    { name: 'small', rect: { w: 192, h: 108, x: 1072, y: 596 } });
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '320p' }),
-    { name: '320p', rect: { w: 320, h: 180, x: 960, y: 540 } });
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: 'not-a-size' }), def);
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '568x320@(960,400)' }), def);
-  assert.deepEqual(resolvePipSizeEnv({ SOREN_PIP_SIZE: '320x180@(960,0)' }),
-    { name: 'custom', rect: { w: 320, h: 180, x: 960, y: 0 } });
-});
-
-test('decidePipTarget accepts resolved small/320p rects and rejects unresolved preset names in state', () => {
-  assert.deepEqual(
-    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '192x108@(1072,596)' }),
-    { mode: 'pip', rect: { w: 192, h: 108, x: 1072, y: 596 } });
-  assert.deepEqual(
-    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@(960,540)' }),
-    { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } });
-  // 状態ファイルは解決済みの実矩形のみ受理する（overlay 側検証と一致）。
-  assert.deepEqual(
-    decidePipTarget({ active: true, pip_mode: 'show', pip_rect: 'small' }),
-    { mode: 'hidden' });
 });
 
 // ---------- pipCropGeometry ----------
@@ -320,15 +251,18 @@ test('decidePipTarget is hidden for active yield without valid show rect', () =>
   assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'hidden', pip_rect: '320x180@960,540' }), { mode: 'hidden' });
   assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show' }), { mode: 'hidden' }, 'rect 欠落は fail-closed');
   assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: 'garbage' }), { mode: 'hidden' });
-  // 右端非一致の矩形も hidden に倒す（クランプ残りでコーナー映像を覆わない）
-  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@959,540' }), { mode: 'hidden' });
+  // 画面外・最小寸法未満の矩形は hidden に倒す。
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@961,540' }), { mode: 'hidden' });
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '63x180@960,540' }), { mode: 'hidden' });
 });
 
-test('decidePipTarget is pip for active yield with show and valid right-edge rect', () => {
+test('decidePipTarget is pip for active yield with show and any valid on-screen rect', () => {
   assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@960,540' }),
     { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 540 } });
   assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '320x180@(960,0)' }),
     { mode: 'pip', rect: { w: 320, h: 180, x: 960, y: 0 } });
+  assert.deepEqual(decidePipTarget({ active: true, pip_mode: 'show', pip_rect: '144x81@(808,635)' }),
+    { mode: 'pip', rect: { w: 144, h: 81, x: 808, y: 635 } });
 });
 
 // ---------- pipEnter / pipExit / pipPark with injected fakes ----------
@@ -544,12 +478,8 @@ test('apply/remove PipDom never writes inline styles (residue-free by constructi
 
 // ---------- default rect constant ----------
 
-test('DEFAULT_PIP_RECT is the confirmed bottom-right rect', () => {
+test('DEFAULT_PIP_RECT is a valid generic screen-bounded rect', () => {
   assert.deepEqual({ ...DEFAULT_PIP_RECT }, { w: 256, h: 144, x: 992, y: 560 });
-  // 右レール内に余白（左右 32px・左右端からインセット）を残して収まること
-  assert.equal(DEFAULT_PIP_RECT.x - 960, 32);
-  assert.equal(1280 - (DEFAULT_PIP_RECT.x + DEFAULT_PIP_RECT.w), 32);
-  assert.equal(720 - (DEFAULT_PIP_RECT.y + DEFAULT_PIP_RECT.h), 16);
   assert.deepEqual(parsePipRect(`${DEFAULT_PIP_RECT.w}x${DEFAULT_PIP_RECT.h}@${DEFAULT_PIP_RECT.x},${DEFAULT_PIP_RECT.y}`), { ...DEFAULT_PIP_RECT });
 });
 
@@ -803,4 +733,8 @@ test('tools/pip_control.mjs wires resolved cdpUrl and cdpPort to all commands', 
   assert.equal((src.match(/findGameWindowId\(\{ display: DISPLAY, cdpPort \}\)/g) || []).length, 3);
   assert.equal((src.match(/await connectGamePage\(cdpUrl\)/g) || []).length, 3);
   assert.equal(src.includes('cdpPort: CDP_PORT'), false, 'must not pass static env port separately');
+  assert.ok(src.includes('parsePipRect(rawArg)'), 'enter must accept only a concrete rect argument');
+  assert.equal(src.includes('resolvePipSize'), false, 'preset resolution must not live in the CLI');
+  assert.ok(src.includes("parseRestoreRect(process.env.SOREN_PIP_RESTORE_RECT || '')"),
+    'restore override must use the stricter restore parser');
 });
