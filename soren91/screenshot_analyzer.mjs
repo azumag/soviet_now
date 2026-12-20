@@ -197,6 +197,61 @@ function classifyRadius(gameRadius, maxType = 15) {
   return { type: bestType, diff: bestDiff };
 }
 
+const MERGE_FLASH_RATIO_THRESHOLD = 0.0015;
+const MERGE_FLASH_MIN_SAMPLES = 8;
+
+function luminousMergePixel(r, g, b, a) {
+  const brightness = (r + g + b) / 3;
+  return a >= 200
+    && brightness > 195
+    && r > 200
+    && g > 165
+    && b < 190
+    && r - b > 55
+    && g - b > 35;
+}
+
+/**
+ * 合体エフェクトの黄色い発光を盤面内面積比で検出する。
+ * 国旗のマットな黄色は brightness が低く、白光は b が高いため対象外。
+ */
+function detectMergeFlash(data, width, height, calibration) {
+  const board = calibration?.board;
+  if (!board || ![board.left, board.right, board.top, board.bottom].every(Number.isFinite)) {
+    return { active: false, ratio: 0, count: 0, samples: 0, maxRowRatio: 0 };
+  }
+  const step = Math.max(1, Math.round(board.width / 197));
+  const left = Math.max(0, Math.ceil(board.left + 2));
+  const right = Math.min(width, Math.floor(board.right - 2));
+  const top = Math.max(0, Math.ceil(board.top + 2));
+  const bottom = Math.min(height, Math.floor(board.bottom - 2));
+  let count = 0;
+  let samples = 0;
+  let maxRowRatio = 0;
+  for (let y = top; y < bottom; y += step) {
+    let rowCount = 0;
+    let rowSamples = 0;
+    for (let x = left; x < right; x += step) {
+      const index = (y * width + x) * 4;
+      rowSamples += 1;
+      samples += 1;
+      if (luminousMergePixel(data[index], data[index + 1], data[index + 2], data[index + 3])) {
+        rowCount += 1;
+        count += 1;
+      }
+    }
+    if (rowSamples > 0) maxRowRatio = Math.max(maxRowRatio, rowCount / rowSamples);
+  }
+  const ratio = samples > 0 ? count / samples : 0;
+  return {
+    active: count >= MERGE_FLASH_MIN_SAMPLES && ratio >= MERGE_FLASH_RATIO_THRESHOLD,
+    ratio,
+    count,
+    samples,
+    maxRowRatio,
+  };
+}
+
 /**
  * スクリーンショットからゲーム盤面を解析する
  *
@@ -237,6 +292,9 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
   // transition is unchanged); only the bounded escape reads this signal so it
   // never blind-drops onto a board that is already over.
   const lossOverlay = state === 'WAITING' ? false : detectLossOverlay(data, width, height, calibration);
+  const mergeFlash = state === 'MOVE' || state === 'DROP'
+    ? detectMergeFlash(data, width, height, calibration)
+    : { active: false, ratio: 0, count: 0, samples: 0, maxRowRatio: 0 };
 
   // The controllable piece is in the arena above the deadline, independently
   // of the three horizontal future icons in the HUD. Only its identified
@@ -316,6 +374,8 @@ export async function analyzeScreenshot(screenshotPath, calibration) {
     confidence: Math.round(confidence * 100) / 100,
     lossOverlay,
     currentDetection,
+    mergeFlash: mergeFlash.active,
+    mergeFlashRatio: Math.round(mergeFlash.ratio * 10000) / 10000,
   }, calibration);
 }
 
@@ -1551,4 +1611,4 @@ function recognizeDigitWhite(data, width, xStart, xEnd, yStart, yEnd) {
 }
 
 // Pure image primitives are exported for deterministic synthetic/replay tests.
-export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs, detectGameState };
+export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs, detectGameState, detectMergeFlash };

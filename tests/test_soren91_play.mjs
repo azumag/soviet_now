@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { decide, landingAt, simulateDrop, TYPE_RADII } from '../soren91/strategy.mjs';
-import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot, detectGameState } from '../soren91/screenshot_analyzer.mjs';
+import { TYPE_RADII as IMAGE_RADII, detectPieces, detectNextPieces, measureGarbage, analyzeScreenshot, detectGameState, detectMergeFlash } from '../soren91/screenshot_analyzer.mjs';
 import { detectCalibration } from '../soren91/calibration.mjs';
 import { DEFAULT_MAX_STALE_MS, gateObservation, maxStaleMs, usableCalibration } from '../soren91/observation_guard.mjs';
 const sharp = createRequire(new URL('../soren91/package.json', import.meta.url))('sharp');
@@ -398,6 +398,22 @@ test('image: gray UI hairline does not make a high garbage wall', () => {
   for (let x = 460; x < 790; x++) { const i = (238 * im.w + x) * 4; im.data[i] = im.data[i + 1] = im.data[i + 2] = 150; }
   assert.equal(measureGarbage(im.data, im.w, im.h, c).columns.length, 0);
 });
+test('image: luminous merge flash is separated from matte flag yellow and white light', () => {
+  const c = cal();
+  const flashImage = image();
+  disc(flashImage, 620, 500, 10, [255, 235, 120]);
+  const flash = detectMergeFlash(flashImage.data, flashImage.w, flashImage.h, c);
+  assert.equal(flash.active, true, JSON.stringify(flash));
+  assert.ok(flash.ratio >= 0.0015, JSON.stringify(flash));
+
+  const matteImage = image();
+  disc(matteImage, 620, 500, 30, [235, 190, 20]);
+  assert.equal(detectMergeFlash(matteImage.data, matteImage.w, matteImage.h, c).active, false);
+
+  const whiteImage = image();
+  disc(whiteImage, 620, 500, 30, [250, 250, 240]);
+  assert.equal(detectMergeFlash(whiteImage.data, whiteImage.w, whiteImage.h, c).active, false);
+});
 test('gate: first frame waits, second stable frame permits MOVE', () => {
   const c = cal(), b = board([piece(1)]);
   assert.equal(gateObservation(b, c, 1000).state, 'DROP');
@@ -454,6 +470,20 @@ test('Sharp decode → current/HUD/physical board → guard → real strategy co
   assert.ok(state.pieces.some(p => p.y < 0), 'the dropped Belarus remains a physical obstacle');
   assert.ok(state.pieces.every(p => p.y < 3.32), 'the controllable current is not physical occupancy');
   assert.ok(Number.isFinite(decide(state).x));
+});
+
+test('Sharp decode → luminous merge flash rejects the first frame before stability', async () => {
+  const { data, w, h, c } = await realFrame();
+  assert.equal(detectMergeFlash(data, w, h, c).active, false);
+  const flashedData = Buffer.from(data);
+  const flashed = { data: flashedData, w, h };
+  disc(flashed, (c.board.left + c.board.right) / 2, (c.board.top + c.board.bottom) / 2,
+    12, [255, 235, 120]);
+  const encoded = await sharp(flashedData, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+  const state = await analyzeScreenshot(encoded, c);
+  assert.equal(state.mergeFlash, true, JSON.stringify(state.perception));
+  assert.equal(state.state, 'DROP');
+  assert.equal(state.perception.reason, 'merge-flash');
 });
 
 test('image: half-filled neutral gray garbage still counts as a MOVE board', () => {
