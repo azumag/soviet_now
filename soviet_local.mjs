@@ -46,6 +46,7 @@ import {
   decideStartupPageAction,
   decideYieldStartupLaunch,
   isBlankStartupUrl,
+  parseViewportSpec,
   resolveYieldStateFile,
 } from './lib/yield_startup.mjs';
 
@@ -133,6 +134,10 @@ const CHROME_HEADLESS = ['1', 'true', 'yes', 'on'].includes(String(process.env.S
 // ゲームウィンドウのサイズ (WxH)。Xvfb を 1920x1080 で運用する Linux 配信では
 // SOREN_CHROME_WINDOW_SIZE=1920,1080 を .env で指定する。macOS 既定は従来どおり。
 const CHROME_WINDOW_SIZE = process.env.SOREN_CHROME_WINDOW_SIZE || '1300,800';
+// Headless / non-kiosk の Playwright viewport。WILDCARD 候補などが小さな viewport を
+// env で指定できるようにする。未指定・不正値は従来の 1280x720 へ fail-closed で戻す。
+// ゲームの内部解像度 (SOREN_GAME_INTERNAL_SIZE) には影響しない。
+const CHROME_VIEWPORT_SIZE = parseViewportSpec(process.env.SOREN_CHROME_VIEWPORT_SIZE);
 // Unity buildのcanvas描画バッファ。CSS表示サイズとは独立しており、元HTMLの
 // 320x180を1280x720へ引き伸ばすだけでは配信が粗くなる。Linux A1では
 // 576x324が画質とCPUの中間点。未指定ならbuildの元設定をそのまま使う。
@@ -2471,6 +2476,7 @@ async function runLocalController() {
     kioskRequested: String(process.env.SOREN_CHROME_KIOSK || '1') !== '0',
     yieldActive: startupYieldLaunch.active,
     gameOrigin,
+    viewportSize: CHROME_VIEWPORT_SIZE,
   });
   let yieldModeSeen = startupYieldLaunch.active;
   const stageLayout = {

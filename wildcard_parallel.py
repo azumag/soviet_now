@@ -72,6 +72,140 @@ BROWSER_ENV_ALLOWLIST = (
 )
 
 
+# WILDCARD 候補専用の表示設定。本線 (soviet_local.mjs) の既定は変えず、
+# 候補プロセスの env だけを小さく・低 fps・必要なら無音にする。
+WILDCARD_DEFAULT_VIEWPORT = (640, 360)
+WILDCARD_DEFAULT_RENDER_FPS = 15
+WILDCARD_VIEWPORT_MIN = (320, 180)
+WILDCARD_VIEWPORT_MAX = (3840, 2160)
+WILDCARD_RENDER_FPS_MIN = 15
+WILDCARD_RENDER_FPS_MAX = 60
+WILDCARD_OVERLAY_DEFAULT_WIDTH = 1920
+WILDCARD_OVERLAY_DEFAULT_HEIGHT = 1080
+WILDCARD_OVERLAY_DEFAULT_STRIP_H = 200
+WILDCARD_SPLIT_COLS = 3
+WILDCARD_SPLIT_ROWS = 2
+
+
+def parse_wildcard_viewport(raw: object) -> tuple[int, int] | None:
+    """WILDCARD 候補 viewport を fail-closed で解釈する。不正値は None。"""
+    text = str(raw or "").strip()
+    m = re.match(r"^(\d{2,5})\s*[xX,]\s*(\d{2,5})$", text)
+    if not m:
+        return None
+    try:
+        width, height = int(m.group(1)), int(m.group(2))
+    except Exception:
+        return None
+    if width < WILDCARD_VIEWPORT_MIN[0] or width > WILDCARD_VIEWPORT_MAX[0]:
+        return None
+    if height < WILDCARD_VIEWPORT_MIN[1] or height > WILDCARD_VIEWPORT_MAX[1]:
+        return None
+    return width, height
+
+
+def parse_wildcard_render_fps(raw: object) -> int:
+    """低 fps 指定を 15..60 に clamp。不正値は安全側の既定 15 へ倒す。"""
+    try:
+        value = int(str(raw).strip())
+    except Exception:
+        return WILDCARD_DEFAULT_RENDER_FPS
+    if value < WILDCARD_RENDER_FPS_MIN or value > WILDCARD_RENDER_FPS_MAX:
+        return WILDCARD_DEFAULT_RENDER_FPS
+    return value
+
+
+def parse_wildcard_audio_mute(raw: object) -> bool:
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """候補 soviet_local に渡す表示系 env を組み立てる純粋関数。
+
+    - SOREN_CHROME_VIEWPORT_SIZE: 小 viewport (未指定 640x360、不正値は既定へ)
+    - SOREN_GAME_RENDER_FPS: 低 fps (未指定 15、範囲外は 15)
+    - WILDCARD_PARALLEL_AUDIO_MUTE=1 のとき BGM/SE を off
+    内部解像度 (SOREN_GAME_INTERNAL_SIZE) は触らない。
+    """
+    source = os.environ if environ is None else environ
+    viewport = parse_wildcard_viewport(
+        source.get("WILDCARD_PARALLEL_VIEWPORT_SIZE", f"{WILDCARD_DEFAULT_VIEWPORT[0]}x{WILDCARD_DEFAULT_VIEWPORT[1]}")
+    )
+    if viewport is None:
+        viewport = WILDCARD_DEFAULT_VIEWPORT
+    fps = parse_wildcard_render_fps(source.get("WILDCARD_PARALLEL_RENDER_FPS", str(WILDCARD_DEFAULT_RENDER_FPS)))
+    out = {
+        "SOREN_CHROME_VIEWPORT_SIZE": f"{viewport[0]},{viewport[1]}",
+        "SOREN_CHROME_WINDOW_SIZE": f"{viewport[0]},{viewport[1]}",
+        "SOREN_GAME_RENDER_FPS": str(fps),
+    }
+    if parse_wildcard_audio_mute(source.get("WILDCARD_PARALLEL_AUDIO_MUTE", "0")):
+        out["SOREN_BGM_VOLUME"] = "off"
+        out["SOREN_SE_VOLUME"] = "off"
+    return out
+
+
+def compute_six_split_tiles(
+    count: int = 6,
+    overlay_width: int | None = None,
+    overlay_height: int | None = None,
+    strip_h: int | None = None,
+    cols: int = WILDCARD_SPLIT_COLS,
+    rows: int = WILDCARD_SPLIT_ROWS,
+) -> list[dict[str, int]]:
+    """6分割 (3x2) のタイル矩形を返す純粋関数。
+
+    現行の direct FFmpeg overlay 契約では候補 Chrome は headless で、OBS の
+    window-capture タイル合成は #993 で撤去済み。ここでは将来の合成・観測用に
+    1920x1080 キャンバス上の決定論的な矩形だけを計算する (描画はしない)。
+    """
+    try:
+        width = int(overlay_width) if overlay_width is not None else _int(
+            os.environ.get("WILDCARD_PARALLEL_OVERLAY_WIDTH"), WILDCARD_OVERLAY_DEFAULT_WIDTH
+        )
+        height = int(overlay_height) if overlay_height is not None else _int(
+            os.environ.get("WILDCARD_PARALLEL_OVERLAY_HEIGHT"), WILDCARD_OVERLAY_DEFAULT_HEIGHT
+        )
+        strip = int(strip_h) if strip_h is not None else _int(
+            os.environ.get("WILDCARD_PARALLEL_OVERLAY_STRIP_H"), WILDCARD_OVERLAY_DEFAULT_STRIP_H
+        )
+    except Exception:
+        width, height, strip = (
+            WILDCARD_OVERLAY_DEFAULT_WIDTH,
+            WILDCARD_OVERLAY_DEFAULT_HEIGHT,
+            WILDCARD_OVERLAY_DEFAULT_STRIP_H,
+        )
+    if width <= 0 or height <= 0 or strip < 0 or strip >= height or cols <= 0 or rows <= 0:
+        width, height, strip = (
+            WILDCARD_OVERLAY_DEFAULT_WIDTH,
+            WILDCARD_OVERLAY_DEFAULT_HEIGHT,
+            WILDCARD_OVERLAY_DEFAULT_STRIP_H,
+        )
+        cols, rows = WILDCARD_SPLIT_COLS, WILDCARD_SPLIT_ROWS
+    try:
+        n = int(count)
+    except Exception:
+        n = 1
+    n = max(1, min(cols * rows, n))
+    area_h = height - strip
+    cell_w = width // cols
+    cell_h = area_h // rows
+    tiles = []
+    for i in range(n):
+        col = i % cols
+        row = i // cols
+        tiles.append({
+            "index": i,
+            "col": col,
+            "row": row,
+            "x": col * cell_w,
+            "y": strip + row * cell_h,
+            "w": cell_w,
+            "h": cell_h,
+        })
+    return tiles
+
+
 def _browser_base_env() -> dict[str, str]:
     """candidate Chrome / strategy_runner.py起動用のベース環境を返す
     (env -i相当 + allowlist)。
@@ -1781,6 +1915,12 @@ ul {{
 </body>
 </html>
 """
+    split_count = min(WILDCARD_SPLIT_COLS * WILDCARD_SPLIT_ROWS, max(jobs or len(pcells), 1))
+    payload["split"] = {
+        "mode": "status_strip",
+        "cells": pcell_cols,
+        "tiles": compute_six_split_tiles(split_count, strip_h=strip_h),
+    }
     atomic_json(status_path, payload)
     html_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".wildcard_parallel.", suffix=".html", dir=str(html_path.parent))
@@ -3083,6 +3223,8 @@ def evaluate_real(
             "SOREN_SE_VOLUME": os.environ.get("WILDCARD_PARALLEL_SE_VOLUME", "1.5"),
         }
     )
+    # 候補専用の小 viewport / 低 fps / 無音。本線の既定は変えない。
+    env.update(wildcard_candidate_display_env())
     if chrome_app_path:
         env["SOREN_CHROME_APP_PATH"] = chrome_app_path
     if chrome_executable_path:
