@@ -539,6 +539,13 @@ test('overlay installers tag created iframes with the PiP hide surface class', a
     assert.ok(inlineMatch, 'inline broadcast installer must assign the PiP hide class right after the id');
   }
 
+  // legacy TwiCa 経路（reconcileLegacyFrame）も同じクラスを付ける。
+  {
+    const legacy = fs.readFileSync(path.resolve(import.meta.dirname, '../lib/twica_legacy_owner.mjs'), 'utf8');
+    const m = legacy.match(/frame\.id = id;\n(?:.*\n){0,3}\s*frame\.className = 'soren-direct-overlay-surface';/);
+    assert.ok(m, 'legacy TwiCa frame must carry the PiP hide class');
+  }
+
   // PIP_HIDE_SELECTORS 側に収束クラスがあること（既存契約の再確認）。
   assert.ok(PIP_HIDE_SELECTORS.includes('.soren-direct-overlay-surface'));
 });
