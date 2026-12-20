@@ -29,26 +29,30 @@ import { loadDirectOverlayConfig } from '../lib/direct_overlay.mjs';
 // ---------- parsePipRect（右端寄せ制約つき） ----------
 
 test('parsePipRect accepts the confirmed bottom-right rect forms', () => {
+  assert.deepEqual(parsePipRect('256x144@992,560'), { w: 256, h: 144, x: 992, y: 560 });
+  assert.deepEqual(parsePipRect('256x144 @ (992,560)'), { w: 256, h: 144, x: 992, y: 560 });
   assert.deepEqual(parsePipRect('320x180@960,540'), { w: 320, h: 180, x: 960, y: 540 });
   assert.deepEqual(parsePipRect('320x180 @ (960,540)'), { w: 320, h: 180, x: 960, y: 540 });
   assert.deepEqual(parsePipRect('320x180@(960,540)'), { w: 320, h: 180, x: 960, y: 540 });
   assert.deepEqual(parsePipRect('320x180 @ (960,0)'), { w: 320, h: 180, x: 960, y: 0 });
 });
 
-test('parsePipRect enforces the right-edge constraint (x + width == 1280)', () => {
-  // kiosk 最小幅 500px クランプで余り幅が画面右外へ逃げるのは右端一致のときだけ。
-  for (const bad of ['320x180@959,540', '300x180@960,540', '320x180@0,540',
-    '240x135@968,38', '320x180@961,540']) {
-    assert.equal(parsePipRect(bad), null, `must reject non-right-edge: ${bad}`);
+test('parsePipRect keeps the rect inside the right rail with margins allowed', () => {
+  // 右レール x=960..1280 内なら右端一致でなくても受理する（余白付き配置）。
+  assert.deepEqual(parsePipRect('256x144@1008,560'), { w: 256, h: 144, x: 1008, y: 560 });
+  assert.deepEqual(parsePipRect('160x100@960,620'), { w: 160, h: 100, x: 960, y: 620 });
+  assert.deepEqual(parsePipRect('256x144@992,0'), { w: 256, h: 144, x: 992, y: 0 });
+  for (const bad of ['320x180@959,540', '320x180@968,540', '320x180@0,540',
+    '256x144@1040,560', '159x144@992,560', '256x99@992,560', '320x401@960,0',
+    '256x144@992,300']) {
+    assert.equal(parsePipRect(bad), null, `must reject outside rail/band bounds: ${bad}`);
   }
-  // 右端一致で幅が違っても受理する（320 以外の幅も契約上は許容）
-  assert.deepEqual(parsePipRect('400x180@880,540'), { w: 400, h: 180, x: 880, y: 540 });
 });
 
 test('parsePipRect rejects broken/out-of-screen input fail-closed', () => {
   for (const bad of ['', 'abc', '320x180', '320x180@', 'x180@960,540', '320x180@960',
-    '0x180@960,540', '8x8@960,540', '320x180@-1,540', '320x180@960,-5',
-    '320x180@960,541', '320x200@960,540', null, undefined, 42]) {
+    '0x180@960,540', '8x8@960,540', '256x144@-1,560', '256x144@992,-5',
+    '256x144@992,577', '256x144@992,300', '320x200@1060,540', null, undefined, 42]) {
     assert.equal(parsePipRect(bad), null, `must reject: ${String(bad)}`);
   }
 });
@@ -152,15 +156,18 @@ test('loadDirectOverlayConfig surface iframe ids all match the overlay hide sele
 
 test('buildPipEnterCommands resets z-order, chains size+move, then adds above', () => {
   const cmds = buildPipEnterCommands('12345', { w: 320, h: 180, x: 960, y: 540 });
-  assert.equal(cmds.length, 4);
+  assert.equal(cmds.length, 5);
   assert.deepEqual(cmds[0], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,above,below'] });
   assert.deepEqual(cmds[1], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'remove,fullscreen'] });
+  assert.equal(cmds[2].cmd, 'python3');
+  assert.equal(cmds[2].args.at(-1), '12345');
+  assert.match(cmds[2].args.at(-2), /XSetWMNormalHints/);
   // 確定シーケンス: windowsize → windowmove を1回の xdotool で連鎖する
-  assert.deepEqual(cmds[2], {
+  assert.deepEqual(cmds[3], {
     cmd: 'xdotool',
     args: ['windowsize', '12345', '320', '180', 'windowmove', '12345', '960', '540'],
   });
-  assert.deepEqual(cmds[3], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
+  assert.deepEqual(cmds[4], { cmd: 'wmctrl', args: ['-i', '-r', '12345', '-b', 'add,above'] });
 });
 
 test('buildPipExitCommands resets z-order, converges move→size, then re-adds fullscreen', () => {
@@ -277,8 +284,9 @@ test('pipEnter follows the confirmed sequence order', async () => {
   // X11 側: remove,above,below → remove,fullscreen → 連鎖 size+move → add,above
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above,below' });
   assert.deepEqual(ran[1], { cmd: 'wmctrl', args: '-i -r 99 -b remove,fullscreen' });
-  assert.deepEqual(ran[2], { cmd: 'xdotool', args: 'windowsize 99 320 180 windowmove 99 960 540' });
-  assert.deepEqual(ran[3], { cmd: 'wmctrl', args: '-i -r 99 -b add,above' });
+  assert.equal(ran[2].cmd, 'python3');
+  assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowsize 99 320 180 windowmove 99 960 540' });
+  assert.deepEqual(ran[4], { cmd: 'wmctrl', args: '-i -r 99 -b add,above' });
 
   // CDP override は CSS 注入より先（確定シーケンス 3→4）
   const cdpIdx = out.steps.findIndex((s) => s.step === 'cdp.setDeviceMetricsOverride');
@@ -291,7 +299,7 @@ test('pipEnter follows the confirmed sequence order', async () => {
   // 全体順序: window ops → cdp → css → fps.set → above
   const order = out.steps.map((s) => s.step);
   assert.deepEqual(order, [
-    'remove,above,below', 'remove,fullscreen', 'windowsize+windowmove',
+    'remove,above,below', 'remove,fullscreen', 'relax-min-size', 'windowsize+windowmove',
     'cdp.setDeviceMetricsOverride', 'css.apply', 'fps.set', 'add,above',
   ]);
   assert.ok(out.steps.every((s) => s.ok));
@@ -303,7 +311,7 @@ test('pipEnter continues remaining steps when one fails', async () => {
   const xsh = (cmd, args) => { ran.push({ cmd }); return ''; };
   const out = await pipEnter({ page, winId: '99', rect: { w: 320, h: 180, x: 960, y: 540 }, xsh });
   assert.equal(out.steps.find((s) => s.step === 'css.apply').ok, false);
-  assert.equal(ran.length, 4, 'all four window ops must still run when CDP/CSS fail');
+  assert.equal(ran.length, 5, 'all five window ops must still run when CDP/CSS fail');
 });
 
 test('pipExit pairs CSS removal with CDP clear before window restore', async () => {
@@ -460,9 +468,12 @@ test('apply/remove PipDom never writes inline styles (residue-free by constructi
 // ---------- default rect constant ----------
 
 test('DEFAULT_PIP_RECT is the confirmed bottom-right rect', () => {
-  assert.deepEqual({ ...DEFAULT_PIP_RECT }, { w: 320, h: 180, x: 960, y: 540 });
-  // 右端寄せ制約を既定自身が満たすこと
-  assert.equal(DEFAULT_PIP_RECT.x + DEFAULT_PIP_RECT.w, 1280);
+  assert.deepEqual({ ...DEFAULT_PIP_RECT }, { w: 256, h: 144, x: 992, y: 560 });
+  // 右レール内に余白（左右 32px・左右端からインセット）を残して収まること
+  assert.equal(DEFAULT_PIP_RECT.x - 960, 32);
+  assert.equal(1280 - (DEFAULT_PIP_RECT.x + DEFAULT_PIP_RECT.w), 32);
+  assert.equal(720 - (DEFAULT_PIP_RECT.y + DEFAULT_PIP_RECT.h), 16);
+  assert.deepEqual(parsePipRect(`${DEFAULT_PIP_RECT.w}x${DEFAULT_PIP_RECT.h}@${DEFAULT_PIP_RECT.x},${DEFAULT_PIP_RECT.y}`), { ...DEFAULT_PIP_RECT });
 });
 
 test('browser roundtrip: crop applies over production-like inline layout and restores exactly', async (t) => {
