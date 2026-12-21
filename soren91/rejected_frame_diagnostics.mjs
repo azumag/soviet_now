@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 
 export const MAX_REJECTED_FRAMES_PER_SESSION = 3;
 export const MAX_REJECTED_FRAME_BYTES = 8 * 1024 * 1024;
-const ELIGIBLE_REASONS = new Set(['non-move', 'unknown-current', 'confirm-frame']);
+const ELIGIBLE_REASONS = new Set(['non-move', 'unknown-current', 'confirm-frame', 'merge-flash']);
 const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const RUN_DIR_RE = /^run_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const FRAME_DIR_RE = /^frame_(\d{2})$/;
