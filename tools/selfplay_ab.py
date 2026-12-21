@@ -81,14 +81,17 @@ def game_metrics(archive):
         post_turns = len(rs) - t14_idx
     else:
         post_turns = 0
+    # match_end は strategy_hash/settle/analyzer_modes を持たないので末尾ターン行から読む。
+    turn_rows = [r for r in rs if r.get("record_kind") != "match_end"]
+    last_turn = turn_rows[-1] if turn_rows else {}
     pc = {r.get("turn"): r.get("piece_count") for r in rs}
     return {"turns": turn_count, "merges_per_turn": round(merges / max(1, turn_count), 4), "multi_merge_turns": multi,
             "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
             "post_t14_turns": post_turns,
             "post_t14_merges_per_turn": round(post_merges / max(1, post_turns), 4) if t14_idx is not None else None,
             "post_t14_multi_merge_turns": post_multi if t14_idx is not None else None,
-            "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")), "history_hash": rs[-1].get("strategy_hash"),
-            "settle_required": (rs[-1].get("settle") or {}).get("required"), "analyzer_modes": rs[-1].get("analyzer_modes")}
+            "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")), "history_hash": last_turn.get("strategy_hash"),
+            "settle_required": (last_turn.get("settle") or {}).get("required"), "analyzer_modes": last_turn.get("analyzer_modes")}
 
 
 def slot_worker(slot, args, session, arms, hashes, env_base, results):

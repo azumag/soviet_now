@@ -90,3 +90,17 @@ def test_final_move_counted_via_match_end(tmp_path):
     assert m["turns"] == 3  # match_end はターンに数えない
     # 最終手の併合 (投下+1・併合-1で 3 -> 3 横ばい) が merges_per_turn に入る
     assert m["merges_per_turn"] == round(1 / 3, 4)
+
+
+def test_history_hash_read_from_turn_row_not_match_end(tmp_path):
+    rows = []
+    for turn in range(1, 4):
+        rows.append(_row(turn, turn, [1] * turn))
+    rows.append({
+        "record_kind": "match_end",
+        "turn": 3,
+        "piece_count": 3,
+        "state_snapshot": {"pieces": [{"type": 1}]},
+    })
+    m = game_metrics(_write_archive(tmp_path, rows))
+    assert m["history_hash"] == "hash"
