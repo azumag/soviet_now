@@ -70,3 +70,23 @@ def test_post_t14_multi_merge_counted(tmp_path):
     m = game_metrics(_write_archive(tmp_path, rows))
     assert m["post_t14_multi_merge_turns"] == 1
     assert m["post_t14_merges_per_turn"] == round(4 / 3, 4)
+
+
+def test_final_move_counted_via_match_end(tmp_path):
+    # 最終手の結果盤面は match_end にしか残らない (soviet_now#943)。
+    # 最終手で初めて t14 ができる試合は到達扱い、その併合も数える。
+    rows = []
+    for turn in range(1, 4):
+        rows.append(_row(turn, turn, [13, 1]))
+    rows.append({
+        "record_kind": "match_end",
+        "turn": 3,
+        "piece_count": 3,
+        "state_snapshot": {"pieces": [{"type": 14}, {"type": 1}, {"type": 1}]},
+        "strategy_hash": "hash",
+    })
+    m = game_metrics(_write_archive(tmp_path, rows))
+    assert m["t14"] == 1
+    assert m["turns"] == 3  # match_end はターンに数えない
+    # 最終手の併合 (投下+1・併合-1で 3 -> 3 横ばい) が merges_per_turn に入る
+    assert m["merges_per_turn"] == round(1 / 3, 4)

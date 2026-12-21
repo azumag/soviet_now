@@ -44,14 +44,16 @@ def game_metrics(archive):
                 except Exception:
                     pass
                 else:
-                    # soviet_now#943: 最終盤面フラッシュはターンではない。
-                    if isinstance(row, dict) and row.get("record_kind") == "match_end":
-                        continue
-                    rs.append(row)
+                    if isinstance(row, dict):
+                        rs.append(row)
     except Exception:
         return {}
     if not rs:
         return {}
+    # soviet_now#943: 最終手の結果盤面は match_end レコードにしか残らない。
+    # match_end はターンではないので turns には数えないが、最終手の併合と
+    # max_type (最終手で初めて t14/t15 ができる場合を含む) の計測には含める。
+    turn_count = sum(1 for r in rs if r.get("record_kind") != "match_end")
     merges = multi = 0
     for i in range(1, len(rs)):
         m = 1 - ((rs[i].get("piece_count") or 0) - (rs[i - 1].get("piece_count") or 0))
@@ -80,7 +82,7 @@ def game_metrics(archive):
     else:
         post_turns = 0
     pc = {r.get("turn"): r.get("piece_count") for r in rs}
-    return {"turns": len(rs), "merges_per_turn": round(merges / max(1, len(rs)), 4), "multi_merge_turns": multi,
+    return {"turns": turn_count, "merges_per_turn": round(merges / max(1, turn_count), 4), "multi_merge_turns": multi,
             "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
             "post_t14_turns": post_turns,
             "post_t14_merges_per_turn": round(post_merges / max(1, post_turns), 4) if t14_idx is not None else None,
