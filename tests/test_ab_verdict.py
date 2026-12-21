@@ -402,6 +402,34 @@ class MptPrimaryTests(unittest.TestCase):
         self.assertLess(sp["A"]["n"], 6)
         self.assertIsNotNone(sp["diff"])
 
+    def test_post_t14_survival_derived_from_existing_fields(self):
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            for row in built[-4:]:
+                # t14 到達済みの試合だけ生存が定義できる。B は A より長生き。
+                row["first_turn_t14"] = 50
+                row["turns"] = 90 if row["arm"] == "A" else 120
+        r = ab_verdict.evaluate(MANIFEST, built)
+        ss = r["secondary_post_t14_survival"]
+        self.assertAlmostEqual(ss["A"]["mean"], 40.0, places=3)
+        self.assertAlmostEqual(ss["B"]["mean"], 70.0, places=3)
+        self.assertAlmostEqual(ss["diff"], 30.0, places=3)
+        self.assertEqual(ss["A"]["n"], 6)
+
+    def test_post_t14_survival_missing_games_excluded(self):
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            for row in built[-4:]:
+                row["turns"] = 100
+                # t14 未到達 (None) の試合は欠測として件数だけ減る。
+                row["first_turn_t14"] = None if row.get("idx", 0) % 2 else 50
+        r = ab_verdict.evaluate(MANIFEST, built)
+        ss = r["secondary_post_t14_survival"]
+        self.assertLess(ss["A"]["n"], 6)
+        self.assertIsNotNone(ss["diff"])
+
     def test_mpt_rows_missing_metric_are_excluded_from_blocks(self):
         m = json.loads(json.dumps(MANIFEST))
         m["preregistration"]["rule"]["primary"] = "merges_per_turn"

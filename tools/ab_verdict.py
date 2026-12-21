@@ -263,6 +263,21 @@ def evaluate(manifest, rows):
     secondary_post = {"A": post["A"], "B": post["B"], "diff": (
         post["B"]["mean"] - post["A"]["mean"]
         if post["A"]["mean"] is not None and post["B"]["mean"] is not None else None)}
+    # soviet_now#1073 (2026-12-21 量検証): 転換は post-t14 総マージ量
+    # (生存 x 効率) の関数で、生存 60+ でも効率が低ければ 0/8 と転換しない。
+    # 生存時間は first_turn_t14 と turns から導出できるため収集変更不要で、
+    # 効率 (post_t14_merges_per_turn) が上がっても生存が伸びなければ量は
+    # 増えない——両方を別々に観測する必要がある。選択集団なので判定には使わない。
+    surv = {}
+    for arm in ("A", "B"):
+        vals = [r["turns"] - r["first_turn_t14"] for r in arms[arm]
+                if isinstance(r.get("turns"), (int, float)) and not isinstance(r.get("turns"), bool)
+                and isinstance(r.get("first_turn_t14"), (int, float))
+                and not isinstance(r.get("first_turn_t14"), bool)]
+        surv[arm] = {"mean": st.mean(vals) if vals else None, "n": len(vals)}
+    secondary_survival = {"A": surv["A"], "B": surv["B"], "diff": (
+        surv["B"]["mean"] - surv["A"]["mean"]
+        if surv["A"]["mean"] is not None and surv["B"]["mean"] is not None else None)}
     return {
         "verdict": verdict, "reason": why, "rule": R,
         "k": k, "n": n, "primary_mean": mean, "primary_se": se,
@@ -279,6 +294,7 @@ def evaluate(manifest, rows):
         "soviet_created": soviet,
         "secondary_merges_per_turn": secondary,
         "secondary_post_t14_merges_per_turn": secondary_post,
+        "secondary_post_t14_survival": secondary_survival,
         "excluded": {"malformed": malformed, "tainted": tainted, "duplicate_idx": dropped_dup},
     }
 
@@ -320,6 +336,11 @@ def main():
         print("  [副次] post_t14_merges_per_turn A %s (n=%d) B %s (n=%d) diff %+.4f (選択集団・判定不使用)"
               % ("%.4f" % spost["A"]["mean"], spost["A"]["n"],
                  "%.4f" % spost["B"]["mean"], spost["B"]["n"], spost["diff"]))
+    ssurv = out.get("secondary_post_t14_survival")
+    if ssurv and ssurv.get("diff") is not None:
+        print("  [副次] post_t14_survival A %s (n=%d) B %s (n=%d) diff %+.2f turns (選択集団・判定不使用)"
+              % ("%.1f" % ssurv["A"]["mean"], ssurv["A"]["n"],
+                 "%.1f" % ssurv["B"]["mean"], ssurv["B"]["n"], ssurv["diff"]))
     print("  VERDICT: %s (%s)" % (out["verdict"], out["reason"]))
 
 
