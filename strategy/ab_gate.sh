@@ -96,6 +96,11 @@ _ab_gate_emit_candidate() {
 	local hd="$1" base="$2" gnum="${3:-}" scores="${4:-}" cand tmpd
 	AB_GATE_EMIT_FAILURE_CODE=""
 	[ -f "$hd/strategy.py.staging" ] || { log "[AB-GATE] harvest に strategy.py.staging がない"; return 1; }
+	if _ab_gate_candidate_pending; then
+		log "[AB-GATE] candidate slot 占有中 → 改善候補は上書きしない"
+		AB_GATE_EMIT_FAILURE_CODE="candidate_slot_occupied"
+		return 1
+	fi
 	cand=$(_ab_hash "$hd/strategy.py.staging")
 	if [ -z "$cand" ] || [ "$cand" = "$base" ]; then
 		log "[AB-GATE] candidate hash が空か base と同一 (${cand:0:12}) → 出力しない"
@@ -712,6 +717,11 @@ _ab_repo_queue_state_file() {
 # 妨げない。
 _ab_repo_queue_prepare() {
 	[ -f tools/ab_repo_queue.py ] || return 0
+	# 改善ジョブ実行中に slot を占有すると、その候補 emit と衝突する。
+	# 開始直列化と同じ状態判定で先に defer し、残る narrow race は slot 占有 guard が止める。
+	if command -v _improve_spawn_state_blocks_start >/dev/null 2>&1 && _improve_spawn_state_blocks_start; then
+		return 0
+	fi
 	local out rc
 	out=$(python3 tools/ab_repo_queue.py prepare \
 		--repo-root . \

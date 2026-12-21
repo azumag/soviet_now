@@ -64,6 +64,22 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 ng() { fail=$((fail+1)); echo "FAIL: $*"; }
 
+# 改善ジョブ実行中は repo manifest を slot へ入れず、emit 競合を作らない。
+_improve_spawn_state_blocks_start() { return 0; }
+_ab_gate_before_game
+[ ! -d tmp/state/ab_candidate ] && [ ! -f tmp/state/ab_state.json ] && ok || ng "repo scan must defer while improvement is running"
+_improve_spawn_state_blocks_start() { return 1; }
+
+# scanner が入れた repo candidate を改善候補で上書きしない。また repo candidate を
+# 改善ジョブの成果と誤認しない (failed_no_apply retry batch 保護)。
+python3 tools/ab_repo_queue.py prepare --repo-root . --experiments-dir experiments --state-file tmp/state/ab_repo_queue.json --candidate-dir tmp/state/ab_candidate --history-file tmp/history/ab_history.jsonl --strategy-file strategy.py >/dev/null
+[ -d tmp/state/ab_candidate ] && ok || ng "direct repo scan must emit candidate"
+_ab_gate_candidate_ready_since 0 "$A" && ng "repo candidate must not count as improvement output" || ok
+mkdir -p harvest
+cp strategy.py harvest/strategy.py.staging
+_ab_gate_emit_candidate harvest "$A" >/dev/null 2>&1 && ng "improvement candidate must not overwrite repo candidate" || ok
+[ "$(_ab_meta_get repo_experiment_id)" = "repo_queue_gate_test" ] && ok || ng "repo candidate must remain in slot"
+
 _ab_gate_before_game
 [ -f tmp/state/ab_state.json ] && ok || ng "reviewed manifest must start through existing gate"
 [ "$(_ab_state_get b_hash)" = "$B" ] && ok || ng "active B hash"
