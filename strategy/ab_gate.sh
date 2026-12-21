@@ -147,6 +147,9 @@ PY
 _ab_gate_candidate_ready_since() {
 	local since="${1:-0}" root_hash="$2" created base
 	_ab_gate_candidate_pending || return 1
+	# repo manifest 由来の候補は改善ジョブの成果ではない。改善ジョブが
+	# candidate を出せず終わったとき、これを成功証拠にすると retry batch が消える。
+	[ -z "$(_ab_meta_get repo_experiment_id)" ] || return 1
 	created=$(_ab_meta_get created_at)
 	base=$(_ab_meta_get base_hash)
 	[ -n "$created" ] && [ "$created" -ge "${since:-0}" ] 2>/dev/null || return 1
