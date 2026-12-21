@@ -43,6 +43,7 @@ manifest = {
     "sha256": {"candidates/strategy_test_candidate.py": sha},
 }
 Path("experiments/test.json").write_text(json.dumps(manifest), encoding="utf-8")
+Path("experiments/test.json.saved").write_text(json.dumps(manifest), encoding="utf-8")
 Path("expected_hashes").write_text(base + " " + cand, encoding="utf-8")
 PY
 cat > .env <<'EOF'
@@ -63,6 +64,26 @@ source "$ROOT/strategy/ab_gate.sh"
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
 ng() { fail=$((fail+1)); echo "FAIL: $*"; }
+
+# 保留中に automation opt-in が取り下げられた manifest は開始しない。
+python3 tools/ab_repo_queue.py prepare --repo-root . --experiments-dir experiments --state-file tmp/state/ab_repo_queue.json --candidate-dir tmp/state/ab_candidate --history-file tmp/history/ab_history.jsonl --strategy-file strategy.py >/dev/null
+python3 - <<'PY'
+import json
+p="experiments/test.json"
+d=json.load(open(p))
+d["automation"]["auto_start"]=False
+open(p,"w").write(json.dumps(d))
+PY
+_ab_gate_before_game
+[ ! -d tmp/state/ab_candidate ] && [ ! -f tmp/state/ab_state.json ] && ok || ng "withdrawn manifest must not start"
+python3 - <<'PY' || ng "withdrawn manifest must become terminal queue failure"
+import json
+entry=json.load(open("tmp/state/ab_repo_queue.json"))["experiments"]["repo_queue_gate_test"]
+assert entry["status"] == "failed", entry
+assert entry["reason"] == "manifest_withdrawn", entry
+PY
+cp experiments/test.json.saved experiments/test.json
+rm -f tmp/state/ab_repo_queue.json
 
 # 改善ジョブ実行中は repo manifest を slot へ入れず、emit 競合を作らない。
 _improve_spawn_state_blocks_start() { return 0; }

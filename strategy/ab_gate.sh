@@ -753,6 +753,56 @@ _ab_repo_queue_mark_candidate() {
 	return 0
 }
 
+# 予想確定待ち等で保留されている間に manifest が取り下げ・改変されていないか、
+# 開始直前に不変条件だけを再検証する。semantic lint は emit 時に済んでいる。
+_ab_repo_queue_manifest_current() {
+	[ -f "$AB_CANDIDATE_DIR/meta.json" ] || return 0
+	python3 - "$AB_CANDIDATE_DIR/meta.json" <<'PY' >/dev/null 2>&1
+import hashlib
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    meta = json.load(fh)
+if not meta.get("repo_experiment_id"):
+    raise SystemExit(0)
+path = meta.get("repo_manifest_path") or ""
+if not path or path.startswith("/") or ".." in path.split("/"):
+    raise SystemExit(1)
+try:
+    raw = open(path, "rb").read()
+    manifest = json.loads(raw.decode("utf-8"))
+except Exception:
+    raise SystemExit(1)
+if hashlib.sha256(raw).hexdigest() != meta.get("repo_manifest_sha256"):
+    raise SystemExit(1)
+automation = manifest.get("automation") or {}
+if automation.get("schema_version") != 1 or automation.get("auto_start") is not True:
+    raise SystemExit(1)
+arms = manifest.get("arms") or {}
+if (arms.get("A") or {}).get("decide_hash") != meta.get("base_hash"):
+    raise SystemExit(1)
+arm_b = arms.get("B") or {}
+if arm_b.get("decide_hash") != meta.get("cand_hash"):
+    raise SystemExit(1)
+candidate_file = arm_b.get("candidate_file") or ""
+if (manifest.get("sha256") or {}).get(candidate_file) != meta.get("repo_candidate_sha256"):
+    raise SystemExit(1)
+if manifest.get("pattern") != meta.get("repo_pattern"):
+    raise SystemExit(1)
+rule = ((manifest.get("preregistration") or {}).get("rule") or {})
+if rule.get("primary") != meta.get("repo_primary"):
+    raise SystemExit(1)
+PY
+}
+
+_ab_repo_queue_discard_withdrawn() {
+	log "[AB-REPO-QUEUE] manifest取り下げ/改変 → 候補を破棄"
+	_ab_repo_queue_mark_candidate failed manifest_withdrawn
+	mkdir -p "$AB_HISTORY_DIR"
+	mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_withdrawn_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+}
+
 # 境界 (play_one_game 冒頭): 候補があれば A/B を開始する。
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
@@ -766,6 +816,10 @@ _ab_gate_before_game() {
 		_ab_repo_queue_prepare || true
 	fi
 	_ab_gate_candidate_pending || return 0
+	if ! _ab_repo_queue_manifest_current; then
+		_ab_repo_queue_discard_withdrawn
+		return 0
+	fi
 	local base root cand
 	base=$(_ab_meta_get base_hash)
 	cand=$(_ab_meta_get cand_hash)
