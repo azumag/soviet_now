@@ -8,6 +8,7 @@ import {
   buildPipEnterCommands,
   buildPipExitCommands,
   buildPipParkCommands,
+  clearMetricsOverride,
   decidePipTarget,
   parsePipRect,
   parseRestoreRect,
@@ -334,13 +335,53 @@ test('pipExit pairs CSS removal with CDP clear before window restore', async () 
   // 必須ペア: css.remove と cdp.clearDeviceMetricsOverride が先頭ペアで揃い、
   // yield FPS 制限の復元（fps.restore）が teardown 内で続く
   assert.deepEqual(order.slice(0, 3), ['css.remove', 'cdp.clearDeviceMetricsOverride', 'fps.restore']);
-  assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
+  // 別セッションの残留 override を消すため、復帰寸法を同じセッションへ
+  // 張り直してから clear する。
+  assert.deepEqual(page.cdpCalls[0], {
+    method: 'Emulation.setDeviceMetricsOverride',
+    params: { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false },
+  });
+  assert.deepEqual(page.cdpCalls[1], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
   // その後 remove,above,below → move+size → add,fullscreen
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above,below' });
   assert.deepEqual(ran[1], { cmd: 'wmctrl', args: '-i -r 99 -b remove,maximized_vert,maximized_horz' });
   assert.deepEqual(ran[2], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
   assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowmap 99' });
   assert.deepEqual(ran[4], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
+});
+
+test('pipExit clears a stale cross-session override using the restore rect on the same session', async () => {
+  const page = fakePage();
+  const out = await pipExit({
+    page,
+    winId: null,
+    restore: { w: 640, h: 360, x: 0, y: 0 },
+    xsh: () => '',
+  });
+  assert.deepEqual(page.cdpCalls, [
+    {
+      method: 'Emulation.setDeviceMetricsOverride',
+      params: { width: 640, height: 360, deviceScaleFactor: 1, mobile: false },
+    },
+    { method: 'Emulation.clearDeviceMetricsOverride', params: undefined },
+  ]);
+  assert.ok(out.steps.some((s) => s.step === 'cdp.clearDeviceMetricsOverride' && s.ok));
+});
+
+test('clearMetricsOverride re-asserts the target viewport on the same client before clearing', async () => {
+  const calls = [];
+  const client = {
+    send: async (method, params) => { calls.push({ method, params }); },
+  };
+  const out = await clearMetricsOverride(client, { w: 144, h: 81 });
+  assert.deepEqual(out, { cleared: true });
+  assert.deepEqual(calls, [
+    {
+      method: 'Emulation.setDeviceMetricsOverride',
+      params: { width: 144, height: 81, deviceScaleFactor: 1, mobile: false },
+    },
+    { method: 'Emulation.clearDeviceMetricsOverride', params: undefined },
+  ]);
 });
 
 test('pipPark applies DOM convergence, parks the safe small window below, and never re-adds fullscreen', async () => {
@@ -350,7 +391,11 @@ test('pipPark applies DOM convergence, parks the safe small window below, and ne
   const out = await pipPark({ page, winId: '99', xsh });
   const order = out.steps.map((s) => s.step);
   assert.deepEqual(order.slice(0, 3), ['css.apply', 'cdp.clearDeviceMetricsOverride', 'fps.set']);
-  assert.deepEqual(page.cdpCalls[0], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
+  assert.deepEqual(page.cdpCalls[0], {
+    method: 'Emulation.setDeviceMetricsOverride',
+    params: { width: 500, height: 180, deviceScaleFactor: 1, mobile: false },
+  });
+  assert.deepEqual(page.cdpCalls[1], { method: 'Emulation.clearDeviceMetricsOverride', params: undefined });
   assert.equal(ran.some((r) => r.args.includes('add,fullscreen')), false, 'park must not re-add fullscreen');
   assert.equal(ran.some((r) => r.args.includes('add,above')), false, 'park must not add above');
   assert.deepEqual(ran[0], { cmd: 'wmctrl', args: '-i -r 99 -b remove,above,below' });
@@ -624,6 +669,49 @@ test('browser roundtrip: crop applies over production-like inline layout and res
       'soren-direct-stream-overlay-twica': true,
     }, 'overlay iframes become visible again after restore');
     assert.deepEqual(after.overlayInline, before.overlayInline, 'overlay iframe inline styles untouched');
+  } finally {
+    await browser.close().catch(() => {});
+  }
+});
+
+test('browser roundtrip: cross-session metrics override is cleared on PiP exit', async (t) => {
+  let chromium;
+  try {
+    ({ chromium } = await import('playwright'));
+  } catch {
+    t.skip('playwright unavailable');
+    return;
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--window-size=1280,720'] });
+  } catch {
+    t.skip('chromium binary unavailable');
+    return;
+  }
+  try {
+    const context = await browser.newContext({ viewport: null });
+    const page = await context.newPage();
+    await page.setContent('<!doctype html><html><body>viewport</body></html>');
+    const initial = await page.evaluate(() => [innerWidth, innerHeight]);
+
+    // PiP enter: separate CDP session, then detach (the CLI is its own process).
+    const enter = await context.newCDPSession(page);
+    await enter.send('Emulation.setDeviceMetricsOverride', {
+      width: 144, height: 81, deviceScaleFactor: 1, mobile: false,
+    });
+    await enter.detach();
+    assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [144, 81]);
+
+    // PiP exit: a fresh session's clear alone cannot remove the stale override.
+    const exit = await context.newCDPSession(page);
+    await clearMetricsOverride(exit, { w: 1280, h: 720 });
+    await exit.detach();
+    assert.deepEqual(
+      await page.evaluate(() => [innerWidth, innerHeight]),
+      initial,
+      'viewport must follow the real window again after PiP exit',
+    );
   } finally {
     await browser.close().catch(() => {});
   }
