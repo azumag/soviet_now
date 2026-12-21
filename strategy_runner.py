@@ -1075,6 +1075,16 @@ def record_match_end(history_f, turn, game_state, final_state, last_decision=Non
 # sits within this distance of the deadline is treated as already over it.
 GEOMETRY_HEADROOM_Y = 0.10
 
+# docich#7420: 静的垂直モデルは円が高い構造のエッジをかすめる場合を「不接触」
+# として扱い、落下位置のわずかなノイズや転がりでタワー上に停止する分岐
+# (bistable) を過小評価する。turn76: x=-2.15 の type13 (r=1.566, y=2.67) に対し
+# 投下 x=0.0 は接触判定を 0.026 だけ外れていたため推定 top=2.134 としたが、
+# 実際はタワー上 y=3.43 (top=3.988) に停止し deadline を超過した。接触判定を
+# このマージンだけ外側へ拡張し、かすめた場合はマージン分だけ内側へ転がった
+# ものとして保守的に高い静止高を見積もる。転がり方向は予測不能なので
+# 上側分岐を採るのが保守的推定として正しい。
+GEOMETRY_GRAZE_MARGIN_X = 0.30
+
 def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module=None):
     """送信直前の最終安全弁: deadline越えと余白消費を差し替える。"""
     results = analysis.get("results", []) if isinstance(analysis, dict) else []
@@ -1154,9 +1164,15 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
             py = _geom_num(p.get("y"), geometry_floor_y)
             dx = abs(x_val - px)
             contact = geometry_next_r + pr
-            if dx >= contact:
+            if dx < contact:
+                dx_eff = dx
+            elif dx < contact + GEOMETRY_GRAZE_MARGIN_X:
+                # かすめ接触: 実際にはエッジに当たって上へ転がる分岐がありうる。
+                # マージン分だけ内側に落ちた場合の静止高を保守的な上限として使う。
+                dx_eff = dx - GEOMETRY_GRAZE_MARGIN_X
+            else:
                 continue
-            y = py + math.sqrt(max(contact * contact - dx * dx, 0.0))
+            y = py + math.sqrt(max(contact * contact - dx_eff * dx_eff, 0.0))
             if y > landing_y:
                 landing_y = y
         top_y = landing_y + geometry_next_r
