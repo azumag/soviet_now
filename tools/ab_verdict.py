@@ -165,19 +165,28 @@ def evaluate(manifest, rows):
     merge_guard = True
     if R["merge_choice_rate_max_relative_drop"] is not None:
         complete = True
+        totals = {"A": [0, 0], "B": [0, 0]}
         for arm in ("A", "B"):
-            vals = []
+            rows_seen = 0
             for row in arms[arm]:
                 rate = row.get("merge_choice_rate")
                 coverage = row.get("merge_choice_coverage")
+                count = row.get("merge_choice_count")
+                denom = row.get("merge_choice_turns")
                 if (not isinstance(rate, (int, float)) or isinstance(rate, bool)
-                        or not 0.0 <= float(rate) <= 1.0 or coverage != 1):
+                        or not 0.0 <= float(rate) <= 1.0 or coverage != 1
+                        or not isinstance(count, int) or isinstance(count, bool)
+                        or not isinstance(denom, int) or isinstance(denom, bool)
+                        or denom <= 0 or not 0 <= count <= denom):
                     complete = False
                     break
-                vals.append(float(rate))
-            if not vals:
+                totals[arm][0] += count
+                totals[arm][1] += denom
+                rows_seen += 1
+            if not rows_seen:
                 complete = False
-            merge_rates[arm] = st.mean(vals) if vals else None
+            merge_rates[arm] = (totals[arm][0] / totals[arm][1]
+                                if totals[arm][1] else None)
         if not complete or merge_rates.get("A") is None or merge_rates.get("B") is None:
             merge_guard = False
         elif merge_rates["A"] == 0:

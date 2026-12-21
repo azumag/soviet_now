@@ -248,6 +248,7 @@ try:
                     "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
                     "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")),
                     "merge_choice_count": merge_choice_count,
+                    "merge_choice_turns": len(rs),
                     "merge_choice_rate": round(merge_choice_count / max(1, len(rs)), 4),
                     "merge_choice_coverage": round(merge_grade_rows / max(1, len(rs)), 4),
                     # 解析器トグルの実効値。腕別 env (a_env/b_env) の A/B を記録から事後検証するために残す。

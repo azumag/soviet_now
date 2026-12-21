@@ -77,7 +77,7 @@ printf '{"turn":1,"strategy_hash":"%s","best_merge_grade":"DIRECT"}\n' "$B" > ar
 _ab_record_game 1234 1300 88 arch.jsonl >/dev/null
 n=$(_ab_state_get games_recorded); [ "$n" = "2" ] && ok || ng "games_recorded after record = $n"
 python3 -c "import json;r=json.loads(open('tmp/state/ab_games.jsonl').readlines()[-1]);assert r['arm']=='B' and r['tainted'] is False and r['eval']==1300.0 and r['idx']==1,r" && ok || ng "record content"
-python3 -c "import json;r=json.loads(open('tmp/state/ab_games.jsonl').readlines()[-1]);assert r['merge_choice_rate']==1.0 and r['merge_choice_coverage']==1.0,r" && ok || ng "merge choice ledger fields"
+python3 -c "import json;r=json.loads(open('tmp/state/ab_games.jsonl').readlines()[-1]);assert r['merge_choice_rate']==1.0 and r['merge_choice_coverage']==1.0 and r['merge_choice_count']==1 and r['merge_choice_turns']==1,r" && ok || ng "merge choice ledger fields"
 # 不一致 → tainted
 cp strategy.py strategy.py.game_snapshot   # runner が root を打ってしまった
 _ab_record_game 10 10 5 arch.jsonl >/dev/null

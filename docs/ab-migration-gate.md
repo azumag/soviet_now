@@ -173,10 +173,12 @@ state carries `repo_manifest_path` / `repo_manifest_sha256` /
 `ab_decide` defaults. In addition to the T15 ratio guard, a manifest may pin
 `score_ci90_lower_gt` and `merge_choice_rate_max_relative_drop`; missing or
 incomplete secondary evidence fails closed and blocks adoption rather than
-being treated as a pass. `merge_choice_rate` is recorded in the A/B ledger as
-the fraction of turns whose chosen placement had `best_merge_grade` `DIRECT`
-or `NEAR`, with `merge_choice_coverage` distinguishing missing archive fields
-from true zero. If the manifest disappears, is withdrawn, or its hash changes,
+being treated as a pass. `merge_choice_count` / `merge_choice_turns` are recorded in the A/B ledger for
+turns whose chosen placement had `best_merge_grade` `DIRECT` or `NEAR`; the
+guardrail pools those counts across all turns rather than averaging game rates,
+so short games cannot hide a regression in long games. `merge_choice_coverage`
+distinguishes missing archive fields from true zero. If the manifest disappears,
+is withdrawn, or its hash changes,
 start/judgement fails closed and does not fall back to another rule. B adoption
 still passes through the independent confirmation wrapper; automation does not
 promote a winner directly to root. When confirmation does adopt B, the

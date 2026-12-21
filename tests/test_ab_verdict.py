@@ -274,7 +274,10 @@ class PreregisteredSecondaryGuardrailTests(unittest.TestCase):
         out = rows(3, a_score, b_score, jitter=10)
         for row in out:
             row["turns"] = (140 + (int(row["idx"]) // 4 % 2) * 20) if row["arm"] == "B" else 100
-            row["merge_choice_rate"] = a_merge if row["arm"] == "A" else b_merge
+            merge = a_merge if row["arm"] == "A" else b_merge
+            row["merge_choice_rate"] = merge
+            row["merge_choice_count"] = round(merge * 100)
+            row["merge_choice_turns"] = 100
             row["merge_choice_coverage"] = coverage
         return out
 
@@ -307,6 +310,31 @@ class PreregisteredSecondaryGuardrailTests(unittest.TestCase):
         self.assertEqual(got["verdict"], "ADOPT", got["reason"])
         self.assertTrue(got["guardrails"]["merge_choice_ok"])
         self.assertEqual(got["guardrails"]["merge_choice_relative_drop"], 0.0)
+
+    def test_merge_choice_rates_are_weighted_by_turns_not_games(self):
+        data = self._rows()
+        a_rows = [row for row in data if row["arm"] == "A"]
+        for i, row in enumerate(a_rows):
+            if i % 2 == 0:
+                row["merge_choice_turns"] = 300
+                row["merge_choice_count"] = 150
+                row["merge_choice_rate"] = 0.5
+            else:
+                row["merge_choice_turns"] = 100
+                row["merge_choice_count"] = 10
+                row["merge_choice_rate"] = 0.1
+        # Game mean(A)=0.30 と pooled(A)=0.40 が分かれる固定例。全ターン集計では
+        # B=0.30 が A より 25% 低いので採用してはいけない。
+        for row in data:
+            if row["arm"] == "B":
+                row["merge_choice_turns"] = 100
+                row["merge_choice_count"] = 30
+                row["merge_choice_rate"] = 0.3
+        got = ab_verdict.evaluate(self._manifest(), data)
+        self.assertEqual(got["verdict"], "REJECT", got["reason"])
+        self.assertAlmostEqual(got["guardrails"]["merge_choice_rate"]["A"], 0.4)
+        self.assertAlmostEqual(got["guardrails"]["merge_choice_rate"]["B"], 0.3)
+        self.assertFalse(got["guardrails"]["merge_choice_ok"])
 
 
 class MptPrimaryTests(unittest.TestCase):
