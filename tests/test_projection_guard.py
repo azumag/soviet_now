@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -75,6 +76,26 @@ class ProjectionGuardTests(unittest.TestCase):
         git("add", "-A")
         git("commit", "-q", "-m", "reviewed lineage")
         return repo
+
+    def _add_reviewed_candidate(self, repo: Path, rel: str, text: str) -> str:
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        env = dict(os.environ)
+        env.update(
+            GIT_AUTHOR_NAME="guard-test",
+            GIT_AUTHOR_EMAIL="guard-test@example.invalid",
+            GIT_COMMITTER_NAME="guard-test",
+            GIT_COMMITTER_EMAIL="guard-test@example.invalid",
+        )
+        subprocess.run(["git", "-C", str(repo), "add", rel], check=True, capture_output=True, env=env)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "-m", "reviewed candidate"],
+            check=True,
+            capture_output=True,
+            env=env,
+        )
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def _workdir(
         self,
@@ -201,6 +222,56 @@ class ProjectionGuardTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((work / "candidate.py").stat().st_mode), 0o600)
             self.assertEqual(self._quarantine_dirs(work), [])
             self.assertFalse((work / "state" / "strategy_apply_last_failure.json").exists())
+
+    def test_enforce_allows_exact_registered_reviewed_candidate_path(self):
+        """Repo-preregistered B adoption may apply bytes reviewed as candidates/*.py."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = self._init_lineage_repo(root, REVIEWED_STRATEGY)
+            rel = "candidates/strategy_test_candidate.py"
+            sha = self._add_reviewed_candidate(repo, rel, CANDIDATE_STRATEGY)
+            work = self._workdir(root, live=REVIEWED_STRATEGY, candidate=CANDIDATE_STRATEGY)
+            env = self._env(work, repo, "enforce_reviewed", bundle=False)
+            env["SOREN_REVIEWED_CANDIDATE_REL"] = rel
+            env["SOREN_REVIEWED_CANDIDATE_SHA256"] = sha
+            result = self._run(self._apply_script("single"), env)
+            self.assertEqual(self._rc(result), 0, result.stderr)
+            target = work / "strategy.py"
+            self.assertEqual(target.read_text(encoding="utf-8"), CANDIDATE_STRATEGY)
+            # Bytes come from candidates/... but live target keeps reviewed strategy.py mode.
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+
+    def test_registered_candidate_sha_mismatch_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = self._init_lineage_repo(root, REVIEWED_STRATEGY)
+            rel = "candidates/strategy_test_candidate.py"
+            self._add_reviewed_candidate(repo, rel, CANDIDATE_STRATEGY)
+            work = self._workdir(root, live=REVIEWED_STRATEGY, candidate=CANDIDATE_STRATEGY)
+            env = self._env(work, repo, "enforce_reviewed", bundle=False)
+            env["SOREN_REVIEWED_CANDIDATE_REL"] = rel
+            env["SOREN_REVIEWED_CANDIDATE_SHA256"] = "0" * 64
+            result = self._run(self._apply_script("single"), env)
+            self.assertEqual(self._rc(result), 3, result.stderr)
+            self.assertEqual((work / "strategy.py").read_text(encoding="utf-8"), REVIEWED_STRATEGY)
+            self.assertIn(
+                "reviewed candidate sha256",
+                self._event(work)["reason"],
+            )
+
+    def test_registered_candidate_binding_cannot_escape_candidates_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = self._init_lineage_repo(root, REVIEWED_STRATEGY)
+            work = self._workdir(root, live=REVIEWED_STRATEGY, candidate=REVIEWED_STRATEGY)
+            env = self._env(work, repo, "enforce_reviewed", bundle=False)
+            env["SOREN_REVIEWED_CANDIDATE_REL"] = "strategy.py"
+            env["SOREN_REVIEWED_CANDIDATE_SHA256"] = hashlib.sha256(
+                REVIEWED_STRATEGY.encode("utf-8")
+            ).hexdigest()
+            result = self._run(self._apply_script("single"), env)
+            self.assertEqual(self._rc(result), 3, result.stderr)
+            self.assertEqual(self._event(work)["reason"], "mismatch:invalid reviewed candidate binding")
 
     def test_enforce_refuses_unreviewed_bundle_helpers(self):
         with tempfile.TemporaryDirectory() as td:

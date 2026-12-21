@@ -124,6 +124,7 @@ class RepoQueueTest(unittest.TestCase):
         self.assertEqual(meta["base_hash"], self.base_hash)
         self.assertEqual(meta["cand_hash"], self.cand_hash)
         self.assertEqual(meta["repo_experiment_id"], "test_experiment")
+        self.assertEqual(meta["repo_candidate_file"], "candidates/strategy_test_candidate.py")
         self.assertEqual(meta["repo_candidate_sha256"], self.candidate_sha)
         state = json.loads((self.root / "tmp/state/ab_repo_queue.json").read_text(encoding="utf-8"))
         self.assertEqual(state["experiments"]["test_experiment"]["status"], "emitted")

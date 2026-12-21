@@ -363,6 +363,7 @@ def write_candidate(
             "repo_manifest": info["manifest_path"].name,
             "repo_manifest_path": info["manifest_relpath"],
             "repo_manifest_sha256": info["manifest_sha256"],
+            "repo_candidate_file": info["candidate_rel"],
             "repo_candidate_sha256": info["candidate_sha256"],
             "repo_pattern": info["pattern"],
             "repo_primary": info["primary"],

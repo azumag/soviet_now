@@ -209,22 +209,24 @@ _ab_start_from_bundle_locked() {
 		return 1
 	fi
 	[ -d "$dir/strategy_helpers" ] && helpers_src="$dir/strategy_helpers"
-	local repo_experiment="" repo_manifest_path="" repo_manifest_sha256="" repo_candidate_sha256="" repo_pattern="" repo_primary=""
+	local repo_experiment="" repo_manifest_path="" repo_manifest_sha256="" repo_candidate_file="" repo_candidate_sha256="" repo_pattern="" repo_primary=""
 	if [ -f "$dir/meta.json" ]; then
 		repo_experiment=$(_ab_bundle_meta_get "$dir" repo_experiment_id)
 		repo_manifest_path=$(_ab_bundle_meta_get "$dir" repo_manifest_path)
 		repo_manifest_sha256=$(_ab_bundle_meta_get "$dir" repo_manifest_sha256)
+		repo_candidate_file=$(_ab_bundle_meta_get "$dir" repo_candidate_file)
 		repo_candidate_sha256=$(_ab_bundle_meta_get "$dir" repo_candidate_sha256)
 		repo_pattern=$(_ab_bundle_meta_get "$dir" repo_pattern)
 		repo_primary=$(_ab_bundle_meta_get "$dir" repo_primary)
 	fi
 	if [ -n "$repo_experiment" ]; then
-		python3 - "$repo_experiment" "$repo_manifest_path" "$repo_manifest_sha256" "$repo_candidate_sha256" "$repo_pattern" "$repo_primary" <<'PY' >/dev/null 2>&1 || { log "[AB-REPO-QUEUE] repo候補metadata不正 → 開始しない"; return 1; }
+		python3 - "$repo_experiment" "$repo_manifest_path" "$repo_manifest_sha256" "$repo_candidate_file" "$repo_candidate_sha256" "$repo_pattern" "$repo_primary" <<'PY' >/dev/null 2>&1 || { log "[AB-REPO-QUEUE] repo候補metadata不正 → 開始しない"; return 1; }
 import re, sys
-exp, path, msha, csha, pattern, primary = sys.argv[1:7]
+exp, path, msha, cfile, csha, pattern, primary = sys.argv[1:8]
 ok = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", exp) and
       re.fullmatch(r"experiments/[A-Za-z0-9][A-Za-z0-9._-]*\.json", path) and
       re.fullmatch(r"[0-9a-f]{64}", msha) and
+      re.fullmatch(r"candidates/[A-Za-z0-9][A-Za-z0-9._-]*\.py", cfile) and
       re.fullmatch(r"[0-9a-f]{64}", csha) and
       re.fullmatch(r"[AB]{2,16}", pattern) and "A" in pattern and "B" in pattern and
       re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", primary))
@@ -300,7 +302,8 @@ PY
 	: >"$AB_GAMES_FILE"
 	AB_A_BUNDLE="$bundle_a" AB_B_BUNDLE="$bundle_b" \
 		AB_REPO_EXPERIMENT_ID="$repo_experiment" AB_REPO_MANIFEST_PATH="$repo_manifest_path" \
-		AB_REPO_MANIFEST_SHA256="$repo_manifest_sha256" AB_REPO_CANDIDATE_SHA256="$repo_candidate_sha256" \
+		AB_REPO_MANIFEST_SHA256="$repo_manifest_sha256" AB_REPO_CANDIDATE_FILE="$repo_candidate_file" \
+		AB_REPO_CANDIDATE_SHA256="$repo_candidate_sha256" \
 		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" "$primary_sd_source" "$primary_calib" <<'PY' || return 1
 import json, os, sys, time
 
@@ -390,6 +393,7 @@ if os.environ.get("AB_REPO_EXPERIMENT_ID"):
         "repo_experiment_id": os.environ.get("AB_REPO_EXPERIMENT_ID", ""),
         "repo_manifest_path": os.environ.get("AB_REPO_MANIFEST_PATH", ""),
         "repo_manifest_sha256": os.environ.get("AB_REPO_MANIFEST_SHA256", ""),
+        "repo_candidate_file": os.environ.get("AB_REPO_CANDIDATE_FILE", ""),
         "repo_candidate_sha256": os.environ.get("AB_REPO_CANDIDATE_SHA256", ""),
         "decision_mode": "repo_preregistration",
     })
@@ -492,6 +496,17 @@ _ab_finish() {
 	[ -f "$AB_STATE_FILE" ] || { log "[AB] finish: 状態なし"; return 1; }
 	a=$(_ab_state_get a_hash)
 	b=$(_ab_state_get b_hash)
+	local repo_experiment="" repo_candidate_file="" repo_candidate_sha256=""
+	repo_experiment=$(_ab_state_get repo_experiment_id 2>/dev/null || true)
+	repo_candidate_file=$(_ab_state_get repo_candidate_file 2>/dev/null || true)
+	repo_candidate_sha256=$(_ab_state_get repo_candidate_sha256 2>/dev/null || true)
+	if [ -n "$repo_experiment" ]; then
+		python3 - "$repo_candidate_file" "$repo_candidate_sha256" <<'PY' >/dev/null 2>&1 || { log "[AB-REPO-QUEUE] finish用reviewed candidate metadata不正 → B採用しない"; winner="A"; reason="${reason};repo_candidate_metadata_invalid"; repo_experiment=""; }
+import re, sys
+raise SystemExit(0 if (re.fullmatch(r"candidates/[A-Za-z0-9][A-Za-z0-9._-]*\.py", sys.argv[1])
+                       and re.fullmatch(r"[0-9a-f]{64}", sys.argv[2])) else 1)
+PY
+	fi
 	./set_toggle.sh "SOREN_AB_ALT_STRATEGY=" >/dev/null 2>&1 || true
 	ts=$(date +%Y%m%d_%H%M%S)
 	mkdir -p "$AB_HISTORY_DIR"
@@ -551,9 +566,17 @@ _ab_finish() {
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
 			local bundle_apply_rc=0
 			if [ "$winner" = "B" ]; then
-				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
-					"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
-					"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" || bundle_apply_rc=$?
+				if [ -n "$repo_experiment" ]; then
+					SOREN_REVIEWED_CANDIDATE_REL="$repo_candidate_file" \
+					SOREN_REVIEWED_CANDIDATE_SHA256="$repo_candidate_sha256" \
+					AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
+						"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
+						"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" || bundle_apply_rc=$?
+				else
+					AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply_bundle_then \
+						"$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" \
+						"$AB_ALT_HELPERS_DIR" "strategy_helpers" "" || bundle_apply_rc=$?
+				fi
 			fi
 			if [ "$bundle_apply_rc" -ne 0 ]; then
 				log "[AB] root+helpers 差し替え失敗 (projection guard or apply, rc=${bundle_apply_rc})"
@@ -572,7 +595,13 @@ _ab_finish() {
 			# B adopt は実験の終了動作なので ab merge gate を bypass する（#925）。
 			local atomic_apply_rc=0
 			if [ "$winner" = "B" ]; then
-				AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" || atomic_apply_rc=$?
+				if [ -n "$repo_experiment" ]; then
+					SOREN_REVIEWED_CANDIDATE_REL="$repo_candidate_file" \
+					SOREN_REVIEWED_CANDIDATE_SHA256="$repo_candidate_sha256" \
+					AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" || atomic_apply_rc=$?
+				else
+					AB_GATE_ON_MERGE_INTERNAL_ADOPT=1 strategy_runtime_atomic_apply "$AB_ALT_FILE" "${STRATEGY_FILE:-strategy.py}" || atomic_apply_rc=$?
+				fi
 			fi
 			if [ "$atomic_apply_rc" -ne 0 ]; then
 				log "[AB] root 差し替え失敗 (projection guard or apply, rc=${atomic_apply_rc})"
@@ -786,6 +815,8 @@ arm_b = arms.get("B") or {}
 if arm_b.get("decide_hash") != meta.get("cand_hash"):
     raise SystemExit(1)
 candidate_file = arm_b.get("candidate_file") or ""
+if candidate_file != meta.get("repo_candidate_file"):
+    raise SystemExit(1)
 if (manifest.get("sha256") or {}).get(candidate_file) != meta.get("repo_candidate_sha256"):
     raise SystemExit(1)
 if manifest.get("pattern") != meta.get("repo_pattern"):

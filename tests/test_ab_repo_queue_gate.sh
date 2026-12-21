@@ -110,6 +110,7 @@ import json
 state=json.load(open("tmp/state/ab_state.json"))
 assert state["repo_experiment_id"] == "repo_queue_gate_test", state
 assert state["repo_manifest_path"] == "experiments/test.json", state
+assert state["repo_candidate_file"] == "candidates/strategy_test_candidate.py", state
 assert state["decision_mode"] == "repo_preregistration", state
 assert state["primary"] == "score", state
 assert state["pattern"] == "ABBA", state

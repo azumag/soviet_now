@@ -153,10 +153,23 @@ cp alt2.py harvest/strategy.py.staging; _ab_gate_emit_candidate harvest "$A" >/d
 echo '{"count":48,"hash":"A"}' > "$ACCUMULATED_GAMES_FILE"
 cp "$ACCUMULATED_GAMES_FILE" "$IMPROVE_LOCK_FILE"
 cp "$ACCUMULATED_GAMES_FILE" tmp/state/improve_retry_batch.json
+# repo 事前登録実験では、finish B の apply に reviewed candidate path/sha が渡る。
+python3 - <<'PY'
+import json
+p="tmp/state/ab_state.json"
+st=json.load(open(p))
+st.update({
+    "repo_experiment_id":"repo_finish_binding_test",
+    "repo_candidate_file":"candidates/strategy_test_candidate.py",
+    "repo_candidate_sha256":"0"*64,
+})
+json.dump(st,open(p,"w"))
+PY
 # apply failure must not be committed to the improvement memory as ADOPTED.
-strategy_runtime_atomic_apply() { return 1; }
-strategy_runtime_atomic_apply_bundle_then() { return 1; }
+strategy_runtime_atomic_apply() { printf '%s|%s\n' "$SOREN_REVIEWED_CANDIDATE_REL" "$SOREN_REVIEWED_CANDIDATE_SHA256" > apply_binding.txt; return 1; }
+strategy_runtime_atomic_apply_bundle_then() { printf '%s|%s\n' "$SOREN_REVIEWED_CANDIDATE_REL" "$SOREN_REVIEWED_CANDIDATE_SHA256" > apply_binding.txt; return 1; }
 _ab_finish B "forced apply failure" >/dev/null 2>&1 && ng "forced apply failure must fail" || ok
+[ "$(cat apply_binding.txt)" = "candidates/strategy_test_candidate.py|0000000000000000000000000000000000000000000000000000000000000000" ] && ok || ng "repo candidate binding must reach apply: $(cat apply_binding.txt 2>/dev/null)"
 ! grep -q "A/B ADOPTED" "$CHANGE_LOG_FILE_HOST" 2>/dev/null && ok || ng "failed apply must not write ADOPTED"
 [ "$(python3 extract_decide_hash.py strategy.py)" = "$A" ] && ok || ng "failed apply must keep root A"
 [ -f tmp/state/ab_state.json ] && ok || ng "failed apply must keep AB state for recovery"
