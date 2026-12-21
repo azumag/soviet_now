@@ -65,10 +65,12 @@ function fixture() {
   return { root, save };
 }
 
-test('rejectedFrameReason admits only the three diagnostic reason classes', () => {
+test('rejectedFrameReason admits only the four diagnostic reason classes', () => {
   assert.equal(rejectedFrameReason('WAITING', 'non-move'), 'non-move');
   assert.equal(rejectedFrameReason('MOVE', 'unknown-current'), 'unknown-current');
   assert.equal(rejectedFrameReason('MOVE', 'confirm-frame-unstable'), 'confirm-frame');
+  assert.equal(rejectedFrameReason('MOVE', 'merge-flash'), 'merge-flash');
+  assert.equal(rejectedFrameReason('DROP', 'merge-flash'), 'merge-flash');
   assert.equal(rejectedFrameReason('MOVE', 'board-moving'), null);
   assert.equal(rejectedFrameReason('WAITING', 'some arbitrary error'), 'non-move');
 });
@@ -81,6 +83,20 @@ test('default-off and invalid image data never create diagnostic evidence', () =
     const invalid = save('confirm-frame', { observation: { buffer: Buffer.from('no'), format: 'png', width: 1, height: 1 } });
     assert.deepEqual(invalid, { saved: false, reason: 'invalid-frame' });
     assert.equal(readdirSync(join(root, 'tmp')).length, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('merge-flash frames are eligible evidence while the session cap stays at three', () => {
+  const { root, save } = fixture();
+  const output = join(root, 'tmp', 'rejected_frame_diagnostics', `run_${SESSION}`);
+  try {
+    assert.deepEqual(save('merge-flash'), { saved: true, image: 'frame_00/image.png', metadata: 'frame_00/metadata.json' });
+    assert.deepEqual(save('unknown-current'), { saved: true, image: 'frame_01/image.png', metadata: 'frame_01/metadata.json' });
+    assert.deepEqual(save('confirm-frame'), { saved: true, image: 'frame_02/image.png', metadata: 'frame_02/metadata.json' });
+    assert.deepEqual(save('non-move'), { saved: false, reason: 'limit' });
+    const metadata = JSON.parse(readFileSync(join(output, 'frame_00/metadata.json'), 'utf8'));
+    assert.equal(metadata.reason, 'merge-flash');
+    assert.equal(readdirSync(output).filter(name => /^frame_\d{2}$/.test(name)).length, MAX_REJECTED_FRAMES_PER_SESSION);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
