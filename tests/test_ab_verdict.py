@@ -302,6 +302,12 @@ class PreregisteredSecondaryGuardrailTests(unittest.TestCase):
         self.assertEqual(got["verdict"], "REJECT")
         self.assertFalse(got["guardrails"]["merge_choice_ok"])
 
+    def test_zero_baseline_merge_rate_cannot_drop(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(a_merge=0.0, b_merge=0.0))
+        self.assertEqual(got["verdict"], "ADOPT", got["reason"])
+        self.assertTrue(got["guardrails"]["merge_choice_ok"])
+        self.assertEqual(got["guardrails"]["merge_choice_relative_drop"], 0.0)
+
 
 class MptPrimaryTests(unittest.TestCase):
     """soviet_now#1073: merges_per_turn の副次主要指標配線。

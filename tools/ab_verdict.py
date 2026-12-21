@@ -170,16 +170,21 @@ def evaluate(manifest, rows):
             for row in arms[arm]:
                 rate = row.get("merge_choice_rate")
                 coverage = row.get("merge_choice_coverage")
-                if not isinstance(rate, (int, float)) or coverage != 1:
+                if (not isinstance(rate, (int, float)) or isinstance(rate, bool)
+                        or not 0.0 <= float(rate) <= 1.0 or coverage != 1):
                     complete = False
                     break
                 vals.append(float(rate))
             if not vals:
                 complete = False
             merge_rates[arm] = st.mean(vals) if vals else None
-        if (not complete or merge_rates.get("A") is None or merge_rates.get("B") is None
-                or merge_rates["A"] <= 0):
+        if not complete or merge_rates.get("A") is None or merge_rates.get("B") is None:
             merge_guard = False
+        elif merge_rates["A"] == 0:
+            # A が一度も併合配置を選んでいないなら、B がそれを下回ることは
+            # できない。0/0 を欠測扱いして採用を阻害しない。
+            merge_relative_drop = 0.0
+            merge_guard = True
         else:
             merge_relative_drop = (merge_rates["A"] - merge_rates["B"]) / merge_rates["A"]
             merge_guard = merge_relative_drop <= R["merge_choice_rate_max_relative_drop"]
