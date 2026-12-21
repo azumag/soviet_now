@@ -376,6 +376,32 @@ class MptPrimaryTests(unittest.TestCase):
         self.assertEqual(r["verdict"], "ADOPT", r["reason"])
         self.assertAlmostEqual(r["primary_mean"], 0.193, places=2)
 
+    def test_post_t14_secondary_pooled_per_arm(self):
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            for row in built[-4:]:
+                row["post_t14_merges_per_turn"] = 0.6 if row["arm"] == "A" else 0.75
+        r = ab_verdict.evaluate(MANIFEST, built)
+        sp = r["secondary_post_t14_merges_per_turn"]
+        self.assertAlmostEqual(sp["A"]["mean"], 0.6, places=3)
+        self.assertAlmostEqual(sp["B"]["mean"], 0.75, places=3)
+        self.assertAlmostEqual(sp["diff"], 0.15, places=3)
+        self.assertEqual(sp["A"]["n"], 6)
+
+    def test_post_t14_secondary_missing_games_excluded(self):
+        built = []
+        for i in range(3):
+            built += block(i, 100, 100)
+            for row in built[-4:]:
+                # t14 未到達試合は None (欠測)。ブロックは潰さず件数だけ減る。
+                row["post_t14_merges_per_turn"] = (None if row.get("idx", 0) % 2 else
+                                                   (0.6 if row["arm"] == "A" else 0.75))
+        r = ab_verdict.evaluate(MANIFEST, built)
+        sp = r["secondary_post_t14_merges_per_turn"]
+        self.assertLess(sp["A"]["n"], 6)
+        self.assertIsNotNone(sp["diff"])
+
     def test_mpt_rows_missing_metric_are_excluded_from_blocks(self):
         m = json.loads(json.dumps(MANIFEST))
         m["preregistration"]["rule"]["primary"] = "merges_per_turn"
