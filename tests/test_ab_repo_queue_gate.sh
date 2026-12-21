@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# reviewed repo manifest が既存の単一 candidate slot と gate を経由してだけ
+# A/B 開始へ進むことの回帰テスト。乾燥 run・予想未確定・採用判定は変えない。
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK=$(mktemp -d /tmp/ab_repo_queue_gate.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/tmp/state" "$WORK/tools" "$WORK/lib" "$WORK/strategy_helpers" "$WORK/experiments" "$WORK/candidates" "$WORK/strategy_versions/by_hash" "$WORK/strategy_versions_archive/by_hash"
+cp "$ROOT/extract_decide_hash.py" "$ROOT/set_toggle.sh" "$WORK/"
+cp "$ROOT/tools/ab_report.py" "$ROOT/tools/ab_decide.py" "$ROOT/tools/ab_repo_queue.py" "$ROOT/tools/ab_verdict.py" "$ROOT/tools/strategy_semantic_lint.py" "$WORK/tools/"
+cp "$ROOT/lib/eval_stats.py" "$WORK/lib/" 2>/dev/null || true
+cp "$ROOT/lib/prediction_round.py" "$ROOT/lib/outbound_queue.sh" "$WORK/lib/" 2>/dev/null || true
+cp "$ROOT/strategy.py" "$WORK/strategy.py"
+cp "$ROOT/strategy_helpers/"*.py "$WORK/strategy_helpers/" 2>/dev/null || true
+cd "$WORK"
+python3 - <<'PY'
+import hashlib, importlib.util, json
+from pathlib import Path
+
+def load(path):
+    spec = importlib.util.spec_from_file_location("extract_decide_hash", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+hasher = load(Path("extract_decide_hash.py"))
+src = Path("strategy.py").read_text(encoding="utf-8")
+old = "best_x = 0.0905"
+assert src.count(old) == 1
+Path("candidates/strategy_test_candidate.py").write_text(src.replace(old, "best_x = 0.0906"), encoding="utf-8")
+base = hasher.compute_hash("strategy.py")
+cand = hasher.compute_hash("candidates/strategy_test_candidate.py")
+sha = hashlib.sha256(Path("candidates/strategy_test_candidate.py").read_bytes()).hexdigest()
+manifest = {
+    "experiment": "repo_queue_gate_test",
+    "arms": {
+        "A": {"role": "control", "decide_hash": base},
+        "B": {"role": "candidate", "decide_hash": cand, "candidate_file": "candidates/strategy_test_candidate.py"},
+    },
+    "pattern": "ABBA",
+    "automation": {"schema_version": 1, "auto_start": True, "depends_on": []},
+    "preregistration": {"rule": {"primary": "score", "primary_kind": "block_diff", "final_blocks": 3, "final_games_per_arm": 6}},
+    "sha256": {"candidates/strategy_test_candidate.py": sha},
+}
+Path("experiments/test.json").write_text(json.dumps(manifest), encoding="utf-8")
+Path("expected_hashes").write_text(base + " " + cand, encoding="utf-8")
+PY
+cat > .env <<'EOF'
+REGRESSION_DISABLED=0
+AB_GATE_ENABLED=1
+AB_GATE_DRY_RUN=0
+MIN_GAMES_BEFORE_IMPROVE=48
+EOF
+echo 7 > game_count.txt
+read -r A B < expected_hashes
+LOGS=""
+log() { LOGS="$LOGS
+$*"; }
+TMP_STATE_DIR=tmp/state; STRATEGY_FILE=strategy.py; IMPROVE_LOCK_FILE=tmp/improve.lock; GAME_COUNT_FILE=game_count.txt
+REJECTED_HASHES_FILE=tmp/state/rejected_hashes.txt
+source "$ROOT/strategy/ab_interleave.sh"
+source "$ROOT/strategy/ab_gate.sh"
+pass=0; fail=0
+ok() { pass=$((pass+1)); }
+ng() { fail=$((fail+1)); echo "FAIL: $*"; }
+
+_ab_gate_before_game
+[ -f tmp/state/ab_state.json ] && ok || ng "reviewed manifest must start through existing gate"
+[ "$(_ab_state_get b_hash)" = "$B" ] && ok || ng "active B hash"
+[ ! -d tmp/state/ab_candidate ] && ok || ng "candidate slot must move to history after start"
+python3 - <<'PY' || ng "repo experiment state must pin manifest and primary"
+import json
+state=json.load(open("tmp/state/ab_state.json"))
+assert state["repo_experiment_id"] == "repo_queue_gate_test", state
+assert state["repo_manifest_path"] == "experiments/test.json", state
+assert state["decision_mode"] == "repo_preregistration", state
+assert state["primary"] == "score", state
+assert state["pattern"] == "ABBA", state
+PY
+python3 - <<'PY' || ng "queue state must mark started"
+import json
+state=json.load(open("tmp/state/ab_repo_queue.json"))
+entry=state["experiments"]["repo_queue_gate_test"]
+assert entry["status"] == "started", entry
+PY
+lastlog_before="$LOGS"
+
+# active A/B 中は次 manifest を変換しない (単一スロット直列)。
+_ab_gate_before_game
+[ "$LOGS" = "$lastlog_before" ] && ok || ng "active A/B must return before repo scan"
+
+# selection は従来の ab_decide ではなく manifest の ab_verdict 規則を使う。
+# 3 blocks で B 劣後なら final_blocks=3 の事前登録どおり REJECT へ進む。
+python3 - <<'PY'
+import json
+rows=[]
+for block in range(3):
+    base=block*4
+    rows.extend([
+        {"idx": base, "arm": "A", "score": 300 + (block % 2) * 10, "turns": 100},
+        {"idx": base+1, "arm": "B", "score": 100 - (block % 2) * 10, "turns": 100},
+        {"idx": base+2, "arm": "B", "score": 100 - (block % 2) * 10, "turns": 100},
+        {"idx": base+3, "arm": "A", "score": 300 + (block % 2) * 10, "turns": 100},
+    ])
+with open("tmp/state/ab_games.jsonl", "w", encoding="utf-8") as fh:
+    for row in rows:
+        fh.write(json.dumps(row)+"\n")
+PY
+_ab_gate_after_game
+printf '%s' "$LOGS" | grep -q "repo_prereg_REJECT" && ok || ng "repo prereg reject must finish A"
+[ ! -f tmp/state/ab_state.json ] && ok || ng "repo prereg reject must retire ab_state"
+
+echo "PASS=$pass FAIL=$fail"
+[ "$fail" -eq 0 ]

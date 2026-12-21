@@ -35,13 +35,14 @@ LEGACY_PRIMARY = "score"      # primary 未記録の実験 (後方互換)
 # merges_per_turn の既定 0.10 は soviet_now#1073 の検出力計測 (2026-12-19、保存済み
 # 2,390 試合) に由来: per-game sd 0.10、+5% 検出に 211 試合/腕 (eval の約 1/2.4)。
 # 戦略差への感応は腕間比較で eval 同等以上を確認済みだが、副次主要指標としての
-# 並行観測が前提であり、全面切替の根拠ではない。
-PRIMARY_SD_DEFAULTS = {"eval": 3700.0, "score": 650.0, "merges_per_turn": 0.10}
+# 並行観測が前提であり、全面切替の根拠ではない。turns の既定 22.11 も同じ
+# 2,390 試合の実測分布 (v772 事前登録の power 計算) に由来する。
+PRIMARY_SD_DEFAULTS = {"eval": 3700.0, "score": 650.0, "merges_per_turn": 0.10, "turns": 22.11}
 # primary の値の取得元。eval と score は較正済み SD (3700 / 650) が別スケールなので、
 # ここで cross-metric に補い合わない (#288 レビュー)。primary が欠測した行は
 # primary_value() が None を返し、blocks() が不完全ブロックとして除外する。
 PRIMARY_FALLBACK = {"eval": ("eval",), "score": ("score",),
-                  "merges_per_turn": ("merges_per_turn",)}
+                  "merges_per_turn": ("merges_per_turn",), "turns": ("turns",)}
 
 # ── objective schema version (2026-10-14, issue #132 Phase 1) ─────────────
 # `eval` は建国ボーナス込みの終局評価で、型ボーナス表 (T16=25402) が 2026-09 に

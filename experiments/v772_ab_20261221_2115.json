@@ -21,6 +21,13 @@
     }
   },
   "pattern": "ABBA",
+  "automation": {
+    "schema_version": 1,
+    "auto_start": true,
+    "depends_on": [
+      "v771_CRITICAL_MERGE_PARITY_vs_root"
+    ]
+  },
   "power": {
     "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
     "turns": "mean 95.80 sd 22.11、+5% 検出に 335 試合/腕",
@@ -48,7 +55,12 @@
       "harm_z": 2.3263,
       "futility_cp_lt": 0.1,
       "futility_min_blocks": 20,
-      "guardrail_t15_ratio": 0.0
+      "guardrail_t15_ratio": 0.0,
+      "final_blocks": 110,
+      "final_games_per_arm": 220
     }
+  },
+  "sha256": {
+    "candidates/strategy_v772_nn_lane_wall.py": "060c17fdeb573558a5a0bc04e5983dd7f467cbee4cc84264981bfb92b7bb9663"
   }
 }

@@ -172,6 +172,17 @@ _ab_start_from_bundle() {
 	_ab_start_from_bundle_locked "$@"
 }
 
+_ab_bundle_meta_get() {
+	python3 - "$1/meta.json" "$2" <<'PY' 2>/dev/null || echo ""
+import json, sys
+try:
+    v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
+    print("" if v is None else v)
+except Exception:
+    print("")
+PY
+}
+
 _ab_start_from_bundle_locked() {
 	local dir="$1" pattern="${2:-ABBA}" src a b helpers_src="" pause_pre=0 reg_before
 	src="$dir/strategy.py"
@@ -190,6 +201,29 @@ _ab_start_from_bundle_locked() {
 		return 1
 	fi
 	[ -d "$dir/strategy_helpers" ] && helpers_src="$dir/strategy_helpers"
+	local repo_experiment="" repo_manifest_path="" repo_manifest_sha256="" repo_candidate_sha256="" repo_pattern="" repo_primary=""
+	if [ -f "$dir/meta.json" ]; then
+		repo_experiment=$(_ab_bundle_meta_get "$dir" repo_experiment_id)
+		repo_manifest_path=$(_ab_bundle_meta_get "$dir" repo_manifest_path)
+		repo_manifest_sha256=$(_ab_bundle_meta_get "$dir" repo_manifest_sha256)
+		repo_candidate_sha256=$(_ab_bundle_meta_get "$dir" repo_candidate_sha256)
+		repo_pattern=$(_ab_bundle_meta_get "$dir" repo_pattern)
+		repo_primary=$(_ab_bundle_meta_get "$dir" repo_primary)
+	fi
+	if [ -n "$repo_experiment" ]; then
+		python3 - "$repo_experiment" "$repo_manifest_path" "$repo_manifest_sha256" "$repo_candidate_sha256" "$repo_pattern" "$repo_primary" <<'PY' >/dev/null 2>&1 || { log "[AB-REPO-QUEUE] repo候補metadata不正 → 開始しない"; return 1; }
+import re, sys
+exp, path, msha, csha, pattern, primary = sys.argv[1:7]
+ok = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", exp) and
+      re.fullmatch(r"experiments/[A-Za-z0-9][A-Za-z0-9._-]*\.json", path) and
+      re.fullmatch(r"[0-9a-f]{64}", msha) and
+      re.fullmatch(r"[0-9a-f]{64}", csha) and
+      re.fullmatch(r"[AB]{2,16}", pattern) and "A" in pattern and "B" in pattern and
+      re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", primary))
+raise SystemExit(0 if ok else 1)
+PY
+		pattern="$repo_pattern"
+	fi
 	python3 -m py_compile "$src" >/dev/null 2>&1 || { log "[AB] 候補が py_compile 失敗"; return 1; }
 	if command -v validate_strategy_with_helpers >/dev/null 2>&1; then
 		if ! validate_strategy_with_helpers "$src" "${helpers_src:-strategy_helpers}" >/dev/null 2>&1; then
@@ -221,7 +255,7 @@ _ab_start_from_bundle_locked() {
 	# issue #866: 新規実験の既定 primary は score (eval は旧スケール混在の再較正が必要なため)。
 	# eval|score のみ受理し、typo は安全側の score へ。未知値を state に書くと
 	# state_primary が黙って legacy score へ倒すため、ここで正規化する。
-	case "$primary" in "" | eval | score) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → score"; primary="score" ;; esac
+	case "$primary" in "" | eval | score | merges_per_turn | turns) ;; *) log "[AB] AB_GATE_PRIMARY=$primary は未対応 → score"; primary="score" ;; esac
 	[ -n "$primary" ] || primary="score"
 	primary_sd=$(_ab_env_value AB_GATE_SD)
 	# issue #866: AB_GATE_SD 未指定なら開始時に帳簿から per-game SD を実測較正する
@@ -229,7 +263,12 @@ _ab_start_from_bundle_locked() {
 	# 旧スケールの固定値を閾値にしない)。明示指定は較正より優先。較正不能時は
 	# primary_sd を空のまま残し、primary_sd_source で判別できるようにする。
 	local primary_sd_source="" primary_calib=""
-	if [ -n "$primary_sd" ]; then
+	if [ -n "$repo_experiment" ]; then
+		primary="$repo_primary"
+		# 実験 manifest が primary を固定する。score 用の env/較正 SD を別指標へ流用しない。
+		primary_sd=""
+		primary_sd_source="repo_manifest_default"
+	elif [ -n "$primary_sd" ]; then
 		primary_sd_source="env"
 	else
 		local _ab_root="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -252,6 +291,8 @@ _ab_start_from_bundle_locked() {
 	rm -f "$AB_ABORT_FILE"
 	: >"$AB_GAMES_FILE"
 	AB_A_BUNDLE="$bundle_a" AB_B_BUNDLE="$bundle_b" \
+		AB_REPO_EXPERIMENT_ID="$repo_experiment" AB_REPO_MANIFEST_PATH="$repo_manifest_path" \
+		AB_REPO_MANIFEST_SHA256="$repo_manifest_sha256" AB_REPO_CANDIDATE_SHA256="$repo_candidate_sha256" \
 		python3 - "$AB_STATE_FILE" "$a" "$b" "$pattern" "$src" "${GAME_COUNT_FILE:-game_count.txt}" "$pause_pre" "${reg_before:-0}" "$([ -n "$helpers_src" ] && echo 1 || echo 0)" "$primary" "$primary_sd" "$looks" "$maxb" "$fut" "$primary_sd_source" "$primary_calib" <<'PY' || return 1
 import json, os, sys, time
 
@@ -336,6 +377,14 @@ st = {"a_hash": sys.argv[2], "b_hash": sys.argv[3], "pattern": sys.argv[4], "alt
       "a_env": os.environ.get("AB_A_ENV", ""), "b_env": os.environ.get("AB_B_ENV", ""),
       # 着手を決める一式 (戦略 + 到達 helper + 解析器 + runner + モード) の hash
       "a_policy_bundle": os.environ.get("AB_A_BUNDLE", ""), "b_policy_bundle": os.environ.get("AB_B_BUNDLE", "")}
+if os.environ.get("AB_REPO_EXPERIMENT_ID"):
+    st.update({
+        "repo_experiment_id": os.environ.get("AB_REPO_EXPERIMENT_ID", ""),
+        "repo_manifest_path": os.environ.get("AB_REPO_MANIFEST_PATH", ""),
+        "repo_manifest_sha256": os.environ.get("AB_REPO_MANIFEST_SHA256", ""),
+        "repo_candidate_sha256": os.environ.get("AB_REPO_CANDIDATE_SHA256", ""),
+        "decision_mode": "repo_preregistration",
+    })
 json.dump(st, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 PY
 	./set_toggle.sh REGRESSION_DISABLED=1 >/dev/null 2>&1 &&
@@ -650,6 +699,47 @@ PY
 	return 0
 }
 
+_ab_repo_queue_state_file() {
+	printf '%s' "${AB_REPO_QUEUE_STATE_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_repo_queue.json}"
+}
+
+# reviewed な repo manifest を、既存の単一 candidate slot 形式へ変換する。
+# 開始自体はこのファイルの既存境界 (base/rejected/prediction/spawn/validator)
+# に委ねる。変換器の失敗は自動実験を行わない安全側に倒し、通常の改善候補を
+# 妨げない。
+_ab_repo_queue_prepare() {
+	[ -f tools/ab_repo_queue.py ] || return 0
+	local out rc
+	out=$(python3 tools/ab_repo_queue.py prepare \
+		--repo-root . \
+		--experiments-dir experiments \
+		--state-file "$(_ab_repo_queue_state_file)" \
+		--candidate-dir "$AB_CANDIDATE_DIR" \
+		--history-file "$AB_HISTORY_FILE" \
+		--strategy-file "${STRATEGY_FILE:-strategy.py}" 2>/dev/null)
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		log "[AB-REPO-QUEUE] manifest変換失敗 → 自動候補は出さない"
+		return 0
+	fi
+	if printf '%s' "$out" | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("prepared") else 1)' 2>/dev/null; then
+		log "[AB-REPO-QUEUE] reviewed manifest を candidate slot へ変換"
+	fi
+	return 0
+}
+
+_ab_repo_queue_mark_candidate() {
+	[ -f tools/ab_repo_queue.py ] || return 0
+	[ -f "$AB_CANDIDATE_DIR/meta.json" ] || return 0
+	python3 tools/ab_repo_queue.py mark-from-meta \
+		--state-file "$(_ab_repo_queue_state_file)" \
+		--meta-file "$AB_CANDIDATE_DIR/meta.json" \
+		--status "$1" \
+		--reason "$2" >/dev/null 2>&1 || \
+		log "[AB-REPO-QUEUE] queue状態更新失敗 status=$1"
+	return 0
+}
+
 # 境界 (play_one_game 冒頭): 候補があれば A/B を開始する。
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
@@ -659,6 +749,9 @@ _ab_gate_before_game() {
 	if command -v _rollback_episode_prepare_candidate >/dev/null 2>&1; then
 		_rollback_episode_prepare_candidate || true
 	fi
+	if ! _ab_gate_candidate_pending; then
+		_ab_repo_queue_prepare || true
+	fi
 	_ab_gate_candidate_pending || return 0
 	local base root cand
 	base=$(_ab_meta_get base_hash)
@@ -666,12 +759,14 @@ _ab_gate_before_game() {
 	root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}")
 	if [ "$base" != "$root" ]; then
 		log "[AB-GATE] 候補 ${cand:0:12} の base ${base:0:12} が現 root ${root:0:12} と違う → 破棄 (stale_base)"
+		_ab_repo_queue_mark_candidate failed stale_base
 		mkdir -p "$AB_HISTORY_DIR"
 		mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_stale_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
 		return 0
 	fi
 	if grep -qx "$cand" "$AB_REJECTED_FILE" 2>/dev/null; then
 		log "[AB-GATE] 候補 ${cand:0:12} は棄却済み hash → 破棄"
+		_ab_repo_queue_mark_candidate failed rejected_hash
 		rm -rf "$AB_CANDIDATE_DIR"
 		return 0
 	fi
@@ -696,11 +791,19 @@ PY
 		return 0
 	fi
 	local pattern
-	pattern=$(_ab_env_value SOREN_AB_PATTERN)
+	pattern=$(_ab_meta_get repo_pattern)
+	if [ -z "$pattern" ]; then
+		pattern=$(_ab_env_value SOREN_AB_PATTERN)
+	fi
 	[ -n "$pattern" ] || pattern="ABBA"
 	if _ab_start_from_bundle "$AB_CANDIDATE_DIR" "$pattern"; then
 		if command -v _rollback_episode_tag_state >/dev/null 2>&1; then
 			_rollback_episode_tag_state || true
+		fi
+		if [ "$(_ab_state_get b_hash)" = "$cand" ]; then
+			_ab_repo_queue_mark_candidate started started
+		else
+			log "[AB-REPO-QUEUE] 開始hashが候補metaと不一致 → queue状態は started にしない"
 		fi
 		_ab_gate_release_prediction_boundary
 		mkdir -p "$AB_HISTORY_DIR"
@@ -716,6 +819,7 @@ PY
 			command -v _rollback_episode_mark_eliminated >/dev/null 2>&1 && _rollback_episode_mark_eliminated "$cand" "ab_start_failed" >/dev/null 2>&1 || true
 		fi
 		log "[AB-GATE] A/B 開始失敗 → 候補を破棄"
+		_ab_repo_queue_mark_candidate failed ab_start_failed
 		rm -rf "$AB_CANDIDATE_DIR"
 	fi
 	return 0
@@ -732,6 +836,48 @@ _ab_gate_after_game_body() {
 		return 0
 	fi
 	local looks maxb fut rulev out verdict k m harm harm_z fut_ucb fut_z decision_class endpoint
+	local repo_manifest repo_manifest_sha256 repo_actual_sha256 repo_phase repo_reason
+	repo_manifest=$(_ab_state_get repo_manifest_path)
+	repo_phase=$(_ab_state_get confirmation_phase 2>/dev/null || true)
+	if [ -n "$repo_manifest" ] && [ "$repo_phase" != "confirmation" ]; then
+		# repo 事前登録実験の selection は ab_verdict だけで判定する。
+		# manifest が欠落・改変された場合は従来 rule へfallbackせず、実験を継続したまま判定停止する。
+		repo_manifest_sha256=$(_ab_state_get repo_manifest_sha256)
+		if [ ! -f "$repo_manifest" ]; then
+			log "[AB-REPO-QUEUE] manifest欠落 ($repo_manifest) → 事前登録判定を停止"
+			return 0
+		fi
+		repo_actual_sha256=$(sha256sum "$repo_manifest" 2>/dev/null | awk '{print $1}')
+		if [ -z "$repo_manifest_sha256" ] || [ "$repo_actual_sha256" != "$repo_manifest_sha256" ]; then
+			log "[AB-REPO-QUEUE] manifest hash不一致 → 事前登録判定を停止"
+			return 0
+		fi
+		out=$(python3 tools/ab_verdict.py --manifest "$repo_manifest" --games "$AB_GAMES_FILE" --json 2>/dev/null) || { log "[AB-REPO-QUEUE] ab_verdict 失敗"; return 0; }
+		verdict=$(printf '%s' "$out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('verdict',''))" 2>/dev/null)
+		k=$(printf '%s' "$out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('k',0))" 2>/dev/null)
+		m=$(printf '%s' "$out" | python3 -c "import sys,json; v=json.load(sys.stdin).get('primary_mean'); print('-' if v is None else '%.4g'%v)" 2>/dev/null)
+		harm=$(printf '%s' "$out" | python3 -c "import sys,json; v=json.load(sys.stdin).get('ucb90'); print('-' if v is None else '%.4g'%v)" 2>/dev/null)
+		repo_reason=$(printf '%s' "$out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('reason',''))" 2>/dev/null)
+		log "[AB-REPO-QUEUE] k=$k mean(B-A)=$m ucb=$harm verdict=$verdict reason=$repo_reason"
+		case "$verdict" in
+		ADOPT)
+			if _ab_gate_dry_run; then
+				log "[AB-REPO-QUEUE] (dry-run) would ADOPT B"
+			else
+				_ab_finish B "repo_prereg_adopt k=$k mean=$m reason=$repo_reason" || true
+			fi
+			;;
+		HARM_STOP | FUTILITY_STOP | REJECT)
+			if _ab_gate_dry_run; then
+				log "[AB-REPO-QUEUE] (dry-run) would finish A ($verdict)"
+			else
+				_ab_finish A "repo_prereg_$verdict k=$k mean=$m reason=$repo_reason" || true
+			fi
+			;;
+		*) : ;;
+		esac
+		return 0
+	fi
 	rulev=$(_ab_state_get decision_rule_version)
 	# versioned state は開始時に固定した decision_rule だけを使う。既に走っている
 	# legacy state は旧挙動を変えないため、従来どおり現在の env override を渡す。
