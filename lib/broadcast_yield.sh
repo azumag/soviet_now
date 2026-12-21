@@ -41,7 +41,13 @@ except Exception:
 if not isinstance(state, dict) or state.get("active") is not True:
     sys.exit(1)
 expires = state.get("expires_at")
-if isinstance(expires, (int, float)) and time.time() > expires:
+# docich#7599: docich yield_driver.read_yield_state() と同じ fail-closed 検証。
+# None/文字列/NaN/Infinity/非正/期限切れは非活性扱いにする（従来は active 扱いで
+# 音声ミュート・PiP 退避・コメント抑止が恒久残存し得た）。
+import math
+if type(expires) not in (int, float) or not math.isfinite(expires) or expires <= 0:
+    sys.exit(1)
+if time.time() > expires:
     sys.exit(1)
 sys.exit(0)
 PY

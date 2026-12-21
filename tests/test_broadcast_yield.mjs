@@ -24,7 +24,7 @@ test('broadcastYieldActive is false with no state file (既定 OFF)', () => {
 
 test('broadcastYieldActive is true only for active unexpired state', () => {
   const dir = tmpdir();
-  const file = writeState(dir, { active: true, corner: 'weather', since: 1 });
+  const file = writeState(dir, { active: true, corner: 'weather', since: 1, expires_at: Math.floor(Date.now() / 1000) + 3600 });
   assert.equal(broadcastYieldActive(file), true);
   fs.writeFileSync(file, JSON.stringify({ active: false }));
   assert.equal(broadcastYieldActive(file), false);
@@ -32,6 +32,22 @@ test('broadcastYieldActive is true only for active unexpired state', () => {
   assert.equal(broadcastYieldActive(file), false, 'expired state must not suppress');
   fs.writeFileSync(file, 'not json');
   assert.equal(broadcastYieldActive(file), false, 'broken file must not suppress');
+});
+
+test('broadcastYieldActive is false for missing or invalid expires_at (docich#7599 fail-closed)', () => {
+  const dir = tmpdir();
+  for (const broken of [
+    { active: true, corner: 'weather' },
+    { active: true, corner: 'weather', expires_at: 'soon' },
+    { active: true, corner: 'weather', expires_at: null },
+    { active: true, corner: 'weather', expires_at: -1 },
+    { active: true, corner: 'weather', expires_at: 0 },
+  ]) {
+    const file = writeState(dir, broken);
+    assert.equal(broadcastYieldActive(file), false, JSON.stringify(broken));
+  }
+  // Infinity は JSON で表現できないため素朴な巨大値と NaN 相当は parse 後に現れないが、
+  // 非有限・非数値を reject する契約は上記で網羅される。
 });
 
 test('broadcastYieldAudit appends jsonl without throwing', () => {
@@ -152,7 +168,7 @@ test('yield OFF: BGM and SE spawn exactly as before (既定 OFF で現行挙動�
 
 test('yield ON: start/playDrop/ensureBgm spawn nothing and audit is written', () => {
   const dir = tmpdir();
-  const stateFile = writeState(dir, { active: true, corner: 'weather' });
+  const stateFile = writeState(dir, { active: true, corner: 'weather', expires_at: Math.floor(Date.now() / 1000) + 3600 });
   const auditFile = path.join(dir, 'audit.jsonl');
   const prevAudit = process.env.BROADCAST_YIELD_AUDIT_FILE;
   process.env.BROADCAST_YIELD_AUDIT_FILE = auditFile;
@@ -186,7 +202,7 @@ test('yield activation mid-play stops playing audio; clearing resumes via health
     h.audio.start();
     assert.equal(h.spawns.length, 1);
     // activate yield mid-play: enforcement via observeState must kill the child
-    writeState(dir, { active: true, corner: 'weather' });
+    writeState(dir, { active: true, corner: 'weather', expires_at: Math.floor(Date.now() / 1000) + 3600 });
     h.audio.observeState({ makeSorenCount: 0 });
     const bgmChild = h.spawns[0].child;
     assert.ok(bgmChild.kills.length > 0, 'playing BGM child must be killed on yield activation');

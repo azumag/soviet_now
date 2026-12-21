@@ -33,6 +33,22 @@ CMD="${1:-status}"
 STATE_FILE="$(broadcast_yield_state_file)"
 PREDICTION_FILE="${TMP_STATE_DIR:-tmp/state}/current_prediction.json"
 
+# docich#7599: activate/deactivate/renew の状態変更は state 隣の lockfile で
+# 直列化する。docich yield_driver の renew fallback も同じ `<state>.lock` を
+# 掴むため、read〜write の間に削除・再生成が割り込む競合（削除済み yield の
+# 6時間 TTL 蘇生）を防ぐ。
+case "$CMD" in
+activate|deactivate|renew)
+	mkdir -p "$(dirname "$STATE_FILE")"
+	LOCK_FILE="${STATE_FILE}.lock"
+	exec 9>"$LOCK_FILE"
+	if ! flock -x 9; then
+		echo "broadcast_yield_control: state lock failed" >&2
+		exit 1
+	fi
+	;;
+esac
+
 case "$CMD" in
 activate)
 	corner="${2:-unknown}"
@@ -136,6 +152,46 @@ PY
 	fi
 	echo "broadcast_yield: deactivated"
 	;;
+renew)
+	corner="${2:-}"
+	ttl="${3:-21600}"
+	if [ -z "$corner" ]; then
+		echo "Usage: $0 renew <corner> [ttl_sec]" >&2
+		exit 2
+	fi
+	# 既存の active state の TTL だけを延長する。activate と違い PiP 操作や
+	# predictions cancel を行わない（rotation tick ごとの副作用再実行を防ぐ）。
+	# expires_at の fail-closed 検証は lib/broadcast_yield.sh と同じ契約:
+	# 欠損・非数値・非有限・非正・期限切れは refuse し、蘇生しない。
+	python3 - "$STATE_FILE" "$corner" "$ttl" <<'PY'
+import json, math, os, sys, tempfile, time
+path, corner, ttl = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    state = json.load(open(path, encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+if (not isinstance(state, dict) or state.get("active") is not True
+        or state.get("corner") != corner):
+    sys.exit(1)
+expires = state.get("expires_at")
+if (type(expires) not in (int, float) or not math.isfinite(expires)
+        or expires <= 0 or time.time() > expires):
+    sys.exit(1)
+state["expires_at"] = int(time.time()) + ttl
+fd, name = tempfile.mkstemp(prefix=os.path.basename(path), dir=os.path.dirname(path) or ".")
+with os.fdopen(fd, "w") as fh:
+    json.dump(state, fh, ensure_ascii=False)
+os.replace(name, path)
+sys.exit(0)
+PY
+	if [ $? -eq 0 ]; then
+		broadcast_yield_audit "broadcast_yield_control" "renew" "corner=$corner ttl=$ttl"
+		echo "broadcast_yield: renewed (corner=$corner ttl=${ttl}s)"
+	else
+		echo "broadcast_yield: renew refused (corner=$corner)" >&2
+		exit 1
+	fi
+	;;
 status)
 	if broadcast_yield_active; then
 		echo "broadcast_yield: active"
@@ -145,7 +201,7 @@ status)
 	fi
 	;;
 *)
-	echo "Usage: $0 activate <corner> [ttl_sec] [pip_mode] [pip_rect] | deactivate | status" >&2
+	echo "Usage: $0 activate <corner> [ttl_sec] [pip_mode] [pip_rect] | renew <corner> [ttl_sec] | deactivate | status" >&2
 	exit 2
 	;;
 esac
