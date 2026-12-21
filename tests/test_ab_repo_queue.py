@@ -129,6 +129,13 @@ class RepoQueueTest(unittest.TestCase):
         state = json.loads((self.root / "tmp/state/ab_repo_queue.json").read_text(encoding="utf-8"))
         self.assertEqual(state["experiments"]["test_experiment"]["status"], "emitted")
 
+    def test_empty_candidate_dir_remnant_is_recovered(self) -> None:
+        self.write_manifest("a_auto.json")
+        (self.root / "tmp/state/ab_candidate").mkdir()
+        result = self.run_prepare()
+        self.assertTrue(result["prepared"])
+        self.assertTrue((self.root / "tmp/state/ab_candidate/strategy.py").is_file())
+
     def test_sha_mismatch_is_fail_closed(self) -> None:
         self.write_manifest("a_auto.json", sha="0" * 64)
         result = self.run_prepare()

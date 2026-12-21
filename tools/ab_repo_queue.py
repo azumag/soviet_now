@@ -370,7 +370,13 @@ def write_candidate(
         }
         atomic_write_json(tmpd / "meta.json", meta)
         if candidate_dir.exists():
-            raise QueueError("candidate_slot_occupied")
+            # 既存 writer は完成前に tmp dir へ書くため、空 dir は completed
+            # candidate の一部ではあり得ない。過去の中断残骸だけは回収し、
+            # 中身のある slot はこれまでどおり占有として fail-closed にする。
+            if candidate_dir.is_dir() and not any(candidate_dir.iterdir()):
+                candidate_dir.rmdir()
+            else:
+                raise QueueError("candidate_slot_occupied")
         os.replace(tmpd, candidate_dir)
     except Exception:
         shutil.rmtree(tmpd, ignore_errors=True)
