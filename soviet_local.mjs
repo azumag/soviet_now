@@ -1063,7 +1063,6 @@ async function setUnityYieldAudioMuted(page, active, audioDiagLog = () => {}) {
 async function installUnityVolumeReapply(page, { yieldMuted = false } = {}) {
   const bgmVolume = (BGM_VOLUME != null && Number.isFinite(BGM_VOLUME)) ? BGM_VOLUME : null;
   const seVolume = (SE_VOLUME != null && Number.isFinite(SE_VOLUME)) ? SE_VOLUME : null;
-  if (bgmVolume == null && seVolume == null && !yieldMuted) return;
 
   await page.evaluate(({
     bgmVolume: nextBgm,
@@ -3108,6 +3107,7 @@ async function runLocalController() {
   let muteFlagReason = '';
   let lastMuteFlagCheckAt = 0;
   let lastYieldAudioCheckAt = 0;
+  let yieldAudioSyncPending = false;
   let lastAudioRouteHealAt = 0;
   let lastAudioWatchdogAt = 0;
   let lastUnityAudioRecoverAt = 0;
@@ -3301,7 +3301,7 @@ async function runLocalController() {
       // branch (a stuck branch would also block game resumption).
       isMuted = false;
       lastYieldAudioCheckAt = 0;
-      await setUnityYieldAudioMuted(page, yieldAudioMuted, audioDiagLog);
+      yieldAudioSyncPending = true;
     }
 
     // ADR 0009: yield 中（PiP/裏進行）はゲーム本体の Unity BGM/SE も抑止する。
@@ -3311,9 +3311,11 @@ async function runLocalController() {
       const nextYieldAudioMuted = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) !== null;
       if (nextYieldAudioMuted !== yieldAudioMuted) {
         yieldAudioMuted = nextYieldAudioMuted;
-        if (!shouldMute && !isMuted) {
-          await setUnityYieldAudioMuted(page, yieldAudioMuted, audioDiagLog);
-        }
+        yieldAudioSyncPending = true;
+      }
+      if (yieldAudioSyncPending && !shouldMute && !isMuted) {
+        const synced = await setUnityYieldAudioMuted(page, yieldAudioMuted, audioDiagLog);
+        if (synced != null) yieldAudioSyncPending = false;
       }
     }
 
@@ -3518,6 +3520,7 @@ async function runLocalController() {
                 yieldAudioMuted = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) !== null;
                 await installUnityVolumeReapply(page, { yieldMuted: yieldAudioMuted });
                 lastYieldAudioCheckAt = Date.now();
+                yieldAudioSyncPending = false;
                 // Re-inject best score
                 try {
                   const bestScore = parseInt(fs.readFileSync('best_score.txt', 'utf-8').trim(), 10);

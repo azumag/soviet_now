@@ -48,4 +48,5 @@ test('soviet_local mutes Unity audio while yield is active and restores after re
   assert.match(LOCAL, /'SetSEVolume', 0/);
   assert.match(LOCAL, /installUnityVolumeReapply\(page, \{ yieldMuted: yieldAudioMuted \}\)/);
   assert.match(LOCAL, /YIELD_UNITY_AUDIO_RECHECK_MS/);
+  assert.match(LOCAL, /yieldAudioSyncPending/);
 });
