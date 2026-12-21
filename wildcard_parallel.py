@@ -124,7 +124,9 @@ def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dic
 
     - SOREN_CHROME_VIEWPORT_SIZE: 小 viewport (未指定 640x360、不正値は既定へ)
     - SOREN_GAME_RENDER_FPS: 低 fps (未指定 15、範囲外は 15)
-    - WILDCARD_PARALLEL_AUDIO_MUTE=1 のとき BGM/SE を off
+    - WILDCARD_PARALLEL_AUDIO_MUTE=1 のとき BGM/SE を 0（無音）
+    - BROADCAST_YIELD_STATE_FILE: 候補 cwd が隔離されていても本体と同じ
+      yield 状態を読めるよう絶対パスを渡す
     内部解像度 (SOREN_GAME_INTERNAL_SIZE) は触らない。
     """
     source = os.environ if environ is None else environ
@@ -139,9 +141,16 @@ def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dic
         "SOREN_CHROME_WINDOW_SIZE": f"{viewport[0]},{viewport[1]}",
         "SOREN_GAME_RENDER_FPS": str(fps),
     }
+    yield_state = Path(
+        source.get("BROADCAST_YIELD_STATE_FILE")
+        or (REPO_ROOT / "tmp" / "state" / "broadcast_yield.json")
+    )
+    if not yield_state.is_absolute():
+        yield_state = (REPO_ROOT / yield_state).resolve()
+    out["BROADCAST_YIELD_STATE_FILE"] = str(yield_state)
     if parse_wildcard_audio_mute(source.get("WILDCARD_PARALLEL_AUDIO_MUTE", "0")):
-        out["SOREN_BGM_VOLUME"] = "off"
-        out["SOREN_SE_VOLUME"] = "off"
+        out["SOREN_BGM_VOLUME"] = "0"
+        out["SOREN_SE_VOLUME"] = "0"
     return out
 
 
@@ -2584,6 +2593,7 @@ def _write_tmux_bridge_script(workdir: Path, env: dict, stdout_path: Path, stder
         "XDG_CACHE_HOME",
         "PLAYWRIGHT_BROWSERS_PATH",
         "RUSSIA_CELEBRATION_ENABLED",
+        "BROADCAST_YIELD_STATE_FILE",
     }
     allowed_prefixes = ("SOREN_", "WILDCARD_", "NODE_")
     lines = ["#!/bin/bash", "set -e", f"cd {shlex.quote(str(workdir.resolve()))}"]

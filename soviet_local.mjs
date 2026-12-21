@@ -37,6 +37,11 @@ import { nextGameInstanceId } from './lib/jev_game_nonce.mjs';
 import { resolveDropPieceId } from './lib/jev_drop_piece.mjs';
 import { GameObservationWriter } from './lib/game_observation.mjs';
 import { readBroadcastYieldState } from './lib/broadcast_yield.mjs';
+import {
+  parseUnityVolume,
+  unityRestoreVolumes,
+  unityYieldTargets,
+} from './lib/unity_audio_yield.mjs';
 import { decidePipTarget, findGameWindowId, pipExit } from './lib/pip_control.mjs';
 import {
   convergeYieldStartup,
@@ -175,12 +180,17 @@ const CHROME_AUDIO_OUTPUT_LABEL = process.env.SOREN_CHROME_AUDIO_OUTPUT_LABEL ||
 // AudioManager: 実音量 = defaultVolume * 0.125 * value (slider int 0..10, 既定3)。
 // SE は既定 1.5 (=既定3の半分)。BGM は通常本線では触らず、並列評価などが env で指定する。
 const SE_VOLUME_RAW = process.env.SOREN_SE_VOLUME ?? '1.5';
-const SE_VOLUME = (SE_VOLUME_RAW === 'off' || SE_VOLUME_RAW === '') ? null : Number(SE_VOLUME_RAW);
 const BGM_VOLUME_RAW = process.env.SOREN_BGM_VOLUME ?? 'off';
-const BGM_VOLUME = (BGM_VOLUME_RAW === 'off' || BGM_VOLUME_RAW === '') ? null : Number(BGM_VOLUME_RAW);
+const SE_VOLUME = parseUnityVolume(SE_VOLUME_RAW);
+const BGM_VOLUME = parseUnityVolume(BGM_VOLUME_RAW);
+const UNITY_RESTORE_VOLUMES = unityRestoreVolumes({ bgm: BGM_VOLUME, se: SE_VOLUME });
 const UNITY_VOLUME_REAPPLY_MS = parseInt(process.env.SOREN_UNITY_VOLUME_REAPPLY_MS || '5000', 10);
 const UNITY_AUDIO_WATCHDOG_MS = parseInt(process.env.SOREN_UNITY_AUDIO_WATCHDOG_MS || '10000', 10);
 const UNITY_AUDIO_RECOVER_COOLDOWN_MS = parseInt(process.env.SOREN_UNITY_AUDIO_RECOVER_COOLDOWN_MS || '30000', 10);
+const YIELD_UNITY_AUDIO_RECHECK_MS = Math.max(
+  100,
+  parseInt(process.env.SOREN_YIELD_AUDIO_RECHECK_MS || '1000', 10) || 1000,
+);
 const DIRECT_OVERLAY_CONFIG = loadDirectOverlayConfig();
 
 function writeJsonAtomic(filePath, data) {
@@ -1017,22 +1027,74 @@ async function applyUnityVolume(page, label, objectName, methodName, volume, att
   return { configured: true, applied };
 }
 
-async function installUnityVolumeReapply(page) {
+async function setUnityYieldAudioMuted(page, active, audioDiagLog = () => {}) {
+  try {
+    const result = await withTimeout(page.evaluate(({ active: muted, restoreBgm, restoreSe }) => {
+      window.__sorenYieldAudioMuted = Boolean(muted);
+      if (!window.unityInstance || typeof window.unityInstance.SendMessage !== 'function') {
+        return { applied: false, muted: Boolean(muted) };
+      }
+      if (muted) {
+        window.unityInstance.SendMessage('Audio Manager', 'SetBGMVolume', 0);
+        window.unityInstance.SendMessage('Audio Manager', 'SetSEVolume', 0);
+        window.__sorenYieldAudioMutedApplied = true;
+        return { applied: true, muted: true };
+      }
+      if (window.__sorenYieldAudioMutedApplied) {
+        window.unityInstance.SendMessage('Audio Manager', 'SetBGMVolume', restoreBgm);
+        window.unityInstance.SendMessage('Audio Manager', 'SetSEVolume', restoreSe);
+        window.__sorenYieldAudioMutedApplied = false;
+        return { applied: true, muted: false, restored: true };
+      }
+      return { applied: true, muted: false, restored: false };
+    }, {
+      active: Boolean(active),
+      restoreBgm: UNITY_RESTORE_VOLUMES.bgm,
+      restoreSe: UNITY_RESTORE_VOLUMES.se,
+    }), 3000, 'yield unity audio');
+    audioDiagLog(`[YIELD-AUDIO] muted=${Boolean(active)} ${JSON.stringify(result)}`);
+    return result;
+  } catch (e) {
+    audioDiagLog(`[YIELD-AUDIO-ERROR] muted=${Boolean(active)} ${(e && e.message) || String(e)}`);
+    return null;
+  }
+}
+
+async function installUnityVolumeReapply(page, { yieldMuted = false } = {}) {
   const bgmVolume = (BGM_VOLUME != null && Number.isFinite(BGM_VOLUME)) ? BGM_VOLUME : null;
   const seVolume = (SE_VOLUME != null && Number.isFinite(SE_VOLUME)) ? SE_VOLUME : null;
-  if (bgmVolume == null && seVolume == null) return;
+  if (bgmVolume == null && seVolume == null && !yieldMuted) return;
 
-  await page.evaluate(({ bgmVolume: nextBgm, seVolume: nextSe, intervalMs }) => {
+  await page.evaluate(({
+    bgmVolume: nextBgm,
+    seVolume: nextSe,
+    intervalMs,
+    yieldMuted: initialYieldMuted,
+    restoreBgm,
+    restoreSe,
+  }) => {
+    window.__sorenYieldAudioMuted = Boolean(initialYieldMuted);
     const apply = () => {
       try {
         if (window.__sorenGameLifecycleStopped) return;
         if (!window.unityInstance || typeof window.unityInstance.SendMessage !== 'function') return;
+        if (window.__sorenYieldAudioMuted) {
+          window.unityInstance.SendMessage('Audio Manager', 'SetBGMVolume', 0);
+          window.unityInstance.SendMessage('Audio Manager', 'SetSEVolume', 0);
+          window.__sorenYieldAudioMutedApplied = true;
+          return;
+        }
         if (nextBgm != null) {
           window.unityInstance.SendMessage('Audio Manager', 'SetBGMVolume', nextBgm);
+        } else if (window.__sorenYieldAudioMutedApplied) {
+          window.unityInstance.SendMessage('Audio Manager', 'SetBGMVolume', restoreBgm);
         }
         if (nextSe != null) {
           window.unityInstance.SendMessage('Audio Manager', 'SetSEVolume', nextSe);
+        } else if (window.__sorenYieldAudioMutedApplied) {
+          window.unityInstance.SendMessage('Audio Manager', 'SetSEVolume', restoreSe);
         }
+        if (window.__sorenYieldAudioMutedApplied) window.__sorenYieldAudioMutedApplied = false;
       } catch (_) {
         // Unity may not be ready during scene loads; the next tick will retry.
       }
@@ -1041,7 +1103,14 @@ async function installUnityVolumeReapply(page) {
     if (Number.isFinite(intervalMs) && intervalMs > 0 && !window.__sorenUnityVolumeReapplyTimer) {
       window.__sorenUnityVolumeReapplyTimer = setInterval(apply, intervalMs);
     }
-  }, { bgmVolume, seVolume, intervalMs: UNITY_VOLUME_REAPPLY_MS });
+  }, {
+    bgmVolume,
+    seVolume,
+    intervalMs: UNITY_VOLUME_REAPPLY_MS,
+    yieldMuted,
+    restoreBgm: UNITY_RESTORE_VOLUMES.bgm,
+    restoreSe: UNITY_RESTORE_VOLUMES.se,
+  });
 }
 
 // Hardened static file server (docich issue #36): binds to loopback only by
@@ -2929,9 +2998,12 @@ async function runLocalController() {
   // AudioManager の音量スライダー onValueChanged と同一実体を SendMessage で操作する。
   // AudioManager は Awake で初期化されるため初回はリトライし、その後も
   // 並列評価窓の BGM が画面遷移などで戻らないよう短い間隔で再適用する。
-  await applyUnityVolume(page, 'BGM', 'Audio Manager', 'SetBGMVolume', BGM_VOLUME);
-  await applyUnityVolume(page, 'SE', 'Audio Manager', 'SetSEVolume', SE_VOLUME);
-  await installUnityVolumeReapply(page);
+  // yield 活性中の起動ではゲーム本体の Unity 音声も最初から無音にする。
+  let yieldAudioMuted = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) !== null;
+  const initialUnityTargets = unityYieldTargets({ bgm: BGM_VOLUME, se: SE_VOLUME }, yieldAudioMuted);
+  await applyUnityVolume(page, 'BGM', 'Audio Manager', 'SetBGMVolume', initialUnityTargets.bgm);
+  await applyUnityVolume(page, 'SE', 'Audio Manager', 'SetSEVolume', initialUnityTargets.se);
+  await installUnityVolumeReapply(page, { yieldMuted: yieldAudioMuted });
 
   try {
   } catch (e) {
@@ -3035,6 +3107,7 @@ async function runLocalController() {
   let muteFlagMuted = fs.existsSync(MUTE_FLAG_FILE);
   let muteFlagReason = '';
   let lastMuteFlagCheckAt = 0;
+  let lastYieldAudioCheckAt = 0;
   let lastAudioRouteHealAt = 0;
   let lastAudioWatchdogAt = 0;
   let lastUnityAudioRecoverAt = 0;
@@ -3227,6 +3300,21 @@ async function runLocalController() {
       // Always clear muted state so the loop never gets stuck re-entering this
       // branch (a stuck branch would also block game resumption).
       isMuted = false;
+      lastYieldAudioCheckAt = 0;
+      await setUnityYieldAudioMuted(page, yieldAudioMuted, audioDiagLog);
+    }
+
+    // ADR 0009: yield 中（PiP/裏進行）はゲーム本体の Unity BGM/SE も抑止する。
+    // 状態ファイルが無い・壊れている・期限切れは非活性で従来どおり。
+    if (Date.now() - lastYieldAudioCheckAt >= YIELD_UNITY_AUDIO_RECHECK_MS) {
+      lastYieldAudioCheckAt = Date.now();
+      const nextYieldAudioMuted = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) !== null;
+      if (nextYieldAudioMuted !== yieldAudioMuted) {
+        yieldAudioMuted = nextYieldAudioMuted;
+        if (!shouldMute && !isMuted) {
+          await setUnityYieldAudioMuted(page, yieldAudioMuted, audioDiagLog);
+        }
+      }
     }
 
     if (!shouldMute && !isMuted && Date.now() - lastAudioRouteHealAt > 10000) {
@@ -3425,6 +3513,11 @@ async function runLocalController() {
               if (s && s.state) {
                 console.log(`[BRIDGE] Recovered after reload, state: ${s.state}`);
                 externalGameAudio.observeState(s);
+                // reload で page 内の音量再適用タイマーと yield フラグが消える
+                // ため、現在の yield 状態で再設置する。
+                yieldAudioMuted = readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) !== null;
+                await installUnityVolumeReapply(page, { yieldMuted: yieldAudioMuted });
+                lastYieldAudioCheckAt = Date.now();
                 // Re-inject best score
                 try {
                   const bestScore = parseInt(fs.readFileSync('best_score.txt', 'utf-8').trim(), 10);

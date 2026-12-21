@@ -39,8 +39,17 @@ class TestSmallViewportEnv(unittest.TestCase):
         })
         self.assertEqual(env["SOREN_CHROME_VIEWPORT_SIZE"], "800,450")
         self.assertEqual(env["SOREN_GAME_RENDER_FPS"], "24")
-        self.assertEqual(env["SOREN_BGM_VOLUME"], "off")
-        self.assertEqual(env["SOREN_SE_VOLUME"], "off")
+        self.assertEqual(env["SOREN_BGM_VOLUME"], "0")
+        self.assertEqual(env["SOREN_SE_VOLUME"], "0")
+        self.assertTrue(os.path.isabs(env["BROADCAST_YIELD_STATE_FILE"]))
+        self.assertTrue(env["BROADCAST_YIELD_STATE_FILE"].endswith("/tmp/state/broadcast_yield.json"))
+
+    def test_yield_state_file_env_is_absolute(self):
+        env = wp.wildcard_candidate_display_env({
+            "BROADCAST_YIELD_STATE_FILE": "relative/yield.json",
+        })
+        self.assertTrue(os.path.isabs(env["BROADCAST_YIELD_STATE_FILE"]))
+        self.assertTrue(env["BROADCAST_YIELD_STATE_FILE"].endswith("/relative/yield.json"))
 
     def test_invalid_values_fail_closed(self):
         for bad in ("nope", "10x10", "9999x9999", "640x"):
