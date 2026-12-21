@@ -60,12 +60,31 @@ def game_metrics(archive):
         if m >= 2:
             multi += 1
     mx = 0
+    running_max = []
     for r in rs:
         for p in (r.get("state_snapshot") or {}).get("pieces") or []:
             mx = max(mx, p.get("type", 0) or 0)
+        running_max.append(mx)
+    # soviet_now#1073: t14->t15 転換は post-t14 のマージ効率で決まる (転換 0.73 vs 非転換 0.61)。
+    # 全試合平均では序盤に希釈されるため post-t14 を分離して読めるようにする。
+    t14_idx = next((i for i, v in enumerate(running_max) if v >= 14), None)
+    post_merges = post_multi = 0
+    if t14_idx is not None:
+        for i in range(max(1, t14_idx), len(rs)):
+            m = 1 - ((rs[i].get("piece_count") or 0) - (rs[i - 1].get("piece_count") or 0))
+            if m >= 1:
+                post_merges += m
+            if m >= 2:
+                post_multi += 1
+        post_turns = len(rs) - t14_idx
+    else:
+        post_turns = 0
     pc = {r.get("turn"): r.get("piece_count") for r in rs}
     return {"turns": len(rs), "merges_per_turn": round(merges / max(1, len(rs)), 4), "multi_merge_turns": multi,
             "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
+            "post_t14_turns": post_turns,
+            "post_t14_merges_per_turn": round(post_merges / max(1, post_turns), 4) if t14_idx is not None else None,
+            "post_t14_multi_merge_turns": post_multi if t14_idx is not None else None,
             "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")), "history_hash": rs[-1].get("strategy_hash"),
             "settle_required": (rs[-1].get("settle") or {}).get("required"), "analyzer_modes": rs[-1].get("analyzer_modes")}
 
