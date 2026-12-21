@@ -4,6 +4,7 @@
 import json
 import os
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -45,7 +46,7 @@ class SurfaceEnv:
     def set_yield(self, active):
         if active:
             with open(self.yield_state, "w", encoding="utf-8") as fh:
-                json.dump({"active": True, "corner": "weather"}, fh)
+                json.dump({"active": True, "corner": "weather", "expires_at": time.time() + 3600}, fh)
         elif os.path.exists(self.yield_state):
             os.unlink(self.yield_state)
 
@@ -72,7 +73,7 @@ class TestClassificationContract(unittest.TestCase):
         body = (
             "source lib/surface_mode.sh && surface_mode_mark_game_start && "
             + ("" if yield_at_start == yield_at_end else (
-                f"printf '%s' '{{\"active\": true}}' > '{se.yield_state}'; " if yield_at_end
+                f"printf '%s' '{{\"active\": true, \"expires_at\": {time.time() + 3600:.0f}}}' > '{se.yield_state}'; " if yield_at_end
                 else f"rm -f '{se.yield_state}'; "))
             + "surface_mode_classify"
         )

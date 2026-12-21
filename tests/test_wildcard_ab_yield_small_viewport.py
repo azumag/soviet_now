@@ -166,8 +166,9 @@ class TestYieldGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / "broadcast_yield.json"
             state.write_text(json.dumps({"active": True, "pip_mode": "show"}), encoding="utf-8")
-            # expires_at 無しでも active:true なら blocked (期限は任意の安全弁)
-            self.assertEqual(self._guard(state), "blocked")
+            # docich#7599: expires_at 欠損は fail-closed で非活性（activate は常に
+            # expires_at を書くため、欠損は破損状態であり split-brain を防ぐ）。
+            self.assertEqual(self._guard(state), "allowed")
             state.write_text(json.dumps({"active": True, "pip_mode": "show", "expires_at": 1}), encoding="utf-8")
             self.assertEqual(self._guard(state), "allowed")
             state.write_text("{broken", encoding="utf-8")

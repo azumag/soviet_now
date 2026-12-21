@@ -93,6 +93,34 @@ class TestControl(unittest.TestCase):
         proc = run(["./broadcast_yield_control.sh", "status"], env_extra=y.env())
         self.assertIn("inactive", proc.stdout)
 
+    def test_missing_or_invalid_expires_at_is_inactive_fail_closed(self):
+        # docich#7599: expires_at の欠損・非数値・NaN/Infinity・非正は
+        # fail-closed で非活性。従来は active 扱いで抑制が恒久残存し得た。
+        import subprocess
+        for bad in (None, "soon", float("nan"), float("inf"), -1, 0, True):
+            with self.subTest(bad=bad):
+                y = YieldEnv(self)
+                with open(y.state, "w", encoding="utf-8") as fh:
+                    json.dump({"active": True, "corner": "weather", "expires_at": bad}, fh)
+                env = dict(os.environ)
+                env.update(y.env())
+                proc = subprocess.run(
+                    ["bash", "-c", "source lib/broadcast_yield.sh && broadcast_yield_active"],
+                    capture_output=True, env=env)
+                self.assertNotEqual(proc.returncode, 0, f"{bad!r} must be inactive")
+
+    def test_valid_unexpired_expires_at_is_active(self):
+        import subprocess, time
+        y = YieldEnv(self)
+        with open(y.state, "w", encoding="utf-8") as fh:
+            json.dump({"active": True, "corner": "weather", "expires_at": time.time() + 3600}, fh)
+        env = dict(os.environ)
+        env.update(y.env())
+        proc = subprocess.run(
+            ["bash", "-c", "source lib/broadcast_yield.sh && broadcast_yield_active"],
+            capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+
     def test_broken_state_file_is_inactive_fail_closed_off(self):
         # 壊れた状態ファイルを理由に抑制が残り続けてはいけない
         y = YieldEnv(self)
@@ -100,6 +128,50 @@ class TestControl(unittest.TestCase):
             fh.write("{broken")
         proc = run(["./broadcast_yield_control.sh", "status"], env_extra=y.env())
         self.assertIn("inactive", proc.stdout)
+
+
+class TestRenew(unittest.TestCase):
+    def test_renew_extends_ttl_without_side_effects(self):
+        y = YieldEnv(self)
+        proc = y.activate()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(y.state, encoding="utf-8") as fh:
+            before = json.load(fh)["expires_at"]
+        proc = run(["./broadcast_yield_control.sh", "renew", "weather", "7200"], env_extra=y.env())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(y.state, encoding="utf-8") as fh:
+            state = json.load(fh)
+        self.assertGreater(state["expires_at"], before)
+        self.assertEqual(state["corner"], "weather")
+        self.assertIn("renew", y.audit_actions("broadcast_yield_control"))
+
+    def test_renew_refuses_missing_mismatched_or_expired_state(self):
+        y = YieldEnv(self)
+        # ファイルなし
+        proc = run(["./broadcast_yield_control.sh", "renew", "weather", "7200"], env_extra=y.env())
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(os.path.exists(y.state))
+        # corner 不一致
+        y.activate()
+        proc = run(["./broadcast_yield_control.sh", "renew", "other", "7200"], env_extra=y.env())
+        self.assertNotEqual(proc.returncode, 0)
+        # 期限切れは蘇生しない
+        import time as _time
+        with open(y.state, "w", encoding="utf-8") as fh:
+            json.dump({"active": True, "corner": "weather", "expires_at": _time.time() - 5}, fh)
+        proc = run(["./broadcast_yield_control.sh", "renew", "weather", "7200"], env_extra=y.env())
+        self.assertNotEqual(proc.returncode, 0)
+        with open(y.state, encoding="utf-8") as fh:
+            self.assertLess(json.load(fh)["expires_at"], _time.time())
+
+    def test_renew_refuses_invalid_expires_at(self):
+        for bad in (None, "soon", float("nan"), float("inf"), -1, 0):
+            with self.subTest(bad=bad):
+                y = YieldEnv(self)
+                with open(y.state, "w", encoding="utf-8") as fh:
+                    json.dump({"active": True, "corner": "weather", "expires_at": bad}, fh)
+                proc = run(["./broadcast_yield_control.sh", "renew", "weather", "7200"], env_extra=y.env())
+                self.assertNotEqual(proc.returncode, 0)
 
 
 class TestPipRectPassthrough(unittest.TestCase):
