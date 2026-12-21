@@ -44,14 +44,16 @@ def game_metrics(archive):
                 except Exception:
                     pass
                 else:
-                    # soviet_now#943: 最終盤面フラッシュはターンではない。
-                    if isinstance(row, dict) and row.get("record_kind") == "match_end":
-                        continue
-                    rs.append(row)
+                    if isinstance(row, dict):
+                        rs.append(row)
     except Exception:
         return {}
     if not rs:
         return {}
+    # soviet_now#943: 最終手の結果盤面は match_end レコードにしか残らない。
+    # match_end はターンではないので turns には数えないが、最終手の併合と
+    # max_type (最終手で初めて t14/t15 ができる場合を含む) の計測には含める。
+    turn_count = sum(1 for r in rs if r.get("record_kind") != "match_end")
     merges = multi = 0
     for i in range(1, len(rs)):
         m = 1 - ((rs[i].get("piece_count") or 0) - (rs[i - 1].get("piece_count") or 0))
@@ -60,14 +62,36 @@ def game_metrics(archive):
         if m >= 2:
             multi += 1
     mx = 0
+    running_max = []
     for r in rs:
         for p in (r.get("state_snapshot") or {}).get("pieces") or []:
             mx = max(mx, p.get("type", 0) or 0)
+        running_max.append(mx)
+    # soviet_now#1073: t14->t15 転換は post-t14 のマージ効率で決まる (転換 0.73 vs 非転換 0.61)。
+    # 全試合平均では序盤に希釈されるため post-t14 を分離して読めるようにする。
+    t14_idx = next((i for i, v in enumerate(running_max) if v >= 14), None)
+    post_merges = post_multi = 0
+    if t14_idx is not None:
+        for i in range(max(1, t14_idx), len(rs)):
+            m = 1 - ((rs[i].get("piece_count") or 0) - (rs[i - 1].get("piece_count") or 0))
+            if m >= 1:
+                post_merges += m
+            if m >= 2:
+                post_multi += 1
+        post_turns = len(rs) - t14_idx
+    else:
+        post_turns = 0
+    # match_end は strategy_hash/settle/analyzer_modes を持たないので末尾ターン行から読む。
+    turn_rows = [r for r in rs if r.get("record_kind") != "match_end"]
+    last_turn = turn_rows[-1] if turn_rows else {}
     pc = {r.get("turn"): r.get("piece_count") for r in rs}
-    return {"turns": len(rs), "merges_per_turn": round(merges / max(1, len(rs)), 4), "multi_merge_turns": multi,
+    return {"turns": turn_count, "merges_per_turn": round(merges / max(1, turn_count), 4), "multi_merge_turns": multi,
             "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
-            "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")), "history_hash": rs[-1].get("strategy_hash"),
-            "settle_required": (rs[-1].get("settle") or {}).get("required"), "analyzer_modes": rs[-1].get("analyzer_modes")}
+            "post_t14_turns": post_turns,
+            "post_t14_merges_per_turn": round(post_merges / max(1, post_turns), 4) if t14_idx is not None else None,
+            "post_t14_multi_merge_turns": post_multi if t14_idx is not None else None,
+            "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")), "history_hash": last_turn.get("strategy_hash"),
+            "settle_required": (last_turn.get("settle") or {}).get("required"), "analyzer_modes": last_turn.get("analyzer_modes")}
 
 
 def slot_worker(slot, args, session, arms, hashes, env_base, results):
