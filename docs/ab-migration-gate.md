@@ -170,10 +170,19 @@ dry-run, improvement spawn serialization, and strategy validation. A started
 state carries `repo_manifest_path` / `repo_manifest_sha256` /
 `repo_candidate_sha256`; selection judgement for these experiments uses
 `tools/ab_verdict.py` with that exact immutable manifest instead of the generic
-`ab_decide` defaults. If the manifest disappears or its hash changes, judgement
-fails closed and does not fall back to another rule. B adoption still passes
-through the independent confirmation wrapper; automation does not promote a
-winner directly to root.
+`ab_decide` defaults. In addition to the T15 ratio guard, a manifest may pin
+`score_ci90_lower_gt` and `merge_choice_rate_max_relative_drop`; missing or
+incomplete secondary evidence fails closed and blocks adoption rather than
+being treated as a pass. `merge_choice_rate` is recorded in the A/B ledger as
+the fraction of turns whose chosen placement had `best_merge_grade` `DIRECT`
+or `NEAR`, with `merge_choice_coverage` distinguishing missing archive fields
+from true zero. If the manifest disappears, is withdrawn, or its hash changes,
+start/judgement fails closed and does not fall back to another rule. B adoption
+still passes through the independent confirmation wrapper; automation does not
+promote a winner directly to root. When confirmation does adopt B, the
+projection gate compares the bytes with the exact reviewed `candidates/*.py`
+path and manifest sha256 while keeping the target `strategy.py` mode, so
+reviewed candidate bytes are not mistaken for unreviewed root edits.
 
 If an experiment with the same base/candidate hash was already started manually
 and finished, `tmp/history/ab_history.jsonl` is treated as consumed evidence so
