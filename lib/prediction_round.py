@@ -40,6 +40,11 @@ def record_game(state, game_num, started_at, soviet, russia, ab_game=False):
 def display_lines(state, current_game=0, ab_running=False):
     if state.get('round_version') != 2:
         return []
+    # ADR 0009 §5.2: バックグラウンド yield 中は配信投影を抑止する。
+    # cancel が失敗して current_prediction.json が残った場合でも、
+    # broadcast_suppressed が立っている間は表示行を一切返さない。
+    if state.get('broadcast_suppressed') is True:
+        return []
     first = state.get('target_first_game') or state.get('first_game_num')
     limit = int(state['max_games'])
     count = int(state.get('games_completed', 0))

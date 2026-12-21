@@ -215,6 +215,35 @@ class PredictionDisplayTest(unittest.TestCase):
         from lib.prediction_round import display_lines
         self.assertIn('開始待ち',display_lines(dict(round_version=2,max_games=48,games_completed=0),0)[0])
 
+    def test_broadcast_suppressed_hides_display(self):
+        from lib.prediction_round import display_lines
+        s=dict(round_version=2,target_first_game=100,max_games=48,games_completed=1,
+               broadcast_suppressed=True)
+        self.assertEqual(display_lines(s,101), [])
+        self.assertEqual(display_lines(s,101,ab_running=True), [])
+
+    def test_broadcast_suppressed_false_keeps_display(self):
+        from lib.prediction_round import display_lines
+        s=dict(round_version=2,target_first_game=100,max_games=48,games_completed=1,
+               broadcast_suppressed=False)
+        self.assertEqual(display_lines(s,101)[0], '予想対象：#100〜#147｜終了1/48｜残り47試合')
+
+    def test_display_command_prints_nothing_when_broadcast_suppressed(self):
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        helper=Path(__file__).resolve().parents[1]/'lib/prediction_round.py'
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'current_prediction.json'
+            path.write_text(json.dumps(dict(
+                round_version=2,prediction_id='id',target_first_game=100,
+                max_games=48,games_completed=1,broadcast_suppressed=True,
+            )))
+            out=subprocess.check_output(
+                ['python3',str(helper),str(path),'display'],text=True)
+            self.assertEqual(out.strip(), '')
+
 
 class PredictionBoundaryTest(unittest.TestCase):
     def test_publication_and_next_game_share_boundary(self):
