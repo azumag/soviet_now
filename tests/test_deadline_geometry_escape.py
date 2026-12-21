@@ -106,7 +106,12 @@ def _mixed_label_analysis():
             # Analyzer-crossing but geometrically deadline-legal.  This mixed
             # labeling is the post-#987 recurrence shape: the old guard only
             # searched the analyzer-safe pool and kept the high lane.
+            # docich#7420: x=0.85 は type12 (id 104, x=-1.12, r=1.231) のエッジを
+            # 接触判定+0.034 のナイフエッジでかすめるため、graze 補正後は
+            # もはや deadline-safe と認定されない。安全レーンの検証は x=1.5
+            # (graze 補正の影響を受けない本当にクリアなレーン) で行う。
             _candidate(0.85, 4.5, True),
+            _candidate(1.5, 4.6, True),
         ],
     }
 
@@ -212,7 +217,46 @@ class DeadlineGeometryEscapeTests(unittest.TestCase):
             _mixed_label_analysis(),
             _turn68_mixed_label_board(),
         )
-        self.assertAlmostEqual(float(out["x"]), 0.85, places=3)
+        self.assertAlmostEqual(float(out["x"]), 1.5, places=3)
+        self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
+
+    def test_knife_edge_graze_lane_is_not_certified_deadline_safe(self):
+        # docich#7420 (turn76): x=0.0 は type13 (id 104, x=-2.15, y=2.67,
+        # r=1.566) のエッジを接触判定 +0.026 でかすめるだけのナイフエッジ。
+        # 厳密モデルは top=2.134 (safe) としたが実際はタワー上 y=3.43
+        # (top=3.988) に停止し deadline 3.38 を超過した。graze 補正後は
+        # x=0.0 が deadline-safe と認定されず、クリアな x=1.5 側へ逃げる。
+        import json
+
+        fixture_path = os.path.join(
+            ROOT, "tests", "fixtures", "deadline_graze_knife_edge_turn76_20261219.json"
+        )
+        with open(fixture_path, encoding="utf-8") as stream:
+            fixture = json.load(stream)
+        board = {
+            "pieces": fixture["pieces"],
+            "next": fixture["next"],
+            "nextNext": fixture["nextNext"],
+        }
+        analysis = {
+            "deadline": {
+                "deadline_y": fixture["deadline_y"],
+                "top_edge_y": 3.0,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [
+                _candidate(0.0, 1.0, False),
+                _candidate(1.5, 4.6, True),
+            ],
+        }
+        out = sr.enforce_deadline_safety(
+            {"x": fixture["logged_decision_x"], "reason": fixture["logged_reason"]},
+            analysis,
+            board,
+        )
+        self.assertAlmostEqual(float(out["x"]), 1.5, places=3)
         self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
 
     def test_desperate_open_twin_does_not_bypass_a_geometric_deadline_escape(self):
