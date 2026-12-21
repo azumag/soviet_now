@@ -250,6 +250,19 @@ def evaluate(manifest, rows):
                          "k": len(mpt_diffs)}
         elif mpt_diffs:
             secondary = {"mean": st.mean(mpt_diffs), "se": None, "k": len(mpt_diffs)}
+    # soviet_now#1073: post-t14 のマージ効率は転換の直接の決定因 (転換 0.73 vs
+    # 非転換 0.61)。t14 未到達試合では欠測になるため block diff は組めず
+    # (38% しか到達しないので全ブロックが欠測で潰れる)、腕ごとの pooled mean を
+    # 観測用に出す。選択集団なので判定には使えない。
+    post = {}
+    for arm in ("A", "B"):
+        vals = [r["post_t14_merges_per_turn"] for r in arms[arm]
+                if isinstance(r.get("post_t14_merges_per_turn"), (int, float))
+                and not isinstance(r.get("post_t14_merges_per_turn"), bool)]
+        post[arm] = {"mean": st.mean(vals) if vals else None, "n": len(vals)}
+    secondary_post = {"A": post["A"], "B": post["B"], "diff": (
+        post["B"]["mean"] - post["A"]["mean"]
+        if post["A"]["mean"] is not None and post["B"]["mean"] is not None else None)}
     return {
         "verdict": verdict, "reason": why, "rule": R,
         "k": k, "n": n, "primary_mean": mean, "primary_se": se,
@@ -265,6 +278,7 @@ def evaluate(manifest, rows):
         },
         "soviet_created": soviet,
         "secondary_merges_per_turn": secondary,
+        "secondary_post_t14_merges_per_turn": secondary_post,
         "excluded": {"malformed": malformed, "tainted": tainted, "duplicate_idx": dropped_dup},
     }
 
@@ -301,6 +315,11 @@ def main():
         print("  [副次] merges_per_turn diff mean %s SE %s (k=%d, 判定不使用)"
               % ("%+.4f" % sec["mean"] if sec["mean"] is not None else "n/a",
                  "%.4f" % sec["se"] if sec["se"] else "n/a", sec["k"]))
+    spost = out.get("secondary_post_t14_merges_per_turn")
+    if spost and spost.get("diff") is not None:
+        print("  [副次] post_t14_merges_per_turn A %s (n=%d) B %s (n=%d) diff %+.4f (選択集団・判定不使用)"
+              % ("%.4f" % spost["A"]["mean"], spost["A"]["n"],
+                 "%.4f" % spost["B"]["mean"], spost["B"]["n"], spost["diff"]))
     print("  VERDICT: %s (%s)" % (out["verdict"], out["reason"]))
 
 
