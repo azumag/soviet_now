@@ -239,9 +239,17 @@ try:
             for p in (r.get("state_snapshot") or {}).get("pieces") or []:
                 mx = max(mx, p.get("type", 0) or 0)
         pc = {r.get("turn"): r.get("piece_count") for r in rs}
+        merge_grade_rows = sum(1 for r in rs if isinstance(r.get("best_merge_grade"), str))
+        # v771/v772 の事前登録 guard で使う「併合選択率」。選択した配置の
+        # best_merge_grade が DIRECT/NEAR だったターンの割合とし、FAR は
+        # 実際の併合圧としてはカウントしない。欠測は0にせず coverage に残す。
+        merge_choice_count = sum(1 for r in rs if r.get("best_merge_grade") in ("DIRECT", "NEAR"))
         rec.update({"merges_per_turn": round(merges / max(1, len(rs)), 4), "multi_merge_turns": multi,
                     "pieces_at_20": pc.get(20), "pieces_at_40": pc.get(40), "max_type": mx, "t14": int(mx >= 14), "t15": int(mx >= 15),
                     "crossings": sum(1 for r in rs if r.get("decision_crosses_deadline")),
+                    "merge_choice_count": merge_choice_count,
+                    "merge_choice_rate": round(merge_choice_count / max(1, len(rs)), 4),
+                    "merge_choice_coverage": round(merge_grade_rows / max(1, len(rs)), 4),
                     # 解析器トグルの実効値。腕別 env (a_env/b_env) の A/B を記録から事後検証するために残す。
                     # game_history は直近数十試合しか保持しないので、ここに写しておく必要がある。
                     "analyzer_modes": (rs[-1].get("analyzer_modes") or rs[0].get("analyzer_modes"))})

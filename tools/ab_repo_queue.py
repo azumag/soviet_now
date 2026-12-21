@@ -215,6 +215,17 @@ def validate_manifest(
         raise QueueError("invalid_final_target") from exc
     if not 1 <= final_blocks <= 1000 or not 1 <= final_games <= 5000:
         raise QueueError("invalid_final_target")
+    try:
+        score_floor = (None if rule.get("score_ci90_lower_gt") is None
+                       else float(rule.get("score_ci90_lower_gt")))
+        merge_drop = (None if rule.get("merge_choice_rate_max_relative_drop") is None
+                      else float(rule.get("merge_choice_rate_max_relative_drop")))
+    except (TypeError, ValueError) as exc:
+        raise QueueError("invalid_guardrail_rule") from exc
+    if score_floor is not None and not -100000.0 <= score_floor <= 100000.0:
+        raise QueueError("invalid_guardrail_rule")
+    if merge_drop is not None and not 0.0 <= merge_drop <= 1.0:
+        raise QueueError("invalid_guardrail_rule")
 
     return {
         "enabled": True,

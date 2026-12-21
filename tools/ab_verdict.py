@@ -91,6 +91,13 @@ def rule(manifest):
         # 区間推定を使う」としているとおり、新しい manifest では 0 を指定して無効化する。
         # 既定 0.5 は旧 manifest の再現性のために残す。
         "guardrail_t15_ratio": float(r.get("guardrail_t15_ratio", 0.5)),
+        # v771/v772 の prose guardrail を機械可読にしたもの。未指定の旧 manifest は
+        # 何も追加しない (凍結した事前登録を後から変えない)。
+        "score_ci90_lower_gt": (None if r.get("score_ci90_lower_gt") is None
+                                else float(r.get("score_ci90_lower_gt"))),
+        "merge_choice_rate_max_relative_drop": (
+            None if r.get("merge_choice_rate_max_relative_drop") is None
+            else float(r.get("merge_choice_rate_max_relative_drop"))),
         "pattern": manifest.get("pattern", "ABBA"),
     }
 
@@ -134,7 +141,50 @@ def evaluate(manifest, rows):
         return sum(1 for r in arms[a] if (r.get("first_turn_t15") is not None) or ((r.get("max_type") or 0) >= 15))
 
     t15a, t15b = t15("A"), t15("B")
-    guard = (t15b * max(1, n["A"])) >= (R["guardrail_t15_ratio"] * t15a * max(1, n["B"]))
+    t15_guard = (t15b * max(1, n["A"])) >= (R["guardrail_t15_ratio"] * t15a * max(1, n["B"]))
+
+    def ci90_lower_for(key):
+        metric_diffs = blocks(clean, R["pattern"], key=key)
+        if len(metric_diffs) < 2:
+            return None
+        metric_mean = st.mean(metric_diffs)
+        metric_sd = st.pstdev(metric_diffs)
+        if not metric_sd:
+            return None
+        return metric_mean - Z90 * metric_sd / math.sqrt(len(metric_diffs))
+
+    score_ci90_lower = None
+    score_guard = True
+    if R["score_ci90_lower_gt"] is not None:
+        score_ci90_lower = ci90_lower_for("score")
+        score_guard = (score_ci90_lower is not None
+                       and score_ci90_lower > R["score_ci90_lower_gt"])
+
+    merge_rates = {}
+    merge_relative_drop = None
+    merge_guard = True
+    if R["merge_choice_rate_max_relative_drop"] is not None:
+        complete = True
+        for arm in ("A", "B"):
+            vals = []
+            for row in arms[arm]:
+                rate = row.get("merge_choice_rate")
+                coverage = row.get("merge_choice_coverage")
+                if not isinstance(rate, (int, float)) or coverage != 1:
+                    complete = False
+                    break
+                vals.append(float(rate))
+            if not vals:
+                complete = False
+            merge_rates[arm] = st.mean(vals) if vals else None
+        if (not complete or merge_rates.get("A") is None or merge_rates.get("B") is None
+                or merge_rates["A"] <= 0):
+            merge_guard = False
+        else:
+            merge_relative_drop = (merge_rates["A"] - merge_rates["B"]) / merge_rates["A"]
+            merge_guard = merge_relative_drop <= R["merge_choice_rate_max_relative_drop"]
+
+    guard = t15_guard and score_guard and merge_guard
     soviet = {a: sum(1 for r in arms[a] if r.get("soviet_created")) for a in ("A", "B")}
 
     verdict, why = "CONTINUE", "k=%d < final_blocks=%d" % (k, R["final_blocks"])
@@ -159,7 +209,18 @@ def evaluate(manifest, rows):
             verdict = "REJECT"
             why = "CI90 lower %s <= %.1f" % ("%.1f" % ci_lo if ci_lo is not None else "n/a", R["adopt_ci_lower_gt"])
             if not guard:
-                why += " / guardrail failed (T15 %d vs %d)" % (t15a, t15b)
+                failed = []
+                if not t15_guard:
+                    failed.append("T15 %d vs %d" % (t15a, t15b))
+                if not score_guard:
+                    failed.append("score CI90 lower %s <= %.1f" % (
+                        "%.1f" % score_ci90_lower if score_ci90_lower is not None else "n/a",
+                        R["score_ci90_lower_gt"] or 0.0))
+                if not merge_guard:
+                    failed.append("merge choice relative drop %s > %.2f" % (
+                        "%.3f" % merge_relative_drop if merge_relative_drop is not None else "n/a",
+                        R["merge_choice_rate_max_relative_drop"] or 0.0))
+                why += " / guardrail failed (" + "; ".join(failed) + ")"
     # soviet_now#1073: merges_per_turn は必要試合数が eval の 1/2.4〜1/12 で、
     # 腕間比較でも eval 同等以上の検出力を示した副次主要指標候補。登録 primary が
     # 何であれ並行して block diff を読み、判定そのものには使わない (感応性の
@@ -180,6 +241,14 @@ def evaluate(manifest, rows):
         "k": k, "n": n, "primary_mean": mean, "primary_se": se,
         "ci90_lower": ci_lo, "ucb90": ucb,
         "t15": {"A": t15a, "B": t15b}, "guardrail_ok": guard,
+        "guardrails": {
+            "t15_ok": t15_guard,
+            "score_ci90_lower": score_ci90_lower,
+            "score_ok": score_guard,
+            "merge_choice_rate": merge_rates,
+            "merge_choice_relative_drop": merge_relative_drop,
+            "merge_choice_ok": merge_guard,
+        },
         "soviet_created": soviet,
         "secondary_merges_per_turn": secondary,
         "excluded": {"malformed": malformed, "tainted": tainted, "duplicate_idx": dropped_dup},

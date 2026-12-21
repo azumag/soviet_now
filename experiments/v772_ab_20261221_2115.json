@@ -57,7 +57,9 @@
       "futility_min_blocks": 20,
       "guardrail_t15_ratio": 0.0,
       "final_blocks": 110,
-      "final_games_per_arm": 220
+      "final_games_per_arm": 220,
+      "score_ci90_lower_gt": -300.0,
+      "merge_choice_rate_max_relative_drop": 0.1
     }
   },
   "sha256": {
