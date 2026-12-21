@@ -250,6 +250,19 @@ def evaluate(manifest, rows):
                          "k": len(mpt_diffs)}
         elif mpt_diffs:
             secondary = {"mean": st.mean(mpt_diffs), "se": None, "k": len(mpt_diffs)}
+    # soviet_now#1073 (2026-12-21 序盤統合): turn20 時点の駒数は転換の予測因子
+    # (8以下で 19.5%、14以上で 9.8%)。t14 到達速度とは独立に効くため、低型統合への
+    # 介入を検証する副次読み出しとして block diff を観測する。判定には使わない。
+    p20_diffs = blocks(clean, R["pattern"], key="pieces_at_20")
+    secondary_p20 = None
+    if len(p20_diffs) > 1:
+        p20_mean = st.mean(p20_diffs)
+        p20_sd = st.pstdev(p20_diffs)
+        secondary_p20 = {"mean": p20_mean,
+                         "se": (p20_sd / math.sqrt(len(p20_diffs))) if p20_sd else None,
+                         "k": len(p20_diffs)}
+    elif p20_diffs:
+        secondary_p20 = {"mean": st.mean(p20_diffs), "se": None, "k": len(p20_diffs)}
     # soviet_now#1073: post-t14 のマージ効率は転換の直接の決定因 (転換 0.73 vs
     # 非転換 0.61)。t14 未到達試合では欠測になるため block diff は組めず
     # (38% しか到達しないので全ブロックが欠測で潰れる)、腕ごとの pooled mean を
@@ -293,6 +306,7 @@ def evaluate(manifest, rows):
         },
         "soviet_created": soviet,
         "secondary_merges_per_turn": secondary,
+        "secondary_pieces_at_20": secondary_p20,
         "secondary_post_t14_merges_per_turn": secondary_post,
         "secondary_post_t14_survival": secondary_survival,
         "excluded": {"malformed": malformed, "tainted": tainted, "duplicate_idx": dropped_dup},
@@ -331,6 +345,11 @@ def main():
         print("  [副次] merges_per_turn diff mean %s SE %s (k=%d, 判定不使用)"
               % ("%+.4f" % sec["mean"] if sec["mean"] is not None else "n/a",
                  "%.4f" % sec["se"] if sec["se"] else "n/a", sec["k"]))
+    sp20 = out.get("secondary_pieces_at_20")
+    if sp20:
+        print("  [副次] pieces_at_20 diff mean %s SE %s (k=%d, 少ないほど良い・判定不使用)"
+              % ("%+.2f" % sp20["mean"] if sp20["mean"] is not None else "n/a",
+                 "%.2f" % sp20["se"] if sp20["se"] else "n/a", sp20["k"]))
     spost = out.get("secondary_post_t14_merges_per_turn")
     if spost and spost.get("diff") is not None:
         print("  [副次] post_t14_merges_per_turn A %s (n=%d) B %s (n=%d) diff %+.4f (選択集団・判定不使用)"
