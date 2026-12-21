@@ -142,10 +142,62 @@ merged directly (no A/B gate):
 5. **Retention.** Keep these in `tmp/history/` only; they are evidence, not a
    new gate. Do not alter the live strategy.py to reflect the simulation.
 
-## 5. References
+## 5. Reviewed repository experiment auto-start
+
+`experiments/*.json` may opt in to repository-driven experiment start with:
+
+```json
+"automation": {
+  "schema_version": 1,
+  "auto_start": true,
+  "depends_on": []
+}
+```
+
+This is not a generic `candidates/` watcher. `tools/ab_repo_queue.py` converts
+only an explicit opt-in manifest into the existing single
+`tmp/state/ab_candidate` slot at a game boundary. The manifest must pin the
+candidate file sha256, candidate decide hash, base decide hash, pattern, and a
+machine-readable `preregistration.rule`; semantic lint and syntax validation
+must pass. `depends_on` is satisfied only after the referenced experiment has a
+finished A/B history record, so serial experiments such as v771 → v772 do not
+overlap.
+
+The converter never starts the experiment itself and never writes the live root.
+After conversion, the unchanged `_ab_gate_before_game` path still enforces the
+single candidate slot, exact base hash, rejected hashes, unresolved predictions,
+dry-run, improvement spawn serialization, and strategy validation. A started
+state carries `repo_manifest_path` / `repo_manifest_sha256` /
+`repo_candidate_sha256`; selection judgement for these experiments uses
+`tools/ab_verdict.py` with that exact immutable manifest instead of the generic
+`ab_decide` defaults. In addition to the T15 ratio guard, a manifest may pin
+`score_ci90_lower_gt` and `merge_choice_rate_max_relative_drop`; missing or
+incomplete secondary evidence fails closed and blocks adoption rather than
+being treated as a pass. `merge_choice_count` / `merge_choice_turns` are recorded in the A/B ledger for
+turns whose chosen placement had `best_merge_grade` `DIRECT` or `NEAR`; the
+guardrail pools those counts across all turns rather than averaging game rates,
+so short games cannot hide a regression in long games. `merge_choice_coverage`
+distinguishes missing archive fields from true zero. If the manifest disappears,
+is withdrawn, or its hash changes,
+start/judgement fails closed and does not fall back to another rule. B adoption
+still passes through the independent confirmation wrapper; automation does not
+promote a winner directly to root. When confirmation does adopt B, the
+projection gate compares the bytes with the exact reviewed `candidates/*.py`
+path and manifest sha256 while keeping the target `strategy.py` mode, so
+reviewed candidate bytes are not mistaken for unreviewed root edits.
+
+If an experiment with the same base/candidate hash was already started manually
+and finished, `tmp/history/ab_history.jsonl` is treated as consumed evidence so
+the queue does not start it again. A repo candidate removed from the slot before
+start is treated as cancelled (`candidate_lost`) rather than being reinserted
+forever.
+
+## 6. References
 
 - `strategy/ab_gate.sh` — existing improvement-candidate gate (A/B of new
   candidates, not direct merges).
 - `strategy/ab_confirmation.sh` — confirmation-stage A/B contract.
 - `strategy/ab_integrity.sh` — stale retirement (game-loop triggered).
+- `tools/ab_repo_queue.py` — reviewed-manifest to candidate-slot converter.
+- `tools/ab_verdict.py` — immutable pre-registered selection judgement.
 - `tools/ab_decide.py --simulate` — post-hoc comparison replay.

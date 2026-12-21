@@ -257,6 +257,86 @@ class T15GuardrailTests(unittest.TestCase):
         self.assertTrue(got["guardrail_ok"])
 
 
+class PreregisteredSecondaryGuardrailTests(unittest.TestCase):
+    """v771/v772 の prose guardrail を機械判定へ移した固定テスト。"""
+
+    def _manifest(self, **rule):
+        base = {"primary": "turns", "primary_kind": "block_diff", "adopt_ci_lower_gt": 0.0,
+                "harm_min_blocks": 10, "harm_ucb_lt": 0.0, "harm_z": 2.3263,
+                "futility_cp_lt": 0.1, "futility_min_blocks": 20,
+                "guardrail_t15_ratio": 0.0, "final_blocks": 3, "final_games_per_arm": 6,
+                "score_ci90_lower_gt": -300.0,
+                "merge_choice_rate_max_relative_drop": 0.10}
+        base.update(rule)
+        return {"experiment": "guard-test", "pattern": "ABBA", "preregistration": {"rule": base}}
+
+    def _rows(self, a_merge=0.50, b_merge=0.49, a_score=100, b_score=300, coverage=1):
+        out = rows(3, a_score, b_score, jitter=10)
+        for row in out:
+            row["turns"] = (140 + (int(row["idx"]) // 4 % 2) * 20) if row["arm"] == "B" else 100
+            merge = a_merge if row["arm"] == "A" else b_merge
+            row["merge_choice_rate"] = merge
+            row["merge_choice_count"] = round(merge * 100)
+            row["merge_choice_turns"] = 100
+            row["merge_choice_coverage"] = coverage
+        return out
+
+    def test_score_floor_blocks_adoption(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(a_score=1000, b_score=100))
+        self.assertEqual(got["verdict"], "REJECT")
+        self.assertFalse(got["guardrails"]["score_ok"])
+        self.assertIn("score CI90 lower", got["reason"])
+
+    def test_merge_choice_relative_drop_blocks_adoption(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(a_merge=0.50, b_merge=0.30))
+        self.assertEqual(got["verdict"], "REJECT")
+        self.assertFalse(got["guardrails"]["merge_choice_ok"])
+        self.assertAlmostEqual(got["guardrails"]["merge_choice_relative_drop"], 0.4)
+        self.assertIn("merge choice", got["reason"])
+
+    def test_guardrails_pass_and_allow_adoption(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(a_merge=0.50, b_merge=0.49))
+        self.assertEqual(got["verdict"], "ADOPT", got["reason"])
+        self.assertTrue(got["guardrails"]["score_ok"])
+        self.assertTrue(got["guardrails"]["merge_choice_ok"])
+
+    def test_missing_merge_choice_coverage_fails_closed(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(coverage=0.5))
+        self.assertEqual(got["verdict"], "REJECT")
+        self.assertFalse(got["guardrails"]["merge_choice_ok"])
+
+    def test_zero_baseline_merge_rate_cannot_drop(self):
+        got = ab_verdict.evaluate(self._manifest(), self._rows(a_merge=0.0, b_merge=0.0))
+        self.assertEqual(got["verdict"], "ADOPT", got["reason"])
+        self.assertTrue(got["guardrails"]["merge_choice_ok"])
+        self.assertEqual(got["guardrails"]["merge_choice_relative_drop"], 0.0)
+
+    def test_merge_choice_rates_are_weighted_by_turns_not_games(self):
+        data = self._rows()
+        a_rows = [row for row in data if row["arm"] == "A"]
+        for i, row in enumerate(a_rows):
+            if i % 2 == 0:
+                row["merge_choice_turns"] = 300
+                row["merge_choice_count"] = 150
+                row["merge_choice_rate"] = 0.5
+            else:
+                row["merge_choice_turns"] = 100
+                row["merge_choice_count"] = 10
+                row["merge_choice_rate"] = 0.1
+        # Game mean(A)=0.30 と pooled(A)=0.40 が分かれる固定例。全ターン集計では
+        # B=0.30 が A より 25% 低いので採用してはいけない。
+        for row in data:
+            if row["arm"] == "B":
+                row["merge_choice_turns"] = 100
+                row["merge_choice_count"] = 30
+                row["merge_choice_rate"] = 0.3
+        got = ab_verdict.evaluate(self._manifest(), data)
+        self.assertEqual(got["verdict"], "REJECT", got["reason"])
+        self.assertAlmostEqual(got["guardrails"]["merge_choice_rate"]["A"], 0.4)
+        self.assertAlmostEqual(got["guardrails"]["merge_choice_rate"]["B"], 0.3)
+        self.assertFalse(got["guardrails"]["merge_choice_ok"])
+
+
 class MptPrimaryTests(unittest.TestCase):
     """soviet_now#1073: merges_per_turn の副次主要指標配線。
 

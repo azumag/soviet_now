@@ -20,6 +20,11 @@
     }
   },
   "pattern": "ABBA",
+  "automation": {
+    "schema_version": 1,
+    "auto_start": true,
+    "depends_on": []
+  },
   "power": {
     "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
     "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
@@ -49,7 +54,9 @@
       "futility_min_blocks": 20,
       "guardrail_t15_ratio": 0.0,
       "final_blocks": 110,
-      "final_games_per_arm": 220
+      "final_games_per_arm": 220,
+      "score_ci90_lower_gt": -300.0,
+      "merge_choice_rate_max_relative_drop": 0.1
     }
   },
   "sha256": {

@@ -161,6 +161,7 @@ _strategy_runtime_lineage_verdict() {
 	python3 - "$@" <<'PY'
 import hashlib
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -168,6 +169,8 @@ import sys
 repo, cand_file, rel_path = sys.argv[1], sys.argv[2], sys.argv[3]
 helpers_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 helpers_prefix = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else "strategy_helpers"
+reviewed_rel = sys.argv[6] if len(sys.argv) > 6 else ""
+reviewed_sha256 = sys.argv[7] if len(sys.argv) > 7 else ""
 refs = [r for r in (os.environ.get("SOREN_LINEAGE_REF", "origin/main"), "main") if r]
 
 
@@ -212,10 +215,29 @@ def reviewed_blob(rel):
 
 with open(cand_file, "rb") as handle:
     cand_bytes = handle.read()
-blob, mode = reviewed_blob(rel_path)
+if reviewed_rel:
+    if (not re.fullmatch(r"candidates/[A-Za-z0-9][A-Za-z0-9._-]*\.py", reviewed_rel)
+            or not re.fullmatch(r"[0-9a-f]{64}", reviewed_sha256)):
+        print("mismatch:invalid reviewed candidate binding")
+        raise SystemExit(0)
+    source_rel = reviewed_rel
+else:
+    source_rel = rel_path
+blob, mode = reviewed_blob(source_rel)
 if blob is None or blob != cand_bytes:
     print("mismatch:strategy bytes differ from the reviewed lineage")
     raise SystemExit(0)
+if reviewed_rel:
+    if sha256_bytes(blob) != reviewed_sha256:
+        print("mismatch:reviewed candidate sha256 differs from the experiment registration")
+        raise SystemExit(0)
+    # Bytes may come from candidates/<file>.py, but the live target still must
+    # carry the permission bits of reviewed strategy.py for the deploy plane.
+    target_blob, target_mode = reviewed_blob(rel_path)
+    if target_blob is None or target_mode is None:
+        print("mismatch:reviewed target missing from the lineage")
+        raise SystemExit(0)
+    mode = target_mode
 
 if helpers_dir:
     ls = git("ls-tree", "-r", ref, "--", helpers_prefix + "/")
@@ -408,7 +430,8 @@ strategy_runtime_projection_apply_gate() {
 		return 0
 	}
 
-	verdict=$(_strategy_runtime_lineage_verdict "$repo" "$source_file" "$rel" "$helpers_source" "strategy_helpers")
+	verdict=$(_strategy_runtime_lineage_verdict "$repo" "$source_file" "$rel" "$helpers_source" "strategy_helpers" \
+		"${SOREN_REVIEWED_CANDIDATE_REL:-}" "${SOREN_REVIEWED_CANDIDATE_SHA256:-}")
 	case "$verdict" in
 	reviewed)
 		return 0
