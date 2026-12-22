@@ -188,7 +188,8 @@ class RepositoryManifestTest(unittest.TestCase):
     }
 
     def test_auto_start_manifests_carry_nonzero_shadow_diff(self) -> None:
-        manifests, _deferred = QUEUE.scan_manifests(ROOT, ROOT / "experiments", HASHER.compute_hash)
+        manifests, deferred = QUEUE.scan_manifests(ROOT, ROOT / "experiments", HASHER.compute_hash)
+        self.assertEqual(deferred, [])
         self.assertTrue(self.BEFORE_SHADOW_RULE <= set(manifests))
         for experiment, info in manifests.items():
             if experiment in self.BEFORE_SHADOW_RULE:

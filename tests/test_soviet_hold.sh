@@ -17,6 +17,7 @@ export TMP_STATE_DIR="$tmp_dir/state"
 mkdir -p "$TMP_STATE_DIR" "$tmp_dir/markers"
 export TMP_MARKERS_DIR="$tmp_dir/markers"
 export SOVIET_HOLD_SEC=600
+export SOVIET_HOLD_POLL_SEC=0
 export COMMANDS="$tmp_dir/commands"
 export GAME_STATE="$tmp_dir/game_state.json"
 echo "sentinel" >"$COMMANDS"
@@ -42,8 +43,14 @@ check
 # 4. prepare_next_game / play_one_game は保持中スキップ
 prepare_next_game
 LAST_SOVIET="true"
-play_one_game
+rc=0
+play_one_game || rc=$?
 [ "$LAST_SOVIET" = "false" ]
+# 75 = soren_loop が後処理ごと周回を飛ばす。0 だと前試合が再記録される
+# (2026-12-22 の12重記録)。
+[ "$rc" -eq 75 ]
+[ "$PLAY_RECOVERED_REASON" = "soviet_hold_active" ]
+[ "$SOVIET_HOLD_PLAY_SKIPPED" = "1" ]
 check
 
 # 5. 期限切れ hold ファイル → 非保持＋掃除
@@ -78,25 +85,14 @@ handle_soviet_celebration 5312 1 49107
 [ "$append_count" -eq 1 ]
 check
 
-# 9. 保持中の周回は試合をしていないので後処理で再記録しない (2026-12-22 の12重記録)
-date +%s >"$TMP_STATE_DIR/.soviet_hold_since"
-LAST_PLAYER_POLICY=existing
-play_one_game
-[ "$SOVIET_HOLD_PLAY_SKIPPED" = "1" ]
-(
-	cd "$tmp_dir"
-	save_strategy_version() { echo saved >>"$tmp_dir/recorded"; }
-	handle_soviet_celebration() { echo celebrated >>"$tmp_dir/recorded"; }
-	LAST_SOVIET="true"
-	post_game_bookkeeping
-)
-[ ! -e "$tmp_dir/recorded" ]
-[ ! -e "$tmp_dir/score_history.txt" ]
+# 9. soren_loop は 75 のとき post_game_bookkeeping より前で continue する
+awk '/^\tplay_one_game$/{p=1} p&&/PLAY_RECOVERED_RETRY_RC/{r=1} p&&r&&/^\t\tcontinue$/{c=1} p&&/^\tpost_game_bookkeeping$/{exit !c}' soren_loop.sh
 check
 
-# 10. prepare 後に保持が切れた周回: 終了盤面のまま試合を始めず retry を送って次周回へ
+# 10. 保持明けの最初の周回: 終了盤面のまま試合を始めず retry を送って次周回へ
 echo $(( $(date +%s) - 601 )) >"$TMP_STATE_DIR/.soviet_hold_since"
 retry_count=0
+SOVIET_HOLD_PLAY_SKIPPED=1
 is_game_over() { return 0; }
 send_retry() { retry_count=$((retry_count + 1)); }
 _ensure_bridge_alive() { echo "must not reach game start" >&2; return 1; }

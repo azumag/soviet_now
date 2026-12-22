@@ -156,7 +156,7 @@ Soviet/Soren パズルゲーム（ソ連共和国）の AI 自動プレイプロ
 | `extract_decide_hash.py` | decide()関数のAST抽出→MD5ハッシュ |
 | `analyze_patterns.py` | 振り子パターン検出・履歴データ分析 |
 | `batch_summary.py` | 複数ゲーム履歴JSONLからコンパクトサマリー生成 |
-| `tag_best_changelog.py` | strategy.py の最新バージョンに [BEST:スコア] タグ付与 |
+| `tag_best_changelog.py` | 殿堂入りコピーの最新バージョン行に [BEST:スコア] タグ付与（live の strategy.py には使わない） |
 | `trim_changelog.py` | strategy.py の変更履歴を直近N個にトリミング |
 | `backfill_celebration_history.py` | 建国履歴の補完（バックフィル用） |
 | `migrate_score_history.py` | score_history.txt へのタイムスタンプ付与（git logから復元） |

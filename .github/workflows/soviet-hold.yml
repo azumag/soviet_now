@@ -1,10 +1,10 @@
 name: Soviet founding aftermath
 on:
   pull_request:
-    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
+    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tools/strategy_semantic_lint.py', 'extract_decide_hash.py', 'soren_loop.sh', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
   push:
     branches: [main]
-    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
+    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tools/strategy_semantic_lint.py', 'extract_decide_hash.py', 'soren_loop.sh', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
 permissions:
   contents: read
 jobs:
