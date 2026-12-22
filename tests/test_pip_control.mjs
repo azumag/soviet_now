@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   applyPipDom,
   removePipDom,
+  restoreStageCanvasBox,
   buildPipCss,
   buildPipEnterCommands,
   buildPipExitCommands,
@@ -348,6 +349,7 @@ test('pipExit pairs CSS removal with CDP clear before window restore', async () 
   assert.deepEqual(ran[2], { cmd: 'xdotool', args: 'windowmove 99 0 0 windowsize 99 1280 720' });
   assert.deepEqual(ran[3], { cmd: 'xdotool', args: 'windowmap 99' });
   assert.deepEqual(ran[4], { cmd: 'wmctrl', args: '-i -r 99 -b add,fullscreen' });
+  assert.equal(order.at(-1), 'stage.restore');
 });
 
 test('pipExit clears a stale cross-session override using the restore rect on the same session', async () => {
@@ -669,6 +671,79 @@ test('browser roundtrip: crop applies over production-like inline layout and res
       'soren-direct-stream-overlay-twica': true,
     }, 'overlay iframes become visible again after restore');
     assert.deepEqual(after.overlayInline, before.overlayInline, 'overlay iframe inline styles untouched');
+  } finally {
+    await browser.close().catch(() => {});
+  }
+});
+
+test('browser roundtrip: pipExit restores staged canvas box after template resize overwrites it', async (t) => {
+  let chromium;
+  try {
+    ({ chromium } = await import('playwright'));
+  } catch {
+    t.skip('playwright unavailable');
+    return;
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--window-size=1280,720'] });
+  } catch {
+    t.skip('chromium binary unavailable');
+    return;
+  }
+  try {
+    const context = await browser.newContext({ viewport: null });
+    const page = await context.newPage();
+    await page.setContent(`<!DOCTYPE html><html><body>
+      <div id="unity-container" class="unity-desktop">
+        <canvas id="unity-canvas" width="576" height="324"></canvas>
+      </div>
+      <script>
+        function fitCanvas() {
+          const c = document.getElementById('unity-canvas');
+          c.style.width = window.innerWidth + 'px';
+          c.style.height = window.innerHeight + 'px';
+        }
+        fitCanvas();
+        window.addEventListener('resize', fitCanvas);
+      </script>
+    </body></html>`);
+    await page.evaluate(() => {
+      const container = document.getElementById('unity-container');
+      container.style.position = 'fixed';
+      container.style.left = '0';
+      container.style.top = '90px';
+      container.style.width = '960px';
+      container.style.height = '540px';
+      container.style.overflow = 'hidden';
+      const canvas = document.getElementById('unity-canvas');
+      canvas.style.width = '960px';
+      canvas.style.height = '540px';
+      // PiP 解除直後にテンプレートの resize が canvas を全画面寸法へ上書きした状態。
+      canvas.style.width = '1280px';
+      canvas.style.height = '720px';
+    });
+
+    const out = await pipExit({ page, winId: null, xsh: () => '' });
+    assert.ok(out.steps.some((s) => s.step === 'stage.restore' && s.ok));
+    const restored = await page.evaluate(() => {
+      const canvas = document.getElementById('unity-canvas');
+      return { width: canvas.style.width, height: canvas.style.height };
+    });
+    assert.deepEqual(restored, { width: '960px', height: '540px' });
+
+    // 以後の resize でも、先に走るテンプレートの fitCanvas の後で guard が戻す。
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    const afterResize = await page.evaluate(() => {
+      const canvas = document.getElementById('unity-canvas');
+      return { width: canvas.style.width, height: canvas.style.height };
+    });
+    assert.deepEqual(afterResize, { width: '960px', height: '540px' });
+
+    const direct = await restoreStageCanvasBox(page);
+    assert.equal(direct.applied, true);
+    assert.equal(direct.width, '960px');
+    assert.equal(direct.height, '540px');
   } finally {
     await browser.close().catch(() => {});
   }
