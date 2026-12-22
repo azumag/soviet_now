@@ -45,6 +45,62 @@ class TwitchChatDaemonTests(unittest.TestCase):
             "配信いつもありがとう！",
         )
 
+    def _record_raid(self, exit_code: int):
+        tags = r"display-name=A\sB;id=x;msg-id=raid;user-id=42"
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, chat_dir = Path(tmp) / "bin", Path(tmp) / "chat"
+            bin_dir.mkdir()
+            # timeout(1) may be missing on macOS; run the stubbed python3 directly.
+            (bin_dir / "timeout").write_text('#!/bin/bash\nshift\nexec "$@"\n')
+            (bin_dir / "python3").write_text(
+                '#!/bin/bash\nprintf "%s\\n" "$PYTHONPATH" "$*" > "$OUT.args"\n'
+                f'cat > "$OUT"\nexit {exit_code}\n'
+            )
+            for stub in bin_dir.iterdir():
+                stub.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "TWITCH_CHAT_DIR": str(chat_dir),
+                "DOCICH_ROOT": "/opt/docich",
+                "OUT": str(Path(tmp) / "out"),
+            }
+            subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    "source <(sed '/^while true; do/,$d' twitch_chat_daemon.sh); "
+                    '_record_received_raid "$1"',
+                    "bash",
+                    tags,
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                check=True,
+            )
+            log = chat_dir / "daemon_reconnect.log"
+            return (
+                (Path(tmp) / "out").read_text(),
+                (Path(tmp) / "out.args").read_text().splitlines(),
+                log.read_text() if log.exists() else "",
+                tags,
+            )
+
+    def test_received_raid_tags_are_handed_to_docich_verbatim(self):
+        stdin, args, log, tags = self._record_raid(0)
+        self.assertEqual(stdin, tags)
+        self.assertEqual(args[0], "/opt/docich/src")
+        self.assertEqual(args[1], f"-m docich.stream_raid record --root {REPO_ROOT}")
+        self.assertEqual(log, "")
+
+    def test_received_raid_failure_is_logged_without_stopping_the_daemon(self):
+        _, _, log, _ = self._record_raid(1)
+        self.assertIn("received raid was not recorded", log)
+
+    def test_raid_usernotice_is_wired(self):
+        src = (REPO_ROOT / "twitch_chat_daemon.sh").read_text(encoding="utf-8")
+        self.assertRegex(src, r'raid\)\n(?:\s*#.*\n)*\s*_record_received_raid "\$tags"')
+
     def test_daemon_has_irc_read_timeout_wiring(self):
         # Regression guard for the CLOSE-WAIT hang: the IRC read loop must run
         # under a bounded read timeout and log a stall when it is exceeded.

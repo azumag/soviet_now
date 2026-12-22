@@ -142,6 +142,14 @@ _is_ignored_author() {
     _is_self_author_login "${1:-}"
 }
 
+# 受信レイドの検証と保存は docich.stream_raid が担う。失敗しても受信ループは止めない。
+_record_received_raid() {
+    printf '%s' "$1" | PYTHONPATH="${DOCICH_ROOT:-/home/ubuntu/docich}/src" \
+        timeout 10 python3 -m docich.stream_raid record --root "$PWD" >/dev/null 2>&1 && return 0
+    echo "[$(date '+%H:%M:%S')] received raid was not recorded" >> "$CHAT_DIR/daemon_reconnect.log"
+    return 0
+}
+
 _extract_usernotice_message() {
     local payload="${1:-}"
     printf '%s\n' "$payload" \
@@ -308,6 +316,10 @@ while true; do
                 sub_line="[SUB] ${sub_display}: ${sub_label}"
                 [ -n "$sub_user_msg" ] && sub_line="[SUB] ${sub_display}: ${sub_label} / ${sub_user_msg}"
                 echo "${sub_line}" >> "$RAW_LOG"
+                ;;
+            raid)
+                # 貼り直し前レイドの優先権として、レイドしてくれた人を保存する。
+                _record_received_raid "$tags"
                 ;;
             viewermilestone)
                 # 連続視聴記録(watch-streak)などの視聴者マイルストーン。
