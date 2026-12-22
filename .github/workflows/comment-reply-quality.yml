@@ -57,6 +57,7 @@ on:
       - 'tests/fixtures/comment_pipeline/**'
       - 'twitch_chat.sh'
       - 'twitch_chat_daemon.sh'
+      - 'tests/test_twitch_chat_daemon.py'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -120,6 +121,7 @@ on:
       - 'tests/fixtures/comment_pipeline/**'
       - 'twitch_chat.sh'
       - 'twitch_chat_daemon.sh'
+      - 'tests/test_twitch_chat_daemon.py'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -171,6 +173,8 @@ jobs:
         run: python3 -m unittest -v tests.test_weather_audio_consumer
       - name: Comment audio enqueue lock regressions
         run: python3 -m unittest -v tests.test_comment_audio_enqueue_lock
+      - name: Twitch chat daemon regressions
+        run: python3 -m unittest -v tests.test_twitch_chat_daemon
       - name: Raid and country-name regression tests
         run: python3 -m unittest tests.test_raid_research tests.test_country_stage_names
       - name: Shell syntax and comment delivery contracts
