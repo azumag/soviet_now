@@ -43,7 +43,10 @@ update_best() {
 		cp "$src" "$hall_file"
 		log "[HALL OF FAME] saved: $hall_file"
 
-		python3 tag_best_changelog.py "$STRATEGY_FILE" "$current_score" 2>/dev/null
+		# タグは殿堂入りコピーだけに付ける。live の strategy.py は docich が配る
+		# reviewed bytes なので、書き換えると次に strategy.py を含む deploy が
+		# projection drift で止まる (2026-12-22 実発生)。A/B 中は得点した腕の
+		# ファイルでもない。
 		python3 tag_best_changelog.py "$hall_file" "$current_score" 2>/dev/null
 
 		local best_total
