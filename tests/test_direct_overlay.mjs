@@ -221,6 +221,7 @@ test('stage changes only canvas CSS size, never the Unity drawing buffer', () =>
   assert.match(layout, /layout[.]gameWidth/);
   assert.match(layout, /layout[.]gameHeight/);
   assert.match(layout, /imageRendering = staged \? 'pixelated'/);
+  assert.match(layout, /addEventListener\('resize'/);
   assert.doesNotMatch(layout, /canvas[.]width\s*=/);
   assert.doesNotMatch(layout, /canvas[.]height\s*=/);
   assert.match(source, /canvasCssWidth: rect \? Math[.]round\(rect[.]width\) : 0/);

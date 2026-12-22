@@ -2412,6 +2412,29 @@ async function applyGameStageLayout(page, layout) {
       canvas.style.display = 'block';
       canvas.style.imageRendering = staged ? 'pixelated' : '';
     }
+    // Unity テンプレートの resize ハンドラは canvas の inline width/height を
+    // ウィンドウ寸法へ上書きする。ステージ表示中は container の固定寸法が
+    // 正本なので、テンプレートより後に登録した resize guard で同じ寸法へ
+    // 戻し、PiP 解除後やウィンドウ resize 後も画像がズレないようにする。
+    if (staged) {
+      window.__sorenStageLayout = layout;
+      if (!window.__sorenStageCanvasResizeGuard) {
+        window.__sorenStageCanvasResizeGuard = () => {
+          const current = window.__sorenStageLayout;
+          if (!current || !current.staged) return;
+          const target = document.getElementById('unity-canvas');
+          if (!target) return;
+          if (current.canvasSizing === 'stage') {
+            target.style.width = `${current.gameWidth}px`;
+            target.style.height = `${current.gameHeight}px`;
+          } else if (current.canvasSizing === 'window') {
+            target.style.width = '100vw';
+            target.style.height = '100vh';
+          }
+        };
+        window.addEventListener('resize', window.__sorenStageCanvasResizeGuard);
+      }
+    }
     return {
       canvasWidth: canvas?.width,
       canvasHeight: canvas?.height,
