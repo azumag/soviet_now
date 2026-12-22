@@ -289,7 +289,7 @@ function evaluate(pieces, piece, x, garbage) {
   const risk = clearance <= FATAL_MARGIN ? 2 : clearance < WARNING_MARGIN ? 1 : 0;
   const localUncertain = pieces.filter(p => certainty(p) < 0.6 && Math.abs(p.x - x) < p.r + piece.r).length;
 
-  const mergeReward = sim.mergeValue * (9 + pressure * 4.5) + sim.merges * 11;
+  const mergeReward = sim.mergeValue * (9 + pressure * 4.5) + sim.merges * (11 + pressure * 20);
   const shapeValue = structure.pairPotential * 1.8
     - structure.splitPenalty * 2.4
     - structure.meanHeight * 8.0
