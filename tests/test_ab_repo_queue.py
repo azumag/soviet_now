@@ -177,18 +177,34 @@ class RepoQueueTest(unittest.TestCase):
 
 
 class RepositoryManifestTest(unittest.TestCase):
-    """実際に登録済みの manifest が変換可能で、v771 の両分岐に後続があること。"""
+    """登録済み manifest が、実際に手を変える候補だけを自動開始すること。"""
 
-    def test_registered_auto_start_manifests_are_valid(self) -> None:
-        manifests, _invalid = QUEUE.scan_manifests(ROOT, ROOT / "experiments", HASHER.compute_hash)
-        v771 = manifests["v771_CRITICAL_MERGE_PARITY_vs_root"]
-        rejected_next = manifests["v772_NN_LANE_WALL_vs_root"]
-        adopted_next = manifests["v773_NN_LANE_WALL_on_v771"]
-        self.assertEqual(rejected_next["base_hash"], v771["base_hash"])
-        self.assertEqual(adopted_next["base_hash"], v771["cand_hash"])
-        for info in (rejected_next, adopted_next):
-            self.assertEqual(info["depends_on"], [v771["experiment"]])
-        QUEUE.lint_candidate(ROOT, v771["candidate_path"], adopted_next["candidate_path"])
+    # この検査より前に登録済み。開始後の manifest は sha256 で固定されるため書き足さない。
+    # v771 は後から 0/9736 手の差分と判明し、2026-12-22 に無効として打ち切った。
+    # v772 は同じ記録で 248/4000 手 (6.2%) が変わることを確認済み。
+    BEFORE_SHADOW_RULE = {
+        "v771_CRITICAL_MERGE_PARITY_vs_root",
+        "v772_NN_LANE_WALL_vs_root",
+    }
+
+    def test_auto_start_manifests_carry_nonzero_shadow_diff(self) -> None:
+        manifests, _deferred = QUEUE.scan_manifests(ROOT, ROOT / "experiments", HASHER.compute_hash)
+        self.assertTrue(self.BEFORE_SHADOW_RULE <= set(manifests))
+        for experiment, info in manifests.items():
+            if experiment in self.BEFORE_SHADOW_RULE:
+                continue
+            with self.subTest(experiment=experiment):
+                manifest = json.loads(info["manifest_path"].read_text(encoding="utf-8"))
+                shadow = manifest.get("evidence", {}).get("shadow")
+                self.assertIsInstance(
+                    shadow, dict,
+                    "evidence.shadow {changed, n} が無い。tools/replay_shadow.py で手の差分を測ってから登録する",
+                )
+                self.assertGreaterEqual(shadow["n"], 3000)
+                self.assertGreaterEqual(
+                    shadow["changed"] / shadow["n"], 0.01,
+                    "手がほとんど変わらない候補は A/B で判定できない",
+                )
 
 
 if __name__ == "__main__":

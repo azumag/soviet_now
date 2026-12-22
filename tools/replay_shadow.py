@@ -12,6 +12,12 @@ runner と同じ決定連鎖を再現する。decide() だけを呼ぶと記録�
 キーを与えないと毎手デッドライン超過扱いになり NO_MERGE_DEADLINE_GUARD_NO_VALID へ落ちる。
 再現率を測らずに差分だけ見ると、壊れた harness で「差が無い」と誤結論する。
 
+A/B 登録の前に必ず実行し、結果を manifest の evidence.shadow {"changed", "n"} に書く
+(tests/test_ab_repo_queue.py が検査する)。v771 は採点の1行を変えたが、対象の CRITICAL 帯は
+手前の DEADLINE GUARD が先に return するため 9,736 手で差分 0 だった。同じ戦略どうしの
+A/B に 105 試合を使った (2026-12-22)。解析器モードは本番の値に合わせること
+(本番は ANALYZE_BOARD_MERGE_TOP_MODEL=1、この tool の既定は 2)。
+
 使い方:
     python3 tools/replay_shadow.py --corpus <dir of *.jsonl> [--cand candidates/x.py]
                                    [--limit 3000] [--verify] [--hash a557db55896b]
