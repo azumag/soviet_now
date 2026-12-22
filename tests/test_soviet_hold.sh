@@ -78,4 +78,42 @@ handle_soviet_celebration 5312 1 49107
 [ "$append_count" -eq 1 ]
 check
 
+# 9. 保持中の周回は試合をしていないので後処理で再記録しない (2026-12-22 の12重記録)
+date +%s >"$TMP_STATE_DIR/.soviet_hold_since"
+LAST_PLAYER_POLICY=existing
+play_one_game
+[ "$SOVIET_HOLD_PLAY_SKIPPED" = "1" ]
+(
+	cd "$tmp_dir"
+	save_strategy_version() { echo saved >>"$tmp_dir/recorded"; }
+	handle_soviet_celebration() { echo celebrated >>"$tmp_dir/recorded"; }
+	LAST_SOVIET="true"
+	post_game_bookkeeping
+)
+[ ! -e "$tmp_dir/recorded" ]
+[ ! -e "$tmp_dir/score_history.txt" ]
+check
+
+# 10. prepare 後に保持が切れた周回: 終了盤面のまま試合を始めず retry を送って次周回へ
+echo $(( $(date +%s) - 601 )) >"$TMP_STATE_DIR/.soviet_hold_since"
+retry_count=0
+is_game_over() { return 0; }
+send_retry() { retry_count=$((retry_count + 1)); }
+_ensure_bridge_alive() { echo "must not reach game start" >&2; return 1; }
+STRATEGY_FILE="$tmp_dir/strategy.py"
+rc=0
+play_one_game || rc=$?
+[ "$rc" -eq "${PLAY_RECOVERED_RETRY_RC:-75}" ]
+[ "$PLAY_RECOVERED_REASON" = "soviet_hold_expired" ]
+[ "$retry_count" -eq 1 ]
+[ "$SOVIET_HOLD_PLAY_SKIPPED" = "0" ]
+check
+
+# 11. prepare の時点で保持が切れていれば従来どおり retry し、印も消える
+SOVIET_HOLD_PLAY_SKIPPED=1
+prepare_next_game
+[ "$retry_count" -eq 2 ]
+[ "$SOVIET_HOLD_PLAY_SKIPPED" = "0" ]
+check
+
 echo "soviet hold tests: OK ($pass groups)"

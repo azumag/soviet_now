@@ -310,7 +310,21 @@ play_one_game() {
 	if command -v _soviet_hold_active >/dev/null 2>&1 && _soviet_hold_active; then
 		log "[SOVIET-HOLD] play_one_gameをスキップ（建国盤面の表示保持中）"
 		LAST_SOVIET="false"
+		# 試合をしていないので、直後の post_game_bookkeeping に前試合の結果を
+		# 再記録させない (2026-12-22: 建国1試合が score/rolling へ12回記録された)。
+		SOVIET_HOLD_PLAY_SKIPPED=1
 		return 0
+	fi
+	if [ "${SOVIET_HOLD_PLAY_SKIPPED:-0}" -eq 1 ]; then
+		# prepare_next_game の後に保持期限が切れた周回。retry が未送信なので、
+		# 終了盤面のまま試合を始めず (PHANTOM 判定で bridge が kill される)、
+		# 正規の準備を済ませてから次周回で開始する。
+		log "[SOVIET-HOLD] 保持終了 → retry を送って次周回で試合開始"
+		local _hold_prepare_rc=0
+		prepare_next_game || _hold_prepare_rc=$?
+		[ "$_hold_prepare_rc" -eq 130 ] && return 130
+		PLAY_RECOVERED_REASON="soviet_hold_expired"
+		return "${PLAY_RECOVERED_RETRY_RC:-75}"
 	fi
 
 	# ブリッジ(soviet_local.mjs)生存監視＋自動復旧。play_one_game は soren_loop の
@@ -748,6 +762,11 @@ post_game_bookkeeping() {
 		return 0
 	fi
 
+	if [ "${SOVIET_HOLD_PLAY_SKIPPED:-0}" -eq 1 ]; then
+		log "[SOVIET-HOLD] post_game_bookkeepingをスキップ（この周回は試合なし・記録済み）"
+		return 0
+	fi
+
 	# LAST_TURNS をデーモン向けにファイル保存
 	echo "${LAST_TURNS:-0}" >"tmp/state/last_turns.txt" 2>/dev/null || true
 
@@ -1159,6 +1178,8 @@ prepare_next_game() {
 		log "[SOVIET-HOLD] prepare_next_gameをスキップ（建国盤面の表示保持中・retryなし）"
 		return 0
 	fi
+	# 保持が終わり、ここから通常の retry 経路へ戻る。
+	SOVIET_HOLD_PLAY_SKIPPED=0
 
 	# Controller crash recovery: if the previous boundary was acknowledged but
 	# the game-only resource stop was not finalized, finish that exact request

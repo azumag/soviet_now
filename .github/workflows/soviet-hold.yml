@@ -1,0 +1,20 @@
+name: Soviet founding aftermath
+on:
+  pull_request:
+    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
+  push:
+    branches: [main]
+    paths: ['eloop.sh', 'core/game_state.sh', 'core/config.sh', 'core/version.sh', 'tag_best_changelog.py', 'strategy.py', 'candidates/**', 'experiments/*.json', 'tools/ab_repo_queue.py', 'tests/test_soviet_hold.sh', 'tests/test_update_best_live_strategy.sh', 'tests/test_ab_repo_queue.py', '.github/workflows/soviet-hold.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: bash tests/test_soviet_hold.sh
+      - run: bash tests/test_update_best_live_strategy.sh
+      - run: python3 -m unittest -v tests.test_ab_repo_queue

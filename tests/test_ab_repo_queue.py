@@ -176,5 +176,20 @@ class RepoQueueTest(unittest.TestCase):
         self.assertFalse((self.root / "tmp/state/ab_candidate").exists())
 
 
+class RepositoryManifestTest(unittest.TestCase):
+    """実際に登録済みの manifest が変換可能で、v771 の両分岐に後続があること。"""
+
+    def test_registered_auto_start_manifests_are_valid(self) -> None:
+        manifests, _invalid = QUEUE.scan_manifests(ROOT, ROOT / "experiments", HASHER.compute_hash)
+        v771 = manifests["v771_CRITICAL_MERGE_PARITY_vs_root"]
+        rejected_next = manifests["v772_NN_LANE_WALL_vs_root"]
+        adopted_next = manifests["v773_NN_LANE_WALL_on_v771"]
+        self.assertEqual(rejected_next["base_hash"], v771["base_hash"])
+        self.assertEqual(adopted_next["base_hash"], v771["cand_hash"])
+        for info in (rejected_next, adopted_next):
+            self.assertEqual(info["depends_on"], [v771["experiment"]])
+        QUEUE.lint_candidate(ROOT, v771["candidate_path"], adopted_next["candidate_path"])
+
+
 if __name__ == "__main__":
     unittest.main()

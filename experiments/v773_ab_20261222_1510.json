@@ -1,0 +1,66 @@
+{
+ "experiment": "v773_NN_LANE_WALL_on_v771",
+ "hypothesis": "v771 (CRITICAL merge_mult 0.1390→0.699) が採用されて root になった場合に、v772 と同じ決定層2成分 (nextNext レーン維持 +300 / 壁際中型回避 -250) の上乗せで turns が伸びるか。仮説は v772 と同じで、基準だけを v771 へ移す。",
+ "design_note": "B腕は candidates/strategy_v773_nn_lane_wall_on771.py = v772 候補の全文 + v771 の1行 (CRITICAL merge_mult 0.699)。A腕は v771 採用後の root (decide 33b5a07cadaa)。目的は待ち行列の空白防止: v772 の base は旧 root 285a32fb7a3c なので、v771 が採用されると stale_base で終端 failed になり次の実験が無くなる。v771 が不採用なら v772 が先に走り、本実験は後で stale_base として終端する (意図した分岐。二重には走らない)。",
+ "evidence": {
+  "v772_manifest": "experiments/v772_ab_20261221_2115.json (成分ごとの根拠はこちら)",
+  "v771_interim": "2026-12-22 14:58 時点 (k=25、未判定): T15 到達 A 0/51 / B 4/51、建国 A 0 / B 1、merges_per_turn 差 +0.0045 (SE 0.0173)。判定ではなく、採用側の分岐に備える理由としてだけ引用する"
+ },
+ "no_effect_prediction": "効果量の事前予測は載せない (v770/v771 と同じ理由)。k は検出したい最小効果から決める。",
+ "arms": {
+  "A": {
+   "role": "control",
+   "decide_hash": "33b5a07cadaa"
+  },
+  "B": {
+   "role": "candidate",
+   "decide_hash": "e537d9d6b189",
+   "candidate_file": "candidates/strategy_v773_nn_lane_wall_on771.py"
+  }
+ },
+ "pattern": "ABBA",
+ "automation": {
+  "schema_version": 1,
+  "auto_start": true,
+  "depends_on": [
+   "v771_CRITICAL_MERGE_PARITY_vs_root"
+  ]
+ },
+ "power": {
+  "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+  "turns": "mean 95.80 sd 22.11、+5% 検出に 335 試合/腕",
+  "chosen_k": 110,
+  "note": "k=110 ブロック = 220 試合/腕で turns +6.2% を power 0.8 で検出できる設計。v767 の実測点推定 +5.7% はわずかに届かないが、harm/futility 停止が早期に終わらせる。主指標を turns にした理由: score は分散が大きく (+10% でさえ 268 試合/腕必要)、max_type/t15 率は現実的な効果量で数千試合必要になり実行不能 (転換率10.6→20%の改善でさえ max_type 平均を +0.31% しか動かさない)。merges_per_turn は v767 で動かなかった実績があり、機会創出系の介入は併合率ではなく生存に出る可能性が高い。"
+ },
+ "preregistration": {
+  "primary_report": "turns (block diff) 90% CI lower > 0",
+  "secondary": "merges_per_turn, score, T14/T15 到達率, pieces_at_40, deadline_crossed 終了理由の割合",
+  "guardrail": [
+   "score の block diff 90% CI 下限 > -300",
+   "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+  ],
+  "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771 と同じ理由 (帰無でも 12.5% 落とす実測、issue #132 P0-1)。",
+  "harm_stop": "k>=10 で turns UCB99 < 0 なら finish A",
+  "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+  "final": "k=110 (各 220 試合)",
+  "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。v767 の教訓: futility 停止は実装が事前登録に入っている場合のみ発動可能。",
+  "rule": {
+   "primary": "turns",
+   "primary_kind": "block_diff",
+   "adopt_ci_lower_gt": 0.0,
+   "harm_min_blocks": 10,
+   "harm_ucb_lt": 0.0,
+   "harm_z": 2.3263,
+   "futility_cp_lt": 0.1,
+   "futility_min_blocks": 20,
+   "guardrail_t15_ratio": 0.0,
+   "final_blocks": 110,
+   "final_games_per_arm": 220,
+   "score_ci90_lower_gt": -300.0,
+   "merge_choice_rate_max_relative_drop": 0.1
+  }
+ },
+ "sha256": {
+  "candidates/strategy_v773_nn_lane_wall_on771.py": "cc91ad8193df199ff8a9b9c233826237a4c0aad5cfb15955cd0016addd6688b3"
+ }
+}
