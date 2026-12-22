@@ -1023,85 +1023,79 @@ function measureGarbage(data, width, height, calibration, pieces = []) {
 
 /**
  * おじゃまゲージを検出する
- * ボード左壁の外側にある縦ゲージ（アメリカ国旗から降ってくるおじゃま予告）のレベルを検出
- * ゲージが下まで到達するとおじゃまブロックが降ってくる
+ * ボード左壁の外側を下るアメリカ型のおじゃま予告を検出し、
+ * 最も下まで進んだ予告のレベルを返す。予告が下まで到達するとおじゃまブロックが降ってくる。
  *
- * 検出方法: 左壁の外側〜壁境界の細い領域をスキャンし、
- * 通常の壁色(灰色)やミニボード背景(黄/オレンジ)でない
- * 着色ピクセル(赤/青/白のアメリカ国旗カラー等)の縦方向の広がりを測定
+ * 検出方法: 左壁の外側の細い領域をスキャンし、
+ * アメリカ国旗の赤/青成分（警戒時は暗い赤）を行クラスタとして抽出する。
+ * 黄/オレンジのミニボード背景、灰色の壁、上部に静止する黒いアイコンは対象にしない。
  */
 function detectOjamaGauge(data, width, height, calibration) {
   const { board, walls } = calibration;
   const arena = calibration.arena || board;
-  if (!walls) return { level: 0 };
+  if (!board || !walls) return { level: 0 };
 
-  // ゲージ領域: ボード左壁の外側〜壁境界にかけての細い縦領域
-  const scanLeft = Math.max(0, Math.ceil(walls.leftOuter - 15 * height / 720));
-  const scanRight = Math.min(width, Math.ceil(walls.leftOuter + 3 * height / 720));
-  const scanTop = Math.max(0, Math.ceil(arena.top + 10 * height / 720));
-  const scanBottom = Math.min(height, Math.floor(arena.bottom - 5 * height / 720));
+  const xScale = board.width / 394;
+  const yScale = board.height / 468;
+  const scanLeft = Math.max(0, Math.floor(walls.leftOuter - 43 * xScale));
+  const scanRight = Math.min(width, Math.ceil(walls.leftOuter - 1 * xScale) + 1);
+  const scanTop = Math.max(0, Math.ceil(board.top - 2 * yScale));
+  const scanBottom = Math.min(height, Math.floor(arena.bottom - 3 * yScale));
   const totalHeight = scanBottom - scanTop;
 
   if (totalHeight <= 0 || scanLeft >= scanRight) return { level: 0 };
 
-  // セクションごとにスキャン (10px単位)
-  const sectionSize = 8;
-  const rowStep = 2;
-  let filledSections = 0;
-  let totalSections = 0;
-  let lowestFilledY = scanTop;
+  const activeRowMin = Math.max(2, Math.round(5 * xScale));
+  const maxGap = Math.max(2, Math.round(8 * yScale));
+  const minClusterPixels = Math.max(10, Math.round(45 * xScale * yScale));
+  const minRowMax = Math.max(4, Math.round(8 * xScale));
+  const minClusterHeight = Math.max(4, Math.round(8 * yScale));
+  const activeRows = [];
 
-  for (let sy = scanTop; sy < scanBottom; sy += sectionSize) {
-    totalSections++;
-    let coloredCount = 0;
-    let sampleCount = 0;
-    const syEnd = Math.min(sy + sectionSize, scanBottom);
-
-    for (let y = sy; y < syEnd; y += rowStep) {
-      for (let x = scanLeft; x < scanRight; x += 2) {
-        const idx = (y * width + x) * 4;
-        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
-        const brightness = (r + g + b) / 3;
-        const max = Math.max(r, g, b);
-        const min = Math.min(r, g, b);
-        const sat = max > 0 ? (max - min) / max : 0;
-
-        sampleCount++;
-
-        // 除外: 暗い背景(brightness<55)
-        if (brightness < 55) continue;
-        // 除外: 通常の壁色 (灰色: brightness 140-250, sat<0.12)
-        if (brightness >= 140 && brightness <= 250 && sat < 0.12) continue;
-        // 除外: ミニボード背景の黄/オレンジ (r>160,g>100,b<90)
-        if (r > 160 && g > 100 && b < 90) continue;
-
-        // ゲージの色: アメリカ国旗カラー or 明るく彩度のある色
-        const isRed = r > 150 && g < 100 && b < 100;
-        const isBlue = r < 100 && g < 100 && b > 140;
-        const isWhiteBright = brightness > 210 && sat < 0.2;
-        const isSaturated = sat > 0.25 && brightness > 80;
-
-        if (isRed || isBlue || isWhiteBright || isSaturated) {
-          coloredCount++;
-        }
-      }
+  for (let y = scanTop; y < scanBottom; y++) {
+    let colored = 0;
+    for (let x = scanLeft; x < scanRight; x++) {
+      const idx = (y * width + x) * 4;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+      const isRed = r >= 35 && r - Math.max(g, b) >= 20 && b >= g * 0.55;
+      const isBlue = b >= 45 && b - r >= 12 && b - g >= 5;
+      if (isRed || isBlue) colored++;
     }
+    if (colored >= activeRowMin) activeRows.push({ y, colored });
+  }
 
-    // セクションの25%以上が着色 → ゲージ充填あり
-    if (sampleCount > 0 && coloredCount / sampleCount > 0.25) {
-      filledSections++;
-      if (sy + sectionSize > lowestFilledY) lowestFilledY = sy + sectionSize;
+  const clusters = [];
+  for (const row of activeRows) {
+    const last = clusters[clusters.length - 1];
+    if (!last || row.y - last.endY > maxGap) {
+      clusters.push({
+        startY: row.y,
+        endY: row.y,
+        weightedY: row.y * row.colored,
+        coloredPixels: row.colored,
+        maxRowColored: row.colored,
+      });
+    } else {
+      last.endY = row.y;
+      last.weightedY += row.y * row.colored;
+      last.coloredPixels += row.colored;
+      last.maxRowColored = Math.max(last.maxRowColored, row.colored);
     }
   }
 
-  if (filledSections === 0) return { level: 0 };
+  let deepest = null;
+  for (const cluster of clusters) {
+    const clusterHeight = cluster.endY - cluster.startY + 1;
+    if (cluster.coloredPixels < minClusterPixels) continue;
+    if (cluster.maxRowColored < minRowMax) continue;
+    if (clusterHeight < minClusterHeight) continue;
+    const centerY = cluster.weightedY / cluster.coloredPixels;
+    if (!deepest || centerY > deepest.centerY) deepest = { ...cluster, centerY };
+  }
 
-  // ノイズフィルタ: 全セクションの8%未満ならノイズ
-  if (filledSections / totalSections < 0.08) return { level: 0 };
+  if (!deepest) return { level: 0 };
 
-  // ゲージレベル: 上から下への充填度合い (0=空, 1=満タン→おじゃま発動)
-  const level = Math.min(1.0, (lowestFilledY - scanTop) / totalHeight);
-
+  const level = Math.max(0, Math.min(1, (deepest.centerY - scanTop) / totalHeight));
   return {
     level: Math.round(level * 100) / 100,
   };
@@ -1611,4 +1605,4 @@ function recognizeDigitWhite(data, width, xStart, xEnd, yStart, yEnd) {
 }
 
 // Pure image primitives are exported for deterministic synthetic/replay tests.
-export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs, detectGameState, detectMergeFlash };
+export { TYPE_RADII, detectPieces, detectNextPieces, detectHoldPiece, measureGarbage, classifyBlob, mergeNearbyBlobs, detectGameState, detectMergeFlash, detectOjamaGauge };
