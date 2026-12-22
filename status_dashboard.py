@@ -198,7 +198,7 @@ BAR_CHARS = " ▏▎▍▌▋▊▉█"
 def block_bar(value, max_val, width, color=""):
     if max_val <= 0:
         return " " * width
-    ratio = min(value / max_val, 1.0)
+    ratio = min(max(value / max_val, 0.0), 1.0)
     full_eighths = ratio * width * 8
     full = int(full_eighths // 8)
     frac = int(full_eighths % 8)
@@ -210,6 +210,31 @@ def block_bar(value, max_val, width, color=""):
     if color:
         return color + bar + RST
     return bar
+
+
+def bar_scale_max(values):
+    """The bar scale: one founding bonus must not flatten every other bar.
+
+    A value far above the median (a strategy that founded the union scores
+    thousands of times more) keeps a full bar; the rest share their own scale.
+    """
+    ordered = sorted(v for v in values if v > 0)
+    if not ordered:
+        return 1
+    middle = ordered[(len(ordered) - 1) // 2]
+    return max(v for v in ordered if v <= middle * 10)
+
+
+def compact_score(value):
+    """At most five characters, so a million-scale score never pushes a column out."""
+    value = int(value)
+    if value < 100_000:
+        return str(value)
+    for unit, size in (("k", 10**3), ("M", 10**6), ("G", 10**9)):
+        scaled = value / size
+        if scaled < 999.5:
+            return f"{scaled:.1f}{unit}" if scaled < 99.95 else f"{scaled:.0f}{unit}"
+    return ">999G"
 
 
 def compact_regpreview_text(text, max_len):
@@ -2740,8 +2765,8 @@ def _strategy_anchor_line(rolling, entries):
 
 
 def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None):
-    bar_w = 22
-    # marker1 + rank3 + space + hash8 + space + n/t6 + sep1 + bar22 + metrics
+    bar_w = 19
+    # marker1 + rank3 + space + hash8 + space + n/t6 + sep1 + bar19 + metrics (5 each)
     rollback_candidates = collect_rollback_candidate_hashes(rolling, current_hash)
     sort_key = lambda e: (e["comp"], e["p50"], e["p25"], e["n_roll"])
 
@@ -2823,7 +2848,7 @@ def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None
         if rate_line:
             lines.append(rate_line)
         if current_entry or provisional_current:
-            metric_header = "comp p50  p25"
+            metric_header = " comp   p50   p25"
             lone_current = current_entry or provisional_current
             lone_current["rank"] = lone_current.get("overall_rank", 0)
             lines.append(f"{DIM} rk hash      n/t  │{'bar':<{bar_w}} {metric_header}{RST}")
@@ -2832,7 +2857,7 @@ def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None
             bar = block_bar(lone_current["comp"], max_comp, bar_w, C_GREEN)
             lines.append(
                 f"►{lone_current['rank']:>2} {C_GREEN}{lone_current['h8']}{RST} {DIM}{n_field:>6}{RST}│"
-                f"{bar} {int(lone_current['comp']):>4} {int(lone_current['p50']):>4} {int(lone_current['p25']):>4}"
+                f"{bar} {compact_score(lone_current['comp']):>5} {compact_score(lone_current['p50']):>5} {compact_score(lone_current['p25']):>5}"
             )
         else:
             lines.append(f"  {DIM}(no mature data){RST}")
@@ -2863,7 +2888,7 @@ def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None
     comp_values = [e["comp"] for e in entries]
     if ab_entry:
         comp_values.append(ab_entry["comp"])
-    max_comp = max(comp_values) if comp_values else 1
+    max_comp = bar_scale_max(comp_values)
     min_comp = min(comp_values) if comp_values else 0
     rollback_entry = next((e for e in all_entries if e["hash"] in rollback_candidates), None)
 
@@ -2874,9 +2899,8 @@ def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None
         lines.append(anchor_line)
     if rate_line:
         lines.append(rate_line)
-    # Align with numeric columns rendered as: " {comp:>4} {p50:>4} {p25:>4}"
-    # p50 label is intentionally shifted 1 column left for visual column match.
-    metric_header = "comp p50  p25"
+    # Align with numeric columns rendered as: " {comp:>5} {p50:>5} {p25:>5}"
+    metric_header = " comp   p50   p25"
     lines.append(f"{DIM} rk hash      n/t  │{'bar':<{bar_w}} {metric_header}{RST}")
 
     def render_entry(e, is_current=False, rank_override=None):
@@ -2895,7 +2919,7 @@ def render_strategy_comparison(rolling, current_hash, max_rows=7, ab_status=None
         rank_value = e.get("display_rank", e.get("rank", e.get("overall_rank", 0))) if rank_override is None else rank_override
         return (
             f"{marker}{rank_value:>2} {color}{e['h8']}{RST} {DIM}{n_field:>6}{RST}│"
-            f"{bar} {int(e['comp']):>4} {int(e['p50']):>4} {int(e['p25']):>4}"
+            f"{bar} {compact_score(e['comp']):>5} {compact_score(e['p50']):>5} {compact_score(e['p25']):>5}"
         )
 
     for e in entries:

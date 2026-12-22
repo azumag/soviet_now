@@ -1028,6 +1028,27 @@ class StrategyComparisonAbTest(unittest.TestCase):
 
         self._run_in_tempdir(_test)
 
+    def test_one_founding_bonus_does_not_blank_the_other_bars(self):
+        """建国ボーナスで桁違いの1行があっても、他の戦略の棒と数字を残す。"""
+
+        def _test():
+            founded, others = "f" * 39, ["a%03d" % i + "0" * 35 for i in range(3)]
+            self._prep([founded, *others])
+            rolling = {founded: {"scores": [19_000_000] * 12, "games_total": 12}}
+            for i, h in enumerate(others):
+                rolling[h] = {"scores": [12000 + i * 500] * 12, "games_total": 12}
+            lines = sd.render_strategy_comparison(rolling, "", ab_status=None)
+            rows = [line for line in self._plain(lines).splitlines()
+                    if any(h[:8] in line for h in (founded, *others)) and "│" in line]
+            self.assertEqual(len(rows), 4)
+            for row in rows:
+                self.assertGreaterEqual(row.count("█"), 15, row)
+                self.assertLessEqual(sd.ansi_display_width(row), sd.W)
+            self.assertIn("M ", rows[0])
+            self.assertEqual(sd.block_bar(-5, 10, 4), "    ")
+
+        self._run_in_tempdir(_test)
+
     def test_no_candidate_pin_without_active_ab(self):
         """A/B 非稼働ではトップ7圏外の候補を特別に足さない (通常ランキングのみ)。"""
 
