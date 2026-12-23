@@ -136,9 +136,15 @@ const CDP_PORT = parseInt(process.env.SOREN_CDP_PORT || '9222', 10);
 const CDP_ENDPOINT_FILE = path.join(__dirname, 'tmp', 'cdp_endpoint.json');
 const USER_DATA_DIR = process.env.SOREN_LOCAL_USER_DATA_DIR || path.join(__dirname, 'tmp', 'soviet_local_chromium_profile');
 const CHROME_HEADLESS = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_HEADLESS || '').toLowerCase());
+const CHROME_APP_MODE = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_APP_MODE || '').toLowerCase());
+const CHROME_IGNORE_YIELD_STARTUP = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_IGNORE_YIELD_STARTUP || '').toLowerCase());
 // ゲームウィンドウのサイズ (WxH)。Xvfb を 1920x1080 で運用する Linux 配信では
 // SOREN_CHROME_WINDOW_SIZE=1920,1080 を .env で指定する。macOS 既定は従来どおり。
 const CHROME_WINDOW_SIZE = process.env.SOREN_CHROME_WINDOW_SIZE || '1300,800';
+const CHROME_WINDOW_POSITION = (() => {
+  const match = String(process.env.SOREN_CHROME_WINDOW_POSITION || '').trim().match(/^(-?\d+),(-?\d+)$/);
+  return match ? `${Number(match[1])},${Number(match[2])}` : '';
+})();
 // Headless / non-kiosk の Playwright viewport。WILDCARD 候補などが小さな viewport を
 // env で指定できるようにする。未指定・不正値は従来の 1280x720 へ fail-closed で戻す。
 // ゲームの内部解像度 (SOREN_GAME_INTERNAL_SIZE) には影響しない。
@@ -158,7 +164,7 @@ const GAME_INTERNAL_SIZE = parseUnityCanvasSize(process.env.SOREN_GAME_INTERNAL_
 // 起動経路自身がブラウザ起動直前に状態ファイルを読み、レールに触れない小窓で
 // 起動してから yield 形状へ収束する。非活性・壊れたファイル・期限切れでは従来どおり kiosk。
 const STARTUP_YIELD_STATE_FILE = resolveYieldStateFile(__dirname, process.env);
-const STARTUP_YIELD_WINDOWED = process.platform === 'linux' && !CHROME_HEADLESS;
+const STARTUP_YIELD_WINDOWED = process.platform === 'linux' && !CHROME_HEADLESS && !CHROME_IGNORE_YIELD_STARTUP;
 const CHROME_KIOSK_NORMAL = process.platform === 'linux' && !CHROME_HEADLESS
   && String(process.env.SOREN_CHROME_KIOSK || '1') !== '0';
 // OBS出力は30fpsなので、A1 LinuxではUnity描画も30fpsに上限を揃える。
@@ -169,7 +175,7 @@ const GAME_RENDER_FPS_LIMIT = (() => {
   const fallback = process.platform === 'linux' ? 30 : 0;
   const parsed = Number(process.env.SOREN_GAME_RENDER_FPS ?? fallback);
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.min(60, Math.max(15, Math.round(parsed)));
+  return Math.min(60, Math.max(5, Math.round(parsed)));
 })();
 const GAME_RENDER_HEALTH_INTERVAL_MS = 10000;
 // Unity WebGL can crash Chrome when AudioContext.setSinkId() is applied to its
@@ -2565,6 +2571,7 @@ async function runLocalController() {
     platform: process.platform,
     headless: CHROME_HEADLESS,
     kioskRequested: String(process.env.SOREN_CHROME_KIOSK || '1') !== '0',
+    appModeRequested: CHROME_APP_MODE,
     yieldActive: startupYieldLaunch.active,
     gameOrigin,
     viewportSize: CHROME_VIEWPORT_SIZE,
@@ -2585,7 +2592,10 @@ async function runLocalController() {
     const launchArgs = [
       ...(startupYieldLaunch.active
         ? startupYieldLaunch.launchArgs
-        : [`--window-size=${CHROME_WINDOW_SIZE}`]),
+        : [
+          `--window-size=${CHROME_WINDOW_SIZE}`,
+          ...(!CHROME_HEADLESS && CHROME_WINDOW_POSITION ? [`--window-position=${CHROME_WINDOW_POSITION}`] : []),
+        ]),
       `--remote-debugging-port=${CDP_PORT}`,
       // 復旧時の kill -9 でプロファイルが unclean になり「正しく終了しませんでした」
       // 復元バブルが配信画面隅に出続けるのを抑止

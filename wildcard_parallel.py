@@ -78,8 +78,11 @@ WILDCARD_DEFAULT_VIEWPORT = (640, 360)
 WILDCARD_DEFAULT_RENDER_FPS = 15
 WILDCARD_VIEWPORT_MIN = (320, 180)
 WILDCARD_VIEWPORT_MAX = (3840, 2160)
-WILDCARD_RENDER_FPS_MIN = 15
+WILDCARD_RENDER_FPS_MIN = 5
 WILDCARD_RENDER_FPS_MAX = 60
+WILDCARD_DEFAULT_DISPLAY_SIZE = (1280, 720)
+WILDCARD_DISPLAY_SIZE_MIN = (640, 360)
+WILDCARD_DISPLAY_SIZE_MAX = (3840, 2160)
 WILDCARD_OVERLAY_DEFAULT_WIDTH = 1920
 WILDCARD_OVERLAY_DEFAULT_HEIGHT = 1080
 WILDCARD_OVERLAY_DEFAULT_STRIP_H = 200
@@ -105,7 +108,7 @@ def parse_wildcard_viewport(raw: object) -> tuple[int, int] | None:
 
 
 def parse_wildcard_render_fps(raw: object) -> int:
-    """低 fps 指定を 15..60 に clamp。不正値は安全側の既定 15 へ倒す。"""
+    """低 fps 指定を 5..60 に clamp。不正値は安全側の既定 15 へ倒す。"""
     try:
         value = int(str(raw).strip())
     except Exception:
@@ -117,6 +120,67 @@ def parse_wildcard_render_fps(raw: object) -> int:
 
 def parse_wildcard_audio_mute(raw: object) -> bool:
     return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_wildcard_display_size(raw: object) -> tuple[int, int]:
+    """WILDCARD 表示先の解像度を fail-closed で解釈する。"""
+    text = str(raw or "").strip()
+    m = re.match(r"^(\d{3,5})\s*[xX,]\s*(\d{3,5})$", text)
+    if not m:
+        return WILDCARD_DEFAULT_DISPLAY_SIZE
+    try:
+        width, height = int(m.group(1)), int(m.group(2))
+    except Exception:
+        return WILDCARD_DEFAULT_DISPLAY_SIZE
+    if (width < WILDCARD_DISPLAY_SIZE_MIN[0] or width > WILDCARD_DISPLAY_SIZE_MAX[0]
+            or height < WILDCARD_DISPLAY_SIZE_MIN[1] or height > WILDCARD_DISPLAY_SIZE_MAX[1]):
+        return WILDCARD_DEFAULT_DISPLAY_SIZE
+    return width, height
+
+
+def compute_candidate_window_tiles(
+    count: int,
+    display_size: tuple[int, int] | None = None,
+    strip_h: int | None = None,
+) -> list[dict[str, int]]:
+    """候補 Chrome の headed ウィンドウを画面内の 16:9 タイルへ割り当てる。
+
+    2候補は横2列、3〜6候補は3列x2行。表示解像度は本番 Xvfb :99 を想定し、
+    上部の WILDCARD オーバーレイ strip と重ならない領域へ中央寄せする。
+    """
+    count = max(1, int(count or 1))
+    width, height = display_size or WILDCARD_DEFAULT_DISPLAY_SIZE
+    width = max(WILDCARD_DISPLAY_SIZE_MIN[0], min(int(width), WILDCARD_DISPLAY_SIZE_MAX[0]))
+    height = max(WILDCARD_DISPLAY_SIZE_MIN[1], min(int(height), WILDCARD_DISPLAY_SIZE_MAX[1]))
+    strip = 200 if strip_h is None else int(strip_h)
+    strip = max(0, min(strip, max(0, height - 180)))
+    cols = 2 if count <= 2 else 3 if count <= 6 else 4
+    rows = (count + cols - 1) // cols
+    avail_w = width
+    avail_h = max(180, height - strip)
+    max_w = avail_w // cols
+    max_h = avail_h // rows
+    tile_w = min(640, max_w, (max_h * 16) // 9)
+    tile_w = max(160, (tile_w // 16) * 16)
+    tile_h = max(90, (tile_w * 9) // 16)
+    grid_w = cols * tile_w
+    grid_h = rows * tile_h
+    x0 = max(0, (width - grid_w) // 2)
+    y0 = strip + max(0, (avail_h - grid_h) // 2)
+    tiles = []
+    for index in range(count):
+        col = index % cols
+        row = index // cols
+        tiles.append({
+            "index": index,
+            "col": col,
+            "row": row,
+            "x": x0 + col * tile_w,
+            "y": y0 + row * tile_h,
+            "w": tile_w,
+            "h": tile_h,
+        })
+    return tiles
 
 
 def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -140,6 +204,11 @@ def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dic
         "SOREN_CHROME_VIEWPORT_SIZE": f"{viewport[0]},{viewport[1]}",
         "SOREN_CHROME_WINDOW_SIZE": f"{viewport[0]},{viewport[1]}",
         "SOREN_GAME_RENDER_FPS": str(fps),
+        # 候補は画面に出す。kiosk 全画面は他の候補と重なるため app-mode の
+        # 小ウィンドウとして起動し、位置は evaluate_real がタイルへ割り当てる。
+        "SOREN_CHROME_KIOSK": "0",
+        "SOREN_CHROME_APP_MODE": "1",
+        "SOREN_CHROME_IGNORE_YIELD_STARTUP": "1",
     }
     yield_state = Path(
         source.get("BROADCAST_YIELD_STATE_FILE")
@@ -3235,6 +3304,17 @@ def evaluate_real(
     )
     # 候補専用の小 viewport / 低 fps / 無音。本線の既定は変えない。
     env.update(wildcard_candidate_display_env())
+    if str(env.get("SOREN_CHROME_HEADLESS", "")).strip().lower() not in {"1", "true", "yes", "on"}:
+        display_size = parse_wildcard_display_size(
+            os.environ.get("WILDCARD_PARALLEL_DISPLAY_SIZE")
+            or os.environ.get("SOREN_DIRECT_STREAM_SIZE")
+        )
+        strip_h = _int(os.environ.get("WILDCARD_PARALLEL_OVERLAY_STRIP_H"), 200)
+        tiles = compute_candidate_window_tiles(args.jobs, display_size, strip_h)
+        tile = tiles[candidate.index % len(tiles)]
+        env["SOREN_CHROME_WINDOW_POSITION"] = f"{tile['x']},{tile['y']}"
+        env["SOREN_CHROME_WINDOW_SIZE"] = f"{tile['w']},{tile['h']}"
+        env["SOREN_CHROME_VIEWPORT_SIZE"] = f"{tile['w']},{tile['h']}"
     if chrome_app_path:
         env["SOREN_CHROME_APP_PATH"] = chrome_app_path
     if chrome_executable_path:
