@@ -27,6 +27,9 @@ class TestSmallViewportEnv(unittest.TestCase):
         self.assertEqual(env["SOREN_CHROME_VIEWPORT_SIZE"], "640,360")
         self.assertEqual(env["SOREN_CHROME_WINDOW_SIZE"], "640,360")
         self.assertEqual(env["SOREN_GAME_RENDER_FPS"], "15")
+        self.assertEqual(env["SOREN_CHROME_KIOSK"], "0")
+        self.assertEqual(env["SOREN_CHROME_APP_MODE"], "1")
+        self.assertEqual(env["SOREN_CHROME_IGNORE_YIELD_STARTUP"], "1")
         self.assertNotIn("SOREN_BGM_VOLUME", env)
         self.assertNotIn("SOREN_SE_VOLUME", env)
         self.assertNotIn("SOREN_GAME_INTERNAL_SIZE", env)
@@ -58,9 +61,27 @@ class TestSmallViewportEnv(unittest.TestCase):
             self.assertEqual(env["SOREN_CHROME_VIEWPORT_SIZE"], "640,360")
         for bad_fps in ("abc", "0", "-5", "61", ""):
             self.assertEqual(wp.parse_wildcard_render_fps(bad_fps), 15)
+        self.assertEqual(wp.parse_wildcard_render_fps("10"), 10)
         self.assertEqual(wp.parse_wildcard_render_fps("60"), 60)
         self.assertFalse(wp.parse_wildcard_audio_mute("maybe"))
         self.assertTrue(wp.parse_wildcard_audio_mute("TRUE"))
+
+    def test_candidate_window_tiles_fit_display_below_strip(self):
+        for count in (2, 3, 6):
+            tiles = wp.compute_candidate_window_tiles(count, display_size=(1280, 720), strip_h=200)
+            self.assertEqual(len(tiles), count)
+            for tile in tiles:
+                self.assertGreaterEqual(tile["x"], 0)
+                self.assertGreaterEqual(tile["y"], 200)
+                self.assertLessEqual(tile["x"] + tile["w"], 1280)
+                self.assertLessEqual(tile["y"] + tile["h"], 720)
+                self.assertEqual(tile["w"] * 9, tile["h"] * 16)
+        two = wp.compute_candidate_window_tiles(2, display_size=(1280, 720), strip_h=200)
+        self.assertEqual([(t["x"], t["y"], t["w"], t["h"]) for t in two],
+                         [(0, 280, 640, 360), (640, 280, 640, 360)])
+        six = wp.compute_candidate_window_tiles(6, display_size=(1280, 720), strip_h=200)
+        self.assertEqual([(t["col"], t["row"]) for t in six],
+                         [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)])
 
 
 class TestSixSplitOverlay(unittest.TestCase):
@@ -195,11 +216,16 @@ class TestStaticWiring(unittest.TestCase):
         self.assertIn("AB_REJECTION_STREAK_FILE", config)
         self.assertIn("WILDCARD_PARALLEL_VIEWPORT_SIZE", config)
         self.assertIn("WILDCARD_PARALLEL_RENDER_FPS", config)
+        self.assertIn("WILDCARD_PARALLEL_HEADLESS", (REPO / "core" / "runtime_toggles.sh").read_text(encoding="utf-8"))
         self.assertIn("WILDCARD_PARALLEL_AUDIO_MUTE", config)
         parallel = (REPO / "wildcard_parallel.py").read_text(encoding="utf-8")
         self.assertIn("env.update(wildcard_candidate_display_env())", parallel)
         self.assertIn("SOREN_CHROME_VIEWPORT_SIZE", parallel)
         self.assertIn("SOREN_GAME_RENDER_FPS", parallel)
+        self.assertIn("SOREN_CHROME_WINDOW_POSITION", parallel)
+        local = (REPO / "soviet_local.mjs").read_text(encoding="utf-8")
+        self.assertIn("SOREN_CHROME_WINDOW_POSITION", local)
+        self.assertIn("SOREN_CHROME_APP_MODE", local)
 
 
 if __name__ == "__main__":
