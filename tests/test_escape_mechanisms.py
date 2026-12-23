@@ -3343,6 +3343,13 @@ class TestOpencodeRunLock(unittest.TestCase):
 # --- 共通: hot-reload runtime toggles ----------------------------------------
 
 class TestRuntimeToggleHotReload(unittest.TestCase):
+    def test_wildcard_parallel_worker_keys_are_hot_reloadable(self):
+        toggles = (REPO_ROOT / "core/runtime_toggles.sh").read_text()
+        set_toggle = (REPO_ROOT / "set_toggle.sh").read_text()
+        for key in ("WILDCARD_PARALLEL_JOBS", "WILDCARD_PARALLEL_MAX_WORKERS"):
+            self.assertIn(key, toggles)
+            self.assertIn(key, set_toggle)
+
     def test_eloop_lib_loads_env_before_config_defaults(self):
         """eloop_lib.sh 直sourceでも .env override を config defaults より先に読む。"""
         lib = (REPO_ROOT / "eloop_lib.sh").read_text()
