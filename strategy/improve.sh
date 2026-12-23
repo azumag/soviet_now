@@ -2304,6 +2304,227 @@ except Exception:
 	fi
 }
 
+# A/B で候補 B が棄却された直後、通常の蓄積満了を待たず次の改善へ入るための
+# ロックを作る。A の rolling 履歴と A 腕の A/B 試合をバッチに使い、B 腕の
+# 棄却結果は負の証拠として棄却レポート + 参照アーカイブに残す。
+_queue_post_ab_rejection_improvement() {
+	local win_hash="${1:-}"
+	[ -n "$win_hash" ] || return 1
+	local rolling_file="${ROLLING_SCORES_FILE:-tmp/state/rolling_scores.json}"
+	local lock_file="${IMPROVE_LOCK_FILE:-tmp/improve.lock}"
+	[ -f "$rolling_file" ] || return 1
+	[ ! -f "$lock_file" ] || return 1
+	local ab_games="${AB_GAMES_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_games.jsonl}"
+	local report_file="${AB_REJECTION_REPORT_FILE:-$TMP_STATE_DIR/last_ab_rejection_report.md}"
+	local refs_file="${AB_REJECTION_REFS_FILE:-$TMP_STATE_DIR/ab_rejection_refs.txt}"
+	local result=""
+	result=$(python3 - "$rolling_file" "$win_hash" "$ab_games" "$lock_file" "$report_file" "$refs_file" "${ACCUMULATED_GAMES_FILE:-tmp/state/accumulated_games.json}" <<'PY' 2>/dev/null || true
+import json
+import math
+import os
+import statistics
+import sys
+import tempfile
+import time
+
+rolling_file, win_hash, ab_games_file, lock_file, report_file, refs_file, accumulated_file = sys.argv[1:8]
+
+def load_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def load_rows(path):
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except Exception:
+        pass
+    return rows
+
+def num(value):
+    try:
+        return float(value)
+    except Exception:
+        return None
+
+def median(values):
+    return statistics.median(values) if values else None
+
+def fmt(value, digits=1):
+    if value is None:
+        return "-"
+    if isinstance(value, float):
+        return f"{value:.{digits}f}"
+    return str(value)
+
+def arm_metrics(rows):
+    scores = [num(r.get("score")) for r in rows]
+    evals = [num(r.get("eval")) for r in rows]
+    turns = [num(r.get("turns")) for r in rows]
+    scores = [v for v in scores if v is not None]
+    evals = [v for v in evals if v is not None]
+    turns = [v for v in turns if v is not None]
+    merges = [num(r.get("merges_per_turn")) for r in rows]
+    merges = [v for v in merges if v is not None]
+    return {
+        "n": len(rows),
+        "score_mean": statistics.mean(scores) if scores else None,
+        "score_median": median(scores),
+        "eval_mean": statistics.mean(evals) if evals else None,
+        "eval_median": median(evals),
+        "turns_mean": statistics.mean(turns) if turns else None,
+        "turns_median": median(turns),
+        "t14": sum(1 for r in rows if r.get("t14") or (num(r.get("max_type")) or 0) >= 14),
+        "t15": sum(1 for r in rows if r.get("t15") or (num(r.get("max_type")) or 0) >= 15),
+        "russia": sum(1 for r in rows if r.get("russia_created") is True),
+        "soviet": sum(1 for r in rows if r.get("soviet_created") is True),
+        "merges_mean": statistics.mean(merges) if merges else None,
+    }
+
+rolling = load_json(rolling_file)
+entry = rolling.get(win_hash) if isinstance(rolling.get(win_hash), dict) else {}
+ab_rows = load_rows(ab_games_file)
+arm_a = [r for r in ab_rows if str(r.get("arm") or "").upper() == "A"]
+arm_b = [r for r in ab_rows if str(r.get("arm") or "").upper() == "B"]
+
+# Keep the rejected arm visible as negative evidence even when the batch
+# itself stays A-only (mixing arms would corrupt A's batch summary).
+b_worst = sorted(
+    arm_b,
+    key=lambda r: (num(r.get("score")) if num(r.get("score")) is not None else float("inf")),
+)[:5]
+refs = []
+for row in b_worst:
+    archive = str(row.get("archive") or "")
+    if not archive:
+        continue
+    path = archive if "/" in archive else os.path.join("game_history", archive)
+    if os.path.isfile(path) and path not in refs:
+        refs.append(path)
+
+metrics_a = arm_metrics(arm_a)
+metrics_b = arm_metrics(arm_b)
+lines = [
+    "# A/B 棄却レポート",
+    "",
+    f"- rejected_at: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+    f"- kept_strategy(A): {win_hash}",
+    f"- rejected_strategy(B): {ab_rows[0].get('hash', '-') if ab_rows else '-'}",
+    f"- A games: {metrics_a['n']} / B games: {metrics_b['n']}",
+    "",
+    "## 腕別メトリクス",
+    "| arm | n | score_mean | score_median | eval_mean | turns_median | T14 | T15 | russia | soviet | merges_per_turn |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+]
+for label, m in (("A (kept)", metrics_a), ("B (rejected)", metrics_b)):
+    lines.append(
+        f"| {label} | {m['n']} | {fmt(m['score_mean'])} | {fmt(m['score_median'])} | "
+        f"{fmt(m['eval_mean'])} | {fmt(m['turns_median'])} | {m['t14']} | {m['t15']} | "
+        f"{m['russia']} | {m['soviet']} | {fmt(m['merges_mean'], 3)} |"
+    )
+lines += ["", "## B 腕の worst 5 試合（負の証拠）", ""]
+if b_worst:
+    for row in b_worst:
+        archive = str(row.get("archive") or "-")
+        lines.append(
+            f"- score={fmt(num(row.get('score')), 0)} eval={fmt(num(row.get('eval')), 0)} "
+            f"turns={fmt(num(row.get('turns')), 0)} max_type={row.get('max_type', '-')} "
+            f"archive=game_history/{archive}"
+        )
+else:
+    lines.append("- (B arm games unavailable)")
+lines += [
+    "",
+    "B 腕は不採用。同じ方針の焼き直しを避け、B が落ちた局面・終盤の負け方を負の証拠として使うこと。",
+]
+os.makedirs(os.path.dirname(report_file) or ".", exist_ok=True)
+with open(report_file, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+os.makedirs(os.path.dirname(refs_file) or ".", exist_ok=True)
+with open(refs_file, "w", encoding="utf-8") as fh:
+    if refs:
+        fh.write("\n".join(refs) + "\n")
+
+# Build the immediate batch from A's rolling history + A-arm A/B archives.
+files = []
+seen = set()
+def add_file(path):
+    path = str(path or "")
+    if not path or path in seen or not os.path.isfile(path):
+        return
+    seen.add(path)
+    files.append(path)
+
+for rel in entry.get("_recent_archives", []) or []:
+    if isinstance(rel, str):
+        add_file(rel)
+for row in arm_a:
+    archive = str(row.get("archive") or "")
+    if archive:
+        add_file(archive if "/" in archive else os.path.join("game_history", archive))
+if len(files) < 12:
+    acc = load_json(accumulated_file)
+    for path in acc.get("files", []) or []:
+        if isinstance(path, str):
+            add_file(path)
+max_files = int(os.environ.get("AB_REJECTION_IMMEDIATE_MAX_FILES", "100") or 100)
+if len(files) > max_files:
+    files = files[-max_files:]
+
+if not files:
+    raise SystemExit(3)
+
+scores = entry.get("scores") if isinstance(entry.get("scores"), list) else []
+aligned_scores = scores[-len(files):] if scores else []
+payload = {
+    "files": files,
+    "scores": " ".join(str(x) for x in aligned_scores),
+    "soviet": int(entry.get("soviet_count", 0) or 0) > 0,
+    "soviet_count": int(entry.get("soviet_count", 0) or 0),
+    "russia_count": int(entry.get("russia_count", 0) or 0),
+    "count": len(files),
+    "hash": win_hash,
+    "started_at": int(time.time()),
+    "improve_reason": "normal",
+    "post_ab_rejection_immediate": True,
+}
+os.makedirs(os.path.dirname(lock_file) or ".", exist_ok=True)
+fd, tmp_name = tempfile.mkstemp(prefix=".improve.lock.", dir=os.path.dirname(lock_file) or ".")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_name, lock_file)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+print(f"queued files={len(files)} refs={len(refs)}")
+PY
+	)
+	[ -n "$result" ] || return 1
+	command -v _clear_accumulated_data >/dev/null 2>&1 && _clear_accumulated_data || true
+	log "[AB] B棄却直後の即時改善ロックを作成: ${result}"
+	return 0
+}
+
 _reset_current_strategy_run() {
 	local strategy_hash="$1"
 	# run journal shadow (soviet_now#145): 新しい評価 run の開始を記録

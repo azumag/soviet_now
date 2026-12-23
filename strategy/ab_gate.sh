@@ -726,6 +726,13 @@ PY
 	if command -v _rollback_episode_after_finish >/dev/null 2>&1; then
 		_rollback_episode_after_finish "$winner" "$a" "$b" "$reason" || true
 	fi
+	# B 棄却時は通常の蓄積満了 (100試合等) を待たず次の改善へ入る。
+	# A の rolling 履歴と A 腕の A/B 試合をバッチにし、B 腕の結果は棄却レポートに残す。
+	if [ "$winner" = "A" ] && [ "$rollback_apply_failure" != "1" ] && [ -n "$b" ]; then
+		if command -v _queue_post_ab_rejection_improvement >/dev/null 2>&1; then
+			_queue_post_ab_rejection_improvement "$win_hash" || true
+		fi
+	fi
 	# A queued candidate belongs to the next cycle; never delete it here.
 	# Retire state last: its presence blocks improvement until cleanup is done.
 	mv "$AB_GAMES_FILE" "$AB_HISTORY_DIR/ab_${ts}_games.jsonl" || return 1
