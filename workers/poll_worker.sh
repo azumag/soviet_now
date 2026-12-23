@@ -15,6 +15,7 @@ PAUSE_FILE="tmp/state/${WORKER_NAME}.paused"
 STATE_FILE="${TWITCH_POLL_STATE_FILE:-tmp/state/current_poll.json}"
 SCHEDULE_FILE="${TWITCH_POLL_SCHEDULE_FILE:-tmp/state/poll_schedule.json}"
 HISTORY_FILE="${TWITCH_POLL_HISTORY_FILE:-tmp/history/polls.jsonl}"
+PLAN_FILE="${TWITCH_POLL_PLAN_FILE:-tmp/state/corner_poll_plan.json}"
 POLL_INTERVAL="${TWITCH_POLL_WORKER_INTERVAL:-10}"
 _STOPPED=0
 _RELOAD_REQUESTED=0
@@ -131,9 +132,40 @@ _append_poll_vocabulary_rule() {
 }
 
 _generate_poll() {
-	local prompt draft raw
-	prompt=$(mktemp "tmp/.poll_prompt.XXXXXXXX") || return 1
-	draft=$(mktemp "tmp/.poll_draft.XXXXXXXX") || { rm -f "$prompt"; return 1; }
+	local prompt="" draft raw plan_info kind draft_ready create_result title
+	draft=$(mktemp "tmp/.poll_draft.XXXXXXXX") || return 1
+	plan_info=$(python3 - "$PLAN_FILE" "$draft" <<'PY'
+import json, sys
+plan_path, draft_path = sys.argv[1:3]
+out = {"kind": "casual", "plan_sequence": None, "values": [], "draft_ready": False}
+try:
+    plan = json.load(open(plan_path, encoding="utf-8"))
+except Exception:
+    plan = None
+if isinstance(plan, dict) and plan.get("schema") == 1 and type(plan.get("sequence")) is int:
+    kind = plan.get("kind")
+    sequence = plan["sequence"]
+    if kind == "casual":
+        out.update(kind="casual", plan_sequence=sequence)
+    elif kind in ("popular", "interval"):
+        title = plan.get("title")
+        choices = plan.get("choices")
+        values = plan.get("values")
+        if (isinstance(title, str) and title.strip() and len(title) <= 60
+                and isinstance(choices, list) and isinstance(values, list)
+                and len(choices) == len(values) and 2 <= len(choices) <= 5
+                and all(isinstance(c, str) and c.strip() and len(c) <= 25 for c in choices)
+                and len(set(choices)) == len(choices)):
+            with open(draft_path, "w", encoding="utf-8") as stream:
+                json.dump({"title": title, "choices": choices}, stream, ensure_ascii=False)
+            out.update(kind=kind, plan_sequence=sequence, values=values, draft_ready=True)
+print(json.dumps(out, ensure_ascii=False))
+PY
+	)
+	kind=$(printf '%s' "$plan_info" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("kind","casual"))' 2>/dev/null || echo casual)
+	draft_ready=$(printf '%s' "$plan_info" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("draft_ready") else "0")' 2>/dev/null || echo 0)
+	if [ "$draft_ready" != "1" ]; then
+	prompt=$(mktemp "tmp/.poll_prompt.XXXXXXXX") || { rm -f "$draft"; return 1; }
 	cat >"$prompt" <<'EOF'
 あなたは日本語のライブ配信「ソ連ゲーム」のアンケートコーナーを作ります。ボケ強めで面白い質問を1つ作ってください。
 
@@ -157,15 +189,38 @@ EOF
 		return 1
 	}
 	if ! _normalize_poll_draft "$raw" "$draft"; then rm -f "$prompt" "$draft"; return 1; fi
+	fi
 	create_result=$(./twitch_polls.sh create "$draft")
-	rm -f "$prompt" "$draft"
+	[ -n "$prompt" ] && rm -f "$prompt"
+	rm -f "$draft"
 	[ "$(printf '%s' "$create_result" | _json_ok)" = "1" ] || {
 		_log "create failed: $(printf '%s' "$create_result" | _json_field error)"
 		return 1
 	}
-	local title
+	python3 - "$STATE_FILE" "$plan_info" <<'PY'
+import json, os, sys
+state_path, info_raw = sys.argv[1:3]
+try:
+    info = json.loads(info_raw)
+except Exception:
+    info = {}
+try:
+    state = json.load(open(state_path, encoding="utf-8"))
+except Exception:
+    state = {}
+kind = info.get("kind")
+sequence = info.get("plan_sequence")
+values = info.get("values")
+state["poll_kind"] = kind if kind in ("casual", "popular", "interval") else "casual"
+state["plan_sequence"] = sequence if type(sequence) is int else None
+state["choice_values"] = values if isinstance(values, list) else []
+tmp = state_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as stream:
+    json.dump(state, stream, ensure_ascii=False)
+os.replace(tmp, state_path)
+PY
 	title=$(printf '%s' "$create_result" | _json_field poll.title)
-	_log "アンケート開始: ${title}"
+	_log "アンケート開始: ${title} (kind=${kind})"
 	enqueue_chat_message "アンケートを始めました。「${title}」ぜひ投票してください。" "polls" 5 || true
 	return 0
 }
@@ -282,11 +337,14 @@ _deliver_ready_commentary() {
 	commentary=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commentary",""))' "$STATE_FILE" 2>/dev/null || true)
 	[ -n "$commentary" ] || return 1
 	final_poll=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("final_poll"),ensure_ascii=False))' "$STATE_FILE" 2>/dev/null || echo null)
+	poll_kind=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("poll_kind","casual"))' "$STATE_FILE" 2>/dev/null || echo casual)
+	plan_sequence=$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get("plan_sequence"); print("" if v is None else v)' "$STATE_FILE" 2>/dev/null || true)
+	choice_values=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("choice_values",[]),ensure_ascii=False))' "$STATE_FILE" 2>/dev/null || echo "[]")
 	enqueue_chat_message "アンケート結果：${commentary}" "polls" 5 || return 1
 	enqueue_audio_text "$commentary" "polls" || return 1
-	python3 - "$HISTORY_FILE" "$final_poll" "$commentary" <<'PY'
+	python3 - "$HISTORY_FILE" "$final_poll" "$commentary" "$poll_kind" "$plan_sequence" "$choice_values" <<'PY'
 import json, sys, time
-path, poll_raw, commentary = sys.argv[1:4]
+path, poll_raw, commentary, kind, sequence_raw, values_raw = sys.argv[1:7]
 try:
     commentary = commentary.encode('utf-8', 'surrogateescape').decode('utf-8', 'ignore')
 except Exception:
@@ -300,9 +358,21 @@ try:
                 c['title'] = c['title'].encode('utf-8', 'surrogateescape').decode('utf-8', 'ignore')
 except Exception:
     poll = None
+try:
+    sequence = int(sequence_raw) if sequence_raw else None
+except Exception:
+    sequence = None
+try:
+    values = json.loads(values_raw)
+except Exception:
+    values = []
 with open(path, "a", encoding="utf-8") as f:
     f.write(json.dumps({"recorded_at": int(time.time()), "poll": poll,
-                        "commentary": commentary}, ensure_ascii=False) + "\n")
+                        "commentary": commentary,
+                        "kind": kind if kind in ("casual", "popular", "interval") else "casual",
+                        "plan_sequence": sequence,
+                        "choice_values": values if isinstance(values, list) else []},
+                       ensure_ascii=False) + "\n")
 PY
 	rm -f "$STATE_FILE"
 	_schedule_after "${TWITCH_POLL_INTERVAL_SEC:-43200}" completed

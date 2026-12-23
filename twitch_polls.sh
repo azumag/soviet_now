@@ -93,7 +93,7 @@ PY
 create)
 	draft_file="${2:-}"
 	if [ ! -s "$draft_file" ]; then _json_error missing_draft; exit 0; fi
-	payload=$(python3 - "$draft_file" "$BROADCASTER_ID" "${TWITCH_POLL_DURATION_SEC:-120}" <<'PY' 2>/dev/null
+	payload=$(python3 - "$draft_file" "$BROADCASTER_ID" "${TWITCH_POLL_DURATION_SEC:-1800}" <<'PY' 2>/dev/null
 import json, sys
 path, broadcaster_id, duration_raw = sys.argv[1:4]
 d = json.load(open(path, encoding="utf-8"))
