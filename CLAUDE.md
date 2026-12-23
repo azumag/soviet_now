@@ -206,7 +206,7 @@ Soviet/Soren パズルゲーム（ソ連共和国）の AI 自動プレイプロ
 
 ### 時事ニュース速報アーカイブ
 
-`jiji` の放送生成が成功すると、採用した速報を `${TMP_HISTORY_DIR:-tmp/history}/jiji_breaking_archive.jsonl` へ1行JSONで追記する。最新100件を保持し、各行は `id` / `ts` / `headline` / `summary` / `grounding_excerpt` / `urls` / `source_mode` を持つ。docich側のまとめ・深掘りコーナーはこのJSONLを参照する。
+`jiji` の放送生成が成功すると、採用した速報を `${TMP_HISTORY_DIR:-tmp/history}/jiji_breaking_archive.jsonl` へ1行JSONで追記する。最新100件を保持し、各行は `id` / `ts` / `headline` / `summary` / `grounding_excerpt` / `urls` / `source_mode` と、放送で読み上げた本文 `body`（任意・最大2400字。古い記録と本文なしの放送には無い）を持つ。docich側のまとめ・深掘りコーナーはこのJSONLを参照する。
 
 ## 配信画面構成
 
