@@ -26,6 +26,9 @@
 #   category_id = "11585"
 #   category_name = "Robots"      # Twitch上の正式名 (verify用)
 #   title_prefix = "[Robots]"     # 互換用。現在はタイトル生成では無視する
+#   tags = ["RTA", "Speedrun", "スピードラン"]  # 任意。通常切替でこの配列に同期する
+# 通常切替は [twitch].tags をそのまま PATCH する (未指定・空配列ならタグを外す)。
+# --title-only / --category-only は現在のタグを変更しない。
 # --toml PATH / --category-id ID などで上書き・単独指定も可。
 # --title-prefix は後方互換のため受理するが、タイトル生成では使用しない。
 #
@@ -225,11 +228,12 @@ if [ -n "$TOML" ] && [ -z "$CAT_ID_ARG" ] && [ ! -f "$TOML" ]; then
 	_log "ERROR: game toml not found: $TOML"; exit 1
 fi
 
-IFS=$'\t' read -r CAT_ID CAT_NAME PREFIX <<EOF
+IFS=$'\x1f' read -r CAT_ID CAT_NAME PREFIX TAGS_JSON <<EOF
 $(python3 - "$TOML" "$CAT_ID_ARG" "$CAT_NAME_ARG" "$PREFIX_ARG" <<'PY'
-import sys, tomllib
+import json, sys, tomllib
 toml_path, id_arg, name_arg, prefix_arg = sys.argv[1:5]
 cat_id, cat_name, prefix = id_arg, name_arg, prefix_arg
+tags = []
 if not cat_id and toml_path and toml_path != "":
     try:
         with open(toml_path, "rb") as fh:
@@ -244,9 +248,28 @@ if not cat_id and toml_path and toml_path != "":
         cat_name = str(tw.get("category_name") or "")
     if not prefix_arg:
         prefix = str(tw.get("title_prefix") or "")
+    raw_tags = tw.get("tags", [])
+    if raw_tags is None:
+        raw_tags = []
+    if not isinstance(raw_tags, list):
+        print("ERR [twitch].tags must be an array of strings", file=sys.stderr); raise SystemExit(1)
+    if len(raw_tags) > 10:
+        print("ERR [twitch].tags must have at most 10 entries", file=sys.stderr); raise SystemExit(1)
+    for tag in raw_tags:
+        if (
+            not isinstance(tag, str)
+            or not tag.strip()
+            or tag != tag.strip()
+            or len(tag) > 25
+            or any(c in tag for c in "\t\r\n")
+        ):
+            print(f"ERR invalid [twitch].tags entry: {tag!r}", file=sys.stderr); raise SystemExit(1)
+    if len(set(raw_tags)) != len(raw_tags):
+        print("ERR [twitch].tags must not contain duplicates", file=sys.stderr); raise SystemExit(1)
+    tags = list(raw_tags)
 if cat_id and not cat_id.isdigit():
     print(f"ERR category_id must be numeric: {cat_id!r}", file=sys.stderr); raise SystemExit(1)
-print(f"{cat_id}\t{cat_name}\t{prefix}")
+print(f"{cat_id}\x1f{cat_name}\x1f{prefix}\x1f{json.dumps(tags, ensure_ascii=False, separators=(',', ':'))}")
 PY
 )
 EOF
@@ -333,13 +356,19 @@ import sys, json
 try:
     d = json.load(sys.stdin); it = (d.get('data') or [{}])[0]
     t = (it.get('title') or '').replace(chr(10), ' ')
+    tags = it.get('tags')
+    if not isinstance(tags, list):
+        tags = []
+    tags = [x for x in tags if isinstance(x, str)]
     print(t); print(it.get('game_id') or ''); print(it.get('game_name') or '')
+    print(json.dumps(tags, ensure_ascii=False, separators=(',', ':')))
 except Exception:
-    print(''); print(''); print('')
+    print(''); print(''); print(''); print('[]')
 ")"
 CUR_TITLE="$(printf '%s' "$CH_OUT" | sed -n '1p')"
 CUR_GAME_ID="$(printf '%s' "$CH_OUT" | sed -n '2p')"
 CUR_GAME_NAME="$(printf '%s' "$CH_OUT" | sed -n '3p')"
+CUR_TAGS_JSON="$(printf '%s' "$CH_OUT" | sed -n '4p')"
 if [ -z "$CUR_TITLE" ]; then
 	_record_title_sync_skip twitch_read_failed
 	_log "ERROR: failed to fetch current channel (resp: $(printf '%s' "$CH_JSON" | head -c 200))"; exit 4
@@ -395,8 +424,10 @@ if [ "$MODE" = "show" ]; then
 	_record_title_sync_skip show_only
 	echo "current game : ${CUR_GAME_ID} ${CUR_GAME_NAME:-?}"
 	echo "current title: $CUR_TITLE"
+	echo "current tags : ${CUR_TAGS_JSON:-[]}"
 	echo "new game     : $CAT_ID ${CAT_NAME:-?}"
 	echo "new title    : $NEW_TITLE"
+	echo "new tags     : ${TAGS_JSON:-[]}"
 	exit 0
 fi
 
@@ -404,7 +435,28 @@ WANT_GAME_ID="$CAT_ID"
 if [ "$TITLE_ONLY" = "1" ]; then
 	WANT_GAME_ID="$CUR_GAME_ID"
 fi
-if [ "$NEW_TITLE" = "$CUR_TITLE" ] && [ "$WANT_GAME_ID" = "$CUR_GAME_ID" ] && [ "$MODE" != "force" ]; then
+SYNC_TAGS=1
+if [ "$TITLE_ONLY" = "1" ] || [ "$CATEGORY_ONLY" = "1" ]; then
+	SYNC_TAGS=0
+fi
+TAGS_CHANGED=0
+if [ "$SYNC_TAGS" = "1" ]; then
+	if ! python3 - "$CUR_TAGS_JSON" "${TAGS_JSON:-[]}" <<'PY'
+import json, sys
+try:
+    current = json.loads(sys.argv[1] or "[]")
+    wanted = json.loads(sys.argv[2] or "[]")
+except Exception:
+    raise SystemExit(1)
+if not isinstance(current, list) or not isinstance(wanted, list):
+    raise SystemExit(1)
+raise SystemExit(0 if sorted(set(map(str, current))) == sorted(set(map(str, wanted))) else 1)
+PY
+	then
+		TAGS_CHANGED=1
+	fi
+fi
+if [ "$NEW_TITLE" = "$CUR_TITLE" ] && [ "$WANT_GAME_ID" = "$CUR_GAME_ID" ] && [ "$TAGS_CHANGED" = "0" ] && [ "$MODE" != "force" ]; then
 	_log "already up to date; no change needed"
 	_sync_other_titles
 	exit 0
@@ -412,13 +464,24 @@ fi
 
 if [ "$MODE" = "dryrun" ]; then
 	_record_title_sync_skip dry_run
-	_log "dry-run: would PATCH title=$NEW_TITLE game_id=$WANT_GAME_ID"
+	if [ "$SYNC_TAGS" = "1" ]; then
+		_log "dry-run: would PATCH title=$NEW_TITLE game_id=$WANT_GAME_ID tags=${TAGS_JSON:-[]}"
+	else
+		_log "dry-run: would PATCH title=$NEW_TITLE game_id=$WANT_GAME_ID (tags preserved)"
+	fi
 	echo "$NEW_TITLE"
 	exit 0
 fi
 
-# --- 更新 (PATCH /helix/channels: title + game_id を1回で) ---
-BODY="$(python3 -c "import json,sys; print(json.dumps({'title': sys.argv[1], 'game_id': sys.argv[2]}))" "$NEW_TITLE" "$WANT_GAME_ID")"
+# --- 更新 (PATCH /helix/channels: title + game_id (+ tags) を1回で) ---
+BODY="$(python3 - "$NEW_TITLE" "$WANT_GAME_ID" "$SYNC_TAGS" "${TAGS_JSON:-[]}" <<'PY'
+import json, sys
+payload = {"title": sys.argv[1], "game_id": sys.argv[2]}
+if sys.argv[3] == "1":
+    payload["tags"] = json.loads(sys.argv[4])
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
 HTTP_CODE="$(curl -s -o /tmp/_stream_game_patch_resp.$$ -w '%{http_code}' \
 	-X PATCH "https://api.twitch.tv/helix/channels?broadcaster_id=${BROADCASTER_ID}" \
 	-H "Authorization: Bearer ${TOKEN}" \
@@ -427,7 +490,11 @@ HTTP_CODE="$(curl -s -o /tmp/_stream_game_patch_resp.$$ -w '%{http_code}' \
 	-d "$BODY")"
 RESP="$(cat /tmp/_stream_game_patch_resp.$$ 2>/dev/null)"; rm -f /tmp/_stream_game_patch_resp.$$ 2>/dev/null
 if [ "$HTTP_CODE" = "204" ]; then
-	_log "OK: updated title=$NEW_TITLE game_id=$WANT_GAME_ID"
+	if [ "$SYNC_TAGS" = "1" ]; then
+		_log "OK: updated title=$NEW_TITLE game_id=$WANT_GAME_ID tags=${TAGS_JSON:-[]}"
+	else
+		_log "OK: updated title=$NEW_TITLE game_id=$WANT_GAME_ID (tags preserved)"
+	fi
 	_sync_other_titles
 	exit 0
 fi

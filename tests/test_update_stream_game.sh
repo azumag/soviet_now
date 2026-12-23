@@ -109,6 +109,29 @@ category_id = "abc"
 category_name = "X"
 title_prefix = "[X]"
 TOML
+cat >"$TMP/games/speedrun.toml" <<'TOML'
+[game]
+name = "speedrun"
+title = "Speedrun"
+adapter = "cli"
+
+[twitch]
+category_id = "21236"
+category_name = "Hanjuku Hero: Aa Sekai yo Hanjuku Nare...!!"
+title_prefix = "[半熟英雄RTA]"
+tags = ["RTA", "Speedrun", "スピードラン"]
+TOML
+cat >"$TMP/games/badtags.toml" <<'TOML'
+[game]
+name = "badtags"
+adapter = "cli"
+
+[twitch]
+category_id = "21236"
+category_name = "Hanjuku Hero: Aa Sekai yo Hanjuku Nare...!!"
+title_prefix = "[X]"
+tags = ["ok", "ok"]
+TOML
 # 候補は契約メタデータ（確認段階=deployed・生成日時=現在・根拠）付きで生成する。
 # 裸のタイトル行や根拠欠落の候補は selector の契約外のため採用されない（docich#789）。
 printf 'viewer_title: AIの取引コーナーからゲームへ、画面切替を改善\nrationale: 画面復帰を運用で確認\nstatus: deployed\ngenerated_at: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$TMP/viewer_title.md"
@@ -298,6 +321,95 @@ check_private_mode() { # $1=path $2=label
 }
 check_private_mode "$TEST_ROOT/tmp/logs" "log directory"
 check_private_mode "$TEST_ROOT/tmp/logs/stream_game.log" "stream_game.log"
+
+# 16. [twitch].tags は通常切替の PATCH に含まれる
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old","tags":[]}]}'
+"$BIN" --game speedrun --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags applied on game switch" || not_ok "tags applied on game switch: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["game_id"] == "21236", d
+assert d["tags"] == ["RTA", "Speedrun", "スピードラン"], d
+assert "[半熟英雄RTA]" not in d["title"], d
+PY
+
+# 17. タグが一致していれば title/game/tags すべて不変で PATCH しない
+cur_title="$(python3 -c "import json; print(json.load(open('$STUB_PATCH_OUT'))['title'])")"
+export STUB_CHANNELS="$(python3 - "$cur_title" <<'PY'
+import json, sys
+print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"21236","game_name":"Hanjuku Hero","tags":["RTA","Speedrun","スピードラン"]}]}, ensure_ascii=False))
+PY
+)"
+rm -f "$STUB_PATCH_COUNT"
+"$BIN" --game speedrun --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
+rc=$?
+[ "$rc" = "0" ] && [ ! -f "$STUB_PATCH_COUNT" ] && ok "tags idempotent skip" || not_ok "tags idempotent skip rc=$rc"
+
+# 18. title/game が同じでもタグだけ違えばタグを同期する
+export STUB_CHANNELS="$(python3 - "$cur_title" <<'PY'
+import json, sys
+print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"21236","game_name":"Hanjuku Hero","tags":[]}]}, ensure_ascii=False))
+PY
+)"
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+"$BIN" --game speedrun --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags-only difference still PATCHes" || not_ok "tags-only difference still PATCHes: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["tags"] == ["RTA", "Speedrun", "スピードラン"], d
+PY
+
+# 19. タグ未指定のゲームへ戻ると、コーナー中のタグを外す
+export STUB_CHANNELS='{"data":[{"title":"old","game_id":"21236","game_name":"Hanjuku Hero","tags":["RTA","Speedrun","スピードラン"]}]}'
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+"$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags cleared after corner" || not_ok "tags cleared after corner: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["game_id"] == "11585", d
+assert d["tags"] == [], d
+PY
+
+# 19b. title/game が既に一致していても、タグが残っていれば外す PATCH をする
+robots_title="$(TWITCH_GAME_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" --dry-run 2>/dev/null)"
+export STUB_CHANNELS="$(python3 - "$robots_title" <<'PY'
+import json, sys
+print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"11585","game_name":"Robots","tags":["RTA","Speedrun","スピードラン"]}]}, ensure_ascii=False))
+PY
+)"
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+"$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags-only clear PATCHes" || not_ok "tags-only clear PATCHes: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["tags"] == [], d
+PY
+
+# 20. --title-only は現在のタグを変更しない
+export STUB_CHANNELS='{"data":[{"title":"old","game_id":"999","game_name":"Keep","tags":["RTA","Speedrun","スピードラン"]}]}'
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+"$BIN" --game robots --games-dir "$TMP/games" --title-only >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "title-only preserves tags" || not_ok "title-only preserves tags: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "tags" not in d, d
+PY
+
+# 21. --category-only は現在のタグを変更しない
+export STUB_CHANNELS='{"data":[{"title":"[Soren] keep this title","game_id":"1","game_name":"Old","tags":["RTA","Speedrun","スピードラン"]}]}'
+rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+"$BIN" --game robots --games-dir "$TMP/games" --category-only >/dev/null 2>&1
+python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "category-only preserves tags" || not_ok "category-only preserves tags: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "tags" not in d, d
+assert d["title"] == "[Soren] keep this title", d
+PY
+
+# 22. 不正な tags 設定は設定エラー
+"$BIN" --game badtags --games-dir "$TMP/games" >/dev/null 2>&1
+[ "$?" = "1" ] && ok "invalid tags config rc=1" || not_ok "invalid tags config rc"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = "0" ]
