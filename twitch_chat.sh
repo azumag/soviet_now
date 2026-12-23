@@ -39,7 +39,7 @@ LOCK_TIMEOUT_SEC=8
 LOCK_STALE_SEC=120
 
 CMD="${1:-fetch}"
-CHANNEL="${2:-azumagbanjo}"
+CHANNEL="${2:-dociai}"
 
 _log() { echo "[twitch_chat $(date '+%H:%M:%S')] $*" >&2; }
 
@@ -721,7 +721,7 @@ _send() {
     }
 
     local channel token nick tmp_irc rc
-    channel="${TWITCH_CHANNEL:-azumagbanjo}"
+    channel="${TWITCH_CHANNEL:-dociai}"
     token="${TWITCH_BOT_TOKEN:-}"
     nick="${TWITCH_BOT_NICK:-${TWITCH_BOT_LOGIN:-dociai}}"
     channel="${channel#\#}"

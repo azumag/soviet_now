@@ -4,7 +4,7 @@
 
 CHAT_DIR="${TWITCH_CHAT_DIR:-tmp/.twitch_chat}"
 RAW_LOG="$CHAT_DIR/raw.log"
-CHANNEL="${1:-azumagbanjo}"
+CHANNEL="${1:-dociai}"
 # read がこの秒数、IRC から 1 行も受信できなかったら接続がハング(CLOSE-WAIT等)したと
 # みなして再接続する。Twitch は約5分ごとに PING を送るため、通常はそれより長い値にし、
 # 正常時には誤再接続しない。0 なら無効。
