@@ -82,6 +82,39 @@ class JijiBreakingArchiveTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._append(path, source_mode="invalid")
 
+    def test_body_is_stored_only_when_present_and_old_shape_is_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "jiji_breaking_archive.jsonl"
+            without = self._append(path)
+            self.assertNotIn("body", without)
+            with_body = self._append(path, body="政府は新しい制度を発表しました。\r\n対象は全国です。")
+            self.assertEqual(with_body["body"], "政府は新しい制度を発表しました。\n対象は全国です。")
+            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            self.assertNotIn("body", rows[0])
+            self.assertEqual(rows[1]["body"], with_body["body"])
+
+    def test_body_is_bounded_at_a_sentence_boundary(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "jiji_breaking_archive.jsonl"
+            sentence = "あ" * 99 + "。"
+            record = self._append(path, body=sentence * 40)
+            self.assertLessEqual(len(record["body"]), archive_mod.MAX_BODY_CHARS)
+            self.assertTrue(record["body"].endswith("。"))
+            self.assertEqual(len(record["body"]) % 100, 0)
+
+    def test_cli_reads_body_file_and_stays_compatible_without_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            archive = base / "jiji_breaking_archive.jsonl"
+            body_file = base / "body.txt"
+            body_file.write_text("本文の一文目です。二文目です。\n", encoding="utf-8")
+            common = ["--archive", str(archive), "--headline", "見出し", "--source-mode", "headline"]
+            self.assertEqual(archive_mod.main([*common, "--body-file", str(body_file)]), 0)
+            self.assertEqual(archive_mod.main(common), 0)
+            rows = [json.loads(line) for line in archive.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(rows[0]["body"], "本文の一文目です。二文目です。")
+            self.assertNotIn("body", rows[1])
+
 
 if __name__ == "__main__":
     unittest.main()
