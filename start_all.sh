@@ -79,7 +79,7 @@ declare -a WORKER_NAMES=(
 declare -a WORKER_CMDS=(
 	"./soren_loop.sh"
 	"./improve_daemon.sh"
-	"./workers/chat_worker.sh ${TWITCH_CHANNEL:-azumagbanjo}"
+	"./workers/chat_worker.sh ${TWITCH_CHANNEL:-dociai}"
 	"./workers/youtube_worker.sh"
 	"./workers/kick_worker.sh ${KICK_CHANNEL:-dociai}"
 	"./workers/audio_worker.sh"

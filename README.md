@@ -851,7 +851,7 @@ node soviet_game.mjs &
 ```bash
 TWITCH_BOT_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TWITCH_BOT_NICK=dociai
-TWITCH_CHANNEL=azumagbanjo
+TWITCH_CHANNEL=dociai
 TWITCH_CLIENT_ID=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TWITCH_BROADCASTER_ID=123456789
 ```

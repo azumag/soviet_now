@@ -792,7 +792,7 @@ _auto_vote_prediction() {
 	local gql_token="${TWITCH_BOT_GQL_TOKEN:-}"
 	local vote_token="$bot_token"
 	local vote_points="$AUTO_VOTE_POINTS"
-	local channel_login="${TWITCH_CHANNEL_LOGIN:-azumagbanjo}"
+	local channel_login="${TWITCH_CHANNEL_LOGIN:-dociai}"
 
 	if [ -n "$gql_token" ]; then
 		gql_token="${gql_token#oauth:}"
