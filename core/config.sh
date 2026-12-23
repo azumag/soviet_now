@@ -130,14 +130,17 @@ VERCEL_FREE_AGENTS="${VERCEL_FREE_AGENTS-$_VERCEL_ELIGIBLE_AGENTS}"
 _VERCEL_FREE_CHAIN="${VERCEL_FREE_AGENTS:+${VERCEL_FREE_AGENTS},}"
 AI_COMMON_AGENTS="${AI_COMMON_AGENTS:-${_VERCEL_FREE_CHAIN}amd:DeepSeek-V4-Flash,opencode-go:muse-ember-1.1,opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
 
-# MODEL_IMPROVE_LIST: 改善ループのリスト。共通チェーンから local と openrouter/free を
-# 除き、strategy/ai.sh の run_cmd() がモデル指定を保持できる opencode/opencode-go のみ。
-# amd: は run_cmd() では legacy codex 正規化され指定モデルが保持されないため含めない。
-MODEL_IMPROVE_LIST="${MODEL_IMPROVE_LIST:-opencode-go:muse-spark-1.3-contributor,opencode-go:muse-spark-1.2-contributor,opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4-flash}"
-# ピーク時間帯用の改善チェーン。空なら MODEL_IMPROVE_LIST を継承。
-MODEL_IMPROVE_PEAK_LIST="${MODEL_IMPROVE_PEAK_LIST:-}"
+# MODEL_IMPROVE_LIST: オフピーク時の改善ループのリスト。共通チェーンから local と
+# openrouter/free を除き、strategy/ai.sh の run_cmd() がモデル指定を保持できる
+# opencode/opencode-go のみ。amd: は run_cmd() では legacy codex 正規化され
+# 指定モデルが保持されないため含めない。DeepSeek は 1214 系の
+# opencode-go:deepseek-v4.1-flash を使い、旧 deepseek-v4-flash は含めない。
+MODEL_IMPROVE_LIST="${MODEL_IMPROVE_LIST:-opencode-go:deepseek-v4.1-flash,opencode-go:muse-ember-1.1,opencode-go:subq-savant-free}"
+# ピーク時間帯 (PEAK_HOURS_WINDOWS / PEAK_HOURS_TZ) 用の改善チェーン。
+# 空なら MODEL_IMPROVE_LIST を継承。
+MODEL_IMPROVE_PEAK_LIST="${MODEL_IMPROVE_PEAK_LIST:-opencode-go:muse-ember-1.1,opencode-go:deepseek-v4.1-flash,opencode-go:subq-savant-free}"
 # ピークチェーンを有効化するか。0=常に MODEL_IMPROVE_LIST、1=ピーク時は PEAK_LIST を使用。
-IMPROVE_PEAK_CHAIN_ENABLED="${IMPROVE_PEAK_CHAIN_ENABLED:-0}"
+IMPROVE_PEAK_CHAIN_ENABLED="${IMPROVE_PEAK_CHAIN_ENABLED:-1}"
 
 # ローカル→本番VM の同期に使う SSH ターゲット (user@host)。
 # 本リポジトリは public のため実ホストをコミットしない。gitignore 済みの .env か

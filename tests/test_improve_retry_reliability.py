@@ -532,7 +532,23 @@ CODEX_MINIMAX_RUN_TIMEOUT_SEC=600
         self.assertNotIn("minimax-api:", line)
         self.assertNotIn("muse-spark-1.3-contributor-free", line)
         self.assertNotIn("muse-spark-1.2-contributor-free", line)
-        self.assertIn("opencode-go:deepseek-v4-flash", line)
+        self.assertNotIn("opencode-go:deepseek-v4-flash", line)
+        self.assertIn(
+            "opencode-go:deepseek-v4.1-flash,opencode-go:muse-ember-1.1,opencode-go:subq-savant-free",
+            line,
+        )
+        peak_line = next(
+            line for line in config.splitlines()
+            if line.startswith('MODEL_IMPROVE_PEAK_LIST="${MODEL_IMPROVE_PEAK_LIST:-')
+        )
+        self.assertIn(
+            "opencode-go:muse-ember-1.1,opencode-go:deepseek-v4.1-flash,opencode-go:subq-savant-free",
+            peak_line,
+        )
+        self.assertIn(
+            'IMPROVE_PEAK_CHAIN_ENABLED="${IMPROVE_PEAK_CHAIN_ENABLED:-1}"',
+            config,
+        )
 
     def test_run_cmd_preserves_opencode_models_and_records_resolved_model(self):
         with tempfile.TemporaryDirectory() as tmp:
