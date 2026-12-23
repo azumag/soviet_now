@@ -3120,6 +3120,63 @@ const title = process.argv[2];
         pass
 
 
+def raise_candidate_window(slot_index: int, env: dict[str, str]) -> None:
+    """Bring a headed candidate window above the game/overlay window on Linux.
+
+    The direct-stream overlay is full-screen; candidate windows are separate
+    X11 windows positioned below its opaque top strip. Without an explicit
+    raise they can remain behind the fullscreen game window (especially under
+    a window manager), so use the same above/raise contract as yield PiP.
+    """
+    if sys.platform != "linux":
+        return
+    if str(env.get("SOREN_CHROME_HEADLESS", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    title = f"Wildcard Parallel Slot {slot_index + 1}"
+    xdotool = shutil.which("xdotool")
+    wmctrl = shutil.which("wmctrl")
+    if not xdotool and not wmctrl:
+        return
+    run_env = dict(os.environ)
+    display = env.get("DISPLAY") or os.environ.get("DISPLAY")
+    if display:
+        run_env["DISPLAY"] = display
+    try:
+        window_ids: list[str] = []
+        if xdotool:
+            proc = subprocess.run(
+                [xdotool, "search", "--onlyvisible", "--name", f"^{re.escape(title)}$"],
+                env=run_env, capture_output=True, text=True, timeout=5, check=False,
+            )
+            window_ids = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if not window_ids and wmctrl:
+            proc = subprocess.run(
+                [wmctrl, "-l"], env=run_env, capture_output=True, text=True, timeout=5, check=False,
+            )
+            for line in proc.stdout.splitlines():
+                if title in line:
+                    parts = line.split(None, 3)
+                    if parts:
+                        window_ids.append(parts[0])
+        for win_id in window_ids[:1]:
+            if wmctrl:
+                subprocess.run(
+                    [wmctrl, "-i", "-r", win_id, "-b", "remove,above,below"],
+                    env=run_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                )
+                subprocess.run(
+                    [wmctrl, "-i", "-r", win_id, "-b", "add,above"],
+                    env=run_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                )
+            if xdotool:
+                subprocess.run(
+                    [xdotool, "windowraise", win_id],
+                    env=run_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                )
+    except Exception:
+        pass
+
+
 def _regex_escape(value: str) -> str:
     return re.escape(value)
 
@@ -3358,6 +3415,7 @@ def evaluate_real(
                 bridge = launch_bridge_with_chrome_lock(workdir, env, args.bridge_timeout)
                 if slot_runtime is not None:
                     slot_runtime["bridge"] = bridge
+                raise_candidate_window(candidate.index, env)
                 pass
         except Exception as err:
             candidate.error = str(err)

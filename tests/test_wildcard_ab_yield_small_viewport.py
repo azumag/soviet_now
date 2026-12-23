@@ -223,6 +223,8 @@ class TestStaticWiring(unittest.TestCase):
         self.assertIn("SOREN_CHROME_VIEWPORT_SIZE", parallel)
         self.assertIn("SOREN_GAME_RENDER_FPS", parallel)
         self.assertIn("SOREN_CHROME_WINDOW_POSITION", parallel)
+        self.assertIn("raise_candidate_window", parallel)
+        self.assertIn('"-b", "add,above"', parallel)
         local = (REPO / "soviet_local.mjs").read_text(encoding="utf-8")
         self.assertIn("SOREN_CHROME_WINDOW_POSITION", local)
         self.assertIn("SOREN_CHROME_APP_MODE", local)
