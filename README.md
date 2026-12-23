@@ -632,8 +632,9 @@ AI ループ (`soren_loop.sh`, `jloop.sh`, `sloop.sh`) は複数の LLM CLI ツ�
 ```bash
 MODEL_PRIMARY="opencode-go:deepseek-v4-flash"           # デフォルト（ラジオ改善用は MODEL_IMPROVE を参照）
 MODEL_FALLBACK="opencode-go:deepseek-v4.1-flash"
-MODEL_IMPROVE="opencode-go:muse-spark-1.3-contributor" # 改善primary
-MODEL_FALLBACK_IMPROVE="opencode-go:deepseek-v4.1-flash,opencode-go:muse-spark-1.3-contributor" # 改善fallback
+MODEL_IMPROVE_LIST="opencode-go:deepseek-v4.1-flash,opencode-go:muse-ember-1.1,opencode-go:subq-savant-free" # 改善オフピーク
+MODEL_IMPROVE_PEAK_LIST="opencode-go:muse-ember-1.1,opencode-go:deepseek-v4.1-flash,opencode-go:subq-savant-free" # 改善ピーク
+IMPROVE_PEAK_CHAIN_ENABLED=1 # ピーク時間帯は PEAK_LIST を使用
 MODEL_LAST_RESORT="opencode-go:deepseek-v4-flash"
 ROLLBACK_POSTMORTEM_MODEL="opencode-go:muse-spark-1.3-contributor"
 ROLLBACK_POSTMORTEM_FALLBACK="opencode-go:deepseek-v4.1-flash"
@@ -652,7 +653,8 @@ RUN_AI_PRIMARY_RETRIES=5 ./soren_loop.sh
 
 | チャンネル | Primary | 2nd | 3rd | Last Resort |
 |-----------|---------|-----|-----|-------------|
-| **改善** | `opencode-go:muse-spark-1.3-contributor` | `opencode-go:muse-spark-1.2-contributor` | `opencode-go:deepseek-v4.1-flash` | `opencode-go:deepseek-v4-flash` |
+| **改善（オフピーク）** | `opencode-go:deepseek-v4.1-flash` | `opencode-go:muse-ember-1.1` | `opencode-go:subq-savant-free` | - |
+| **改善（ピーク）** | `opencode-go:muse-ember-1.1` | `opencode-go:deepseek-v4.1-flash` | `opencode-go:subq-savant-free` | - |
 | **ラジオ生成** | 共通チェーン（Vercel free先行） | - | - | - |
 | **ラジオ fact-check** | `opencode-go:deepseek-v4.1-flash` | `amd:DeepSeek-V4-Flash` | `opencode-go:muse-spark-1.3-contributor` | 元原稿 |
 | **コメント返し** | `codex:...` | - | - | - |
