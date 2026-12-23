@@ -3292,6 +3292,8 @@ improve_ref_files=("$batch_summary_file" "$IMPROVE_BRIEF_FILE" "tmp/analysis_evi
 [ -f "$ROLLBACK_ANALYSIS_FILE" ] && [ -s "$ROLLBACK_ANALYSIS_FILE" ] && improve_ref_files+=("$ROLLBACK_ANALYSIS_FILE")
 [ -f "data/mandatory_themes.txt" ] && [ -s "data/mandatory_themes.txt" ] && improve_ref_files+=("data/mandatory_themes.txt")
 [ -f "$USER_REVIEW_FILE_HOST" ] && [ -s "$USER_REVIEW_FILE_HOST" ] && improve_ref_files+=("$USER_REVIEW_FILE_HOST")
+_ab_rejection_report="${AB_REJECTION_REPORT_FILE:-$TMP_STATE_DIR/last_ab_rejection_report.md}"
+[ -f "$_ab_rejection_report" ] && [ -s "$_ab_rejection_report" ] && improve_ref_files+=("$_ab_rejection_report")
 
 # --- サンドボックスにコピーする全ファイル ---
 sandbox_ref_files=("prompts/improve_strategy.md" "prompts/analyze_strategy.md" "prompts/implement_strategy.md" "prompts/review_strategy.md" "prompts/game_theory.md" "$STRATEGY_FILE" "analyze_board.py" "extract_decide_hash.py" "${improve_ref_files[@]}")
@@ -3347,6 +3349,14 @@ for hf in $HISTORY_FILES; do
 		all_history_files+=("$hf")
 	fi
 done
+# A/B 棄却時の B 腕 worst 試合（負の証拠）もサンドボックスへ渡す。
+_ab_rejection_refs="${AB_REJECTION_REFS_FILE:-$TMP_STATE_DIR/ab_rejection_refs.txt}"
+if [ -f "$_ab_rejection_refs" ]; then
+	while IFS= read -r _ab_ref; do
+		[ -n "$_ab_ref" ] || continue
+		[ -f "$_ab_ref" ] && sandbox_ref_files+=("$_ab_ref")
+	done <"$_ab_rejection_refs"
+fi
 # スクリーンショットはbest/worstゲームのみ（コンテキスト節約）
 for _bw_path in "$best_game_path" "$worst_game_path"; do
 	[ -n "$_bw_path" ] && [ -f "$_bw_path" ] || continue
