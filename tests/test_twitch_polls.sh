@@ -72,6 +72,10 @@ worker="$ROOT/workers/poll_worker.sh"
 config="$ROOT/core/config.sh"
 if grep -Fq 'TWITCH_POLL_INTERVAL_SEC="${TWITCH_POLL_INTERVAL_SEC:-43200}"' "$config" && grep -Fq 'TWITCH_POLL_INTERVAL_SEC:-43200' "$worker"; then
   ok "既定間隔は12時間"; else not_ok "既定間隔は12時間"; fi
+if grep -Fq 'TWITCH_POLL_DURATION_SEC="${TWITCH_POLL_DURATION_SEC:-1800}"' "$config" && grep -Fq 'export TWITCH_POLL_DURATION_SEC' "$config"; then
+  ok "既定回答時間は30分で子プロセスへexport"; else not_ok "既定回答時間は30分で子プロセスへexport"; fi
+if grep -Fq 'corner_poll_plan.json' "$worker" && grep -Fq 'choice_values' "$worker"; then
+  ok "poll planと結果metadataをworkerへ配線"; else not_ok "poll planと結果metadataをworkerへ配線"; fi
 for needle in 'ai_generate_list "RADIO_POLL_QUESTION"' 'ai_generate_list "RADIO_POLL_RESULT"' 'enqueue_chat_message "アンケート結果：${commentary}"' 'enqueue_audio_text "$commentary" "polls"' '手動または別プロセスのアンケートが進行中'; do
   if grep -Fq "$needle" "$worker"; then ok "worker wiring: $needle"; else not_ok "worker wiring: $needle"; fi
 done
