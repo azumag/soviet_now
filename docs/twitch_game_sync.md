@@ -21,6 +21,23 @@ Twitch のカテゴリーは IGDB が正本。`--resolve` で候補を引き、
 | nethack | 130 | NetHack | `[NetHack]` |
 | hanjuku-hero | 21236 | Hanjuku Hero: Aa Sekai yo Hanjuku Nare...!! | `[半熟英雄]` |
 
+`[twitch]` には任意で `tags` を書ける。通常のゲーム切替はこの配列を
+Twitch の配信タグへそのまま同期する（未指定または空配列ならタグを外す）。
+`--title-only` と `--category-only` は現在のタグを変更しない。
+
+```toml
+[twitch]
+category_id = "21236"
+category_name = "Hanjuku Hero: Aa Sekai yo Hanjuku Nare...!!"
+title_prefix = "[半熟英雄RTA]"
+tags = ["RTA", "Speedrun", "スピードラン"]
+```
+
+- Twitch の上限は 10 件、各 25 文字以内。重複・空文字・制御文字は設定エラー。
+- `hanjuku-speedrun` のコーナー中だけ `RTA` / `Speedrun` / `スピードラン` が付き、
+  コーナー終了後に次のゲーム・画面・背景ゲームを通常切替で再告知すると
+  `tags` 未指定の側へ同期されて外れる。
+
 - hanjuku-hero は SFC 初代 (副題 `Aa Sekai yo Hanjuku Nare...!!` 付き) を採用。
   汎用 `Hanjuku Hero` (26146) ではない。
 - robots (BSD Robots) に完全一致の IGDB 項目はなく、最も近い `Robots` (11585) で代替。
@@ -47,6 +64,8 @@ Twitch のカテゴリーは IGDB が正本。`--resolve` で候補を引き、
    category_id = "<数字ID>"
    category_name = "<Twitch正式名>"
    title_prefix = "[<短名>]"
+   # 任意。配信タグを付ける場合だけ指定する
+   tags = ["<tag1>", "<tag2>"]
    ```
 4. `./update_stream_game.sh --verify --game <id>` で一致を確認 (不一致は exit 5)。
 5. 切替時に `--dry-run` で目標タイトルを確認してから本実行。
