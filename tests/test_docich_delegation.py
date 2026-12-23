@@ -72,59 +72,57 @@ def q(path_or_text):
 
 
 class PythonDelegationTests(unittest.TestCase):
-    def test_import_delegates_all_three_helpers_including_private_state_lock(self):
+    def test_state_import_delegates_including_private_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             docich = Path(tmp) / "docich"
-            write_docich_python(
-                docich, "outbound_queue_order.py",
-                "def pending_sort_key(path):\n    return (999, 0, 'docich')\n",
-            )
-            write_docich_python(
-                docich, "runtime_audio_fence.py",
-                "def validate(value, **kwargs):\n    return {'delegate': 'docich'}\n",
-            )
             write_docich_python(
                 docich, "outbound_queue_state.py",
                 "def _acquire_enqueue_lock(queue):\n    return ('docich-lock', str(queue))\n",
             )
-            env = controlled_env(DOCICH_ROOT=docich)
-            cases = [
-                ("outbound_queue_order.py", "m.pending_sort_key(Path('100_a_1.msg'))", "(999, 0, 'docich')"),
-                ("runtime_audio_fence.py", "m.validate({})", "'delegate': 'docich'"),
-                ("outbound_queue_state.py", "m._acquire_enqueue_lock(Path('queue'))", "('docich-lock', 'queue')"),
-            ]
-            for filename, expression, expected in cases:
-                with self.subTest(filename=filename):
-                    result = run_python(import_shim_script(filename, expression), env)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(expected, result.stdout)
+            result = run_python(
+                import_shim_script("outbound_queue_state.py", "m._acquire_enqueue_lock(Path('queue'))"),
+                controlled_env(DOCICH_ROOT=docich),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("('docich-lock', 'queue')", result.stdout)
 
-    def test_cli_execs_all_three_docich_helpers(self):
+    def test_state_cli_execs_docich_and_preserves_its_exit_code(self):
         with tempfile.TemporaryDirectory() as tmp:
             docich = Path(tmp) / "docich"
-            for filename in ("outbound_queue_order.py", "outbound_queue_state.py", "runtime_audio_fence.py"):
-                write_docich_python(
-                    docich, filename,
-                    "import sys\nprint('docich-cli-" + filename + "')\nsys.exit(0)\n",
-                )
-            env = controlled_env(DOCICH_ROOT=docich)
-            for filename in ("outbound_queue_order.py", "outbound_queue_state.py", "runtime_audio_fence.py"):
-                with self.subTest(filename=filename):
-                    result = subprocess.run(
-                        [sys.executable, str(ROOT / "lib" / filename), "unused"],
-                        text=True, capture_output=True, timeout=10, env=env,
+            for code in (0, 75):
+                with self.subTest(code=code):
+                    write_docich_python(
+                        docich, "outbound_queue_state.py",
+                        f"import sys\nprint('docich-cli', *sys.argv[1:])\nsys.exit({code})\n",
                     )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(), "docich-cli-" + filename)
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "lib" / "outbound_queue_state.py"), "summary"],
+                        text=True, capture_output=True, timeout=10, env=controlled_env(DOCICH_ROOT=docich),
+                    )
+                    self.assertEqual((result.returncode, result.stdout.strip()), (code, "docich-cli summary"), result.stderr)
 
-    def test_import_fails_open_to_local_implementation_when_docich_is_unavailable(self):
-        script = import_shim_script("outbound_queue_order.py", "m.pending_sort_key(Path('100_a_1.msg'))")
-        result = run_python(script, controlled_env())
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("(1, 100, '100_a_1.msg')", result.stdout)
+    def test_state_fails_closed_without_docich(self):
+        env = controlled_env(DOCICH_ROOT="")
+        imported = run_python(import_shim_script("outbound_queue_state.py", "None"), env)
+        self.assertNotEqual(imported.returncode, 0)
+        self.assertIn("local implementation removed", imported.stderr)
+        cli = subprocess.run(
+            [sys.executable, str(ROOT / "lib" / "outbound_queue_state.py"), "summary"],
+            text=True, capture_output=True, timeout=10, env=env,
+        )
+        self.assertEqual((cli.returncode, cli.stdout), (78, ""))
+
+    def test_queue_logic_stays_out_of_this_repository(self):
+        # The copies drifted: soviet_now#1139 fixed a file production never read.
+        for name in ("outbound_queue_order.py", "runtime_audio_fence.py"):
+            self.assertFalse((ROOT / "lib" / name).exists(), name)
+        shell = (ROOT / "lib" / "outbound_queue.sh").read_text(encoding="utf-8")
+        for name in ("enqueue_audio_text", "enqueue_chat_message", "hanjuku", "outbound_queue_consume_once"):
+            self.assertNotIn(name, shell)
+
 
     def test_resolver_fail_open_conditions(self):
-        local_file = ROOT / "lib" / "outbound_queue_order.py"
+        local_file = ROOT / "lib" / "outbound_queue_state.py"
         filename = local_file.name
 
         def resolved(env, default_root="/nonexistent-docich-default"):
@@ -186,60 +184,6 @@ class PythonDelegationTests(unittest.TestCase):
                 target.chmod(0o644)
 
             self.assertEqual(resolved({"DOCICH_ROOT": str(root)}), target.resolve())
-
-    def test_cli_nonzero_docich_exit_is_not_reexecuted_locally(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            docich = base / "docich"
-            cases = [
-                ("outbound_queue_state.py", 75),
-                ("outbound_queue_order.py", 1),
-                ("runtime_audio_fence.py", 3),
-            ]
-            for filename, code in cases:
-                marker = base / (filename + ".marker")
-                write_docich_python(
-                    docich, filename,
-                    "import sys\nfrom pathlib import Path\n"
-                    f"Path({str(marker)!r}).write_text('docich ran')\n"
-                    f"sys.exit({code})\n",
-                )
-            env = controlled_env(DOCICH_ROOT=docich)
-
-            queue = base / "queue"
-            state_result = subprocess.run(
-                [
-                    sys.executable, str(ROOT / "lib" / "outbound_queue_state.py"), "enqueue",
-                    "--queue-dir", str(queue), "--message", "hello", "--source", "test",
-                ],
-                text=True, capture_output=True, timeout=10, env=env,
-            )
-            self.assertEqual(state_result.returncode, 75, state_result.stderr)
-            self.assertTrue((base / "outbound_queue_state.py.marker").exists())
-            self.assertEqual(list((queue / "pending").glob("*.msg")) if (queue / "pending").exists() else [], [])
-
-            pending = base / "order-pending"
-            pending.mkdir()
-            (pending / "100_a_1.msg").write_text("hello", encoding="utf-8")
-            order_result = subprocess.run(
-                [sys.executable, str(ROOT / "lib" / "outbound_queue_order.py"), str(pending)],
-                text=True, capture_output=True, timeout=10, env=env,
-            )
-            self.assertEqual(order_result.returncode, 1, order_result.stderr)
-            self.assertTrue((base / "outbound_queue_order.py.marker").exists())
-            self.assertEqual(order_result.stdout, "")
-
-            fence = {
-                "game": "hanjuku-hero", "runtime_id": "g1-abcdef12", "generation": 1,
-                "lease_id": "lease", "expires_at": time.time() + 30,
-            }
-            fence_result = subprocess.run(
-                [sys.executable, str(ROOT / "lib" / "runtime_audio_fence.py"), "encode", json.dumps(fence)],
-                text=True, capture_output=True, timeout=10, env=env,
-            )
-            self.assertEqual(fence_result.returncode, 3, fence_result.stderr)
-            self.assertTrue((base / "runtime_audio_fence.py.marker").exists())
-            self.assertEqual(fence_result.stdout, "")
 
 
 class ResolverSubdirTests(unittest.TestCase):
@@ -312,15 +256,14 @@ class ShellDelegationTests(unittest.TestCase):
             self.assertIn("docich-shell", result.stdout)
             self.assertIn("source-rc=37", result.stdout)
 
-    def test_shell_queue_fails_open_when_docich_root_is_unset_empty_or_missing(self):
+    def test_shell_queue_fails_closed_when_docich_root_is_empty_or_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             script = (
                 f'source {q(ROOT / "lib" / "outbound_queue.sh")}; '
-                'type enqueue_chat_message >/dev/null; echo local-shell'
+                'echo "rc=$?"; type enqueue_chat_message >/dev/null 2>&1 || echo no-fn'
             )
             cases = [
-                ("unset", None),
                 ("empty", ""),
                 ("missing", base / "missing"),
             ]
@@ -328,9 +271,9 @@ class ShellDelegationTests(unittest.TestCase):
                 with self.subTest(label=label):
                     env = controlled_env(DOCICH_ROOT=root_value, OUTBOUND_CHAT_QUEUE_DIR=base / ("queue-" + label))
                     result = run_bash(script, env)
-                    self.assertEqual((result.returncode, result.stdout.strip()), (0, "local-shell"), result.stderr)
+                    self.assertEqual((result.returncode, result.stdout.split()), (0, ["rc=1", "no-fn"]), result.stderr)
 
-    def test_shell_queue_rejects_invalid_docich_targets_and_fails_open_locally(self):
+    def test_shell_queue_rejects_invalid_docich_targets_and_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             outside = base / "outside"
@@ -363,14 +306,14 @@ class ShellDelegationTests(unittest.TestCase):
 
                     script = (
                         f'source {q(ROOT / "lib" / "outbound_queue.sh")}; '
-                        'type enqueue_chat_message >/dev/null; echo local-shell'
+                        'echo "rc=$?"; type enqueue_chat_message >/dev/null 2>&1 || echo no-fn'
                     )
                     try:
                         result = run_bash(script, controlled_env(DOCICH_ROOT=docich, OUTBOUND_CHAT_QUEUE_DIR=base / f"queue-{label}"))
                     finally:
                         if cleanup_chmod is not None:
                             cleanup_chmod.chmod(0o644)
-                    self.assertEqual((result.returncode, result.stdout.strip()), (0, "local-shell"), result.stderr)
+                    self.assertEqual((result.returncode, result.stdout.split()), (0, ["rc=1", "no-fn"]), result.stderr)
 
     def test_shell_queue_does_not_prepopulate_helper_vars_before_canonical_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,7 +346,7 @@ class ShellDelegationTests(unittest.TestCase):
     def test_import_propagates_docich_load_exception_without_local_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             docich = Path(tmp) / "docich"
-            for filename in ("runtime_audio_fence.py", "outbound_queue_order.py", "outbound_queue_state.py"):
+            for filename in ("outbound_queue_state.py",):
                 with self.subTest(filename=filename):
                     write_docich_python(docich, filename, "raise RuntimeError('docich-import-boom')\n")
                     script = "\n".join([
@@ -416,116 +359,6 @@ class ShellDelegationTests(unittest.TestCase):
                     result = run_python(script, controlled_env(DOCICH_ROOT=docich))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("docich-import-boom", result.stderr)
-
-    def test_shell_enqueue_preserves_state_helper_failure_without_legacy_enqueue(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            queue = base / "queue"
-            state = base / "fake_state.py"
-            state.write_text("import sys\nsys.exit(75)\n", encoding="utf-8")
-            env = controlled_env(
-                DOCICH_ROOT=None,
-                OUTBOUND_CHAT_QUEUE_DIR=queue,
-                OUTBOUND_CHAT_QUEUE_STATE_PY=state,
-                OUTBOUND_CHAT_ENQUEUE_DEDUP_TTL_SEC="0",
-            )
-            script = "\n".join([
-                f'source {q(ROOT / "lib" / "outbound_queue.sh")}',
-                "enqueue_chat_message hello test 5",
-                "rc=$?",
-                'printf "rc=%s result=%s files=%s\\n" "$rc" "$OUTBOUND_CHAT_ENQUEUE_RESULT" "$(find "$OUTBOUND_CHAT_PENDING_DIR" -type f -name "*.msg" -print)"',
-            ])
-            result = run_bash(script, env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "rc=75 result=rejected files=")
-
-    def test_shell_consume_preserves_claim_failure_without_legacy_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            queue = base / "queue"
-            state = base / "fake_state.py"
-            state.write_text(
-                "import sys\n"
-                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
-                "if cmd == 'reap':\n    sys.exit(0)\n"
-                "if cmd == 'claim':\n    sys.exit(3)\n"
-                "sys.exit(0)\n",
-                encoding="utf-8",
-            )
-            twitch = base / "twitch_chat.sh"
-            twitch.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$2\" >> \"$BASE/twitch.log\"\n", encoding="utf-8")
-            twitch.chmod(0o755)
-            env = controlled_env(
-                DOCICH_ROOT=None,
-                BASE=base,
-                OUTBOUND_CHAT_QUEUE_DIR=queue,
-                OUTBOUND_CHAT_QUEUE_STATE_PY=state,
-            )
-            script = "\n".join([
-                f'source {q(ROOT / "lib" / "outbound_queue.sh")}',
-                'mkdir -p "$OUTBOUND_CHAT_PENDING_DIR"',
-                'printf "hello\\n" > "$OUTBOUND_CHAT_PENDING_DIR/100_test_5.msg"',
-                "outbound_queue_consume_once",
-                "rc=$?",
-                'printf "rc=%s pending=%s twitch=%s\\n" "$rc" "$(find "$OUTBOUND_CHAT_PENDING_DIR" -type f -name "*.msg" | wc -l | tr -d " ")" "$([ -f "$BASE/twitch.log" ] && echo yes || echo no)"',
-            ])
-            result = run_bash(script, env, cwd=base)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "rc=3 pending=1 twitch=no")
-
-    def test_shell_consume_preserves_order_empty_failure_without_ls_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            queue = base / "queue"
-            order = base / "fake_order.py"
-            order.write_text("import sys\nsys.exit(42)\n", encoding="utf-8")
-            twitch = base / "twitch_chat.sh"
-            twitch.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$2\" >> \"$BASE/twitch.log\"\n", encoding="utf-8")
-            twitch.chmod(0o755)
-            env = controlled_env(
-                DOCICH_ROOT=None,
-                BASE=base,
-                OUTBOUND_CHAT_QUEUE_DIR=queue,
-                OUTBOUND_CHAT_QUEUE_STATE_PY=base / "missing_state.py",
-                OUTBOUND_CHAT_QUEUE_ORDER_PY=order,
-            )
-            script = "\n".join([
-                f'source {q(ROOT / "lib" / "outbound_queue.sh")}',
-                'mkdir -p "$OUTBOUND_CHAT_PENDING_DIR"',
-                'printf "hello\\n" > "$OUTBOUND_CHAT_PENDING_DIR/100_test_5.msg"',
-                "outbound_queue_consume_once",
-                "rc=$?",
-                'printf "rc=%s pending=%s twitch=%s\\n" "$rc" "$(find "$OUTBOUND_CHAT_PENDING_DIR" -type f -name "*.msg" | wc -l | tr -d " ")" "$([ -f "$BASE/twitch.log" ] && echo yes || echo no)"',
-            ])
-            result = run_bash(script, env, cwd=base)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "rc=42 pending=1 twitch=no")
-
-    def test_shell_audio_enqueue_preserves_fence_encode_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            comments = base / "comments"
-            fence_helper = base / "fake_fence.py"
-            fence_helper.write_text("import sys\nsys.exit(75)\n", encoding="utf-8")
-            fence = {
-                "game": "hanjuku-hero", "runtime_id": "g1-abcdef12", "generation": 1,
-                "lease_id": "lease", "expires_at": int(time.time()) + 60,
-            }
-            env = controlled_env(
-                DOCICH_ROOT=None,
-                OUTBOUND_CHAT_QUEUE_DIR=base / "outbound-queue",
-                COMMENT_QUEUE_DIR=comments,
-                OUTBOUND_CHAT_RUNTIME_FENCE_PY=fence_helper,
-            )
-            script = "\n".join([
-                f'source {q(ROOT / "lib" / "outbound_queue.sh")}',
-                f"enqueue_audio_text 'テストです' hanjuku_commentary '' {q(json.dumps(fence, separators=(',', ':')))}",
-                "rc=$?",
-                'printf "rc=%s result=%s files=%s\\n" "$rc" "$COMMENT_AUDIO_ENQUEUE_RESULT" "$(find "$COMMENT_QUEUE_DIR" -type f -name "comment_*.txt" -print 2>/dev/null)"',
-            ])
-            result = run_bash(script, env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "rc=75 result=rejected files=")
 
 
 class WeatherConsumerDelegationTests(unittest.TestCase):

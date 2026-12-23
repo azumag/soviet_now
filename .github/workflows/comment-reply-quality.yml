@@ -27,18 +27,14 @@ on:
       - 'prompts/comment*.md'
       - 'prompts/speech_vocabulary_rule.md'
       - 'lib/comment_*.py'
-      - 'lib/runtime_audio_fence.py'
       - 'lib/weather_audio_consumer.py'
       - 'lib/radio_game_context.py'
       - 'tests/test_weather_audio_consumer.py'
       - 'docs/weather-audio-consumer.md'
       - 'lib/outbound_queue.sh'
       - 'lib/docich_queue_helper.py'
-      - 'lib/outbound_queue_order.py'
       - 'lib/outbound_queue_state.py'
       - 'tests/test_docich_delegation.py'
-      - 'tests/test_outbound_queue_youtube_split.py'
-      - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
       - 'voicevox_tts.sh'
       - 'google_tts.sh'
@@ -51,7 +47,6 @@ on:
       - 'lib/poll_wait.sh'
       - 'lib/normalize_speech_text.py'
       - 'tests/test_docich_audio_delegation.py'
-      - 'tests/test_runtime_audio_fence.py'
       - 'tests/test_comment*'
       - 'tests/test_bug_dispatch*'
       - 'tests/fixtures/comment_pipeline/**'
@@ -91,18 +86,14 @@ on:
       - 'prompts/comment*.md'
       - 'prompts/speech_vocabulary_rule.md'
       - 'lib/comment_*.py'
-      - 'lib/runtime_audio_fence.py'
       - 'lib/weather_audio_consumer.py'
       - 'lib/radio_game_context.py'
       - 'tests/test_weather_audio_consumer.py'
       - 'docs/weather-audio-consumer.md'
       - 'lib/outbound_queue.sh'
       - 'lib/docich_queue_helper.py'
-      - 'lib/outbound_queue_order.py'
       - 'lib/outbound_queue_state.py'
       - 'tests/test_docich_delegation.py'
-      - 'tests/test_outbound_queue_youtube_split.py'
-      - 'tests/test_outbound_delivery*'
       - 'say_enqueue.sh'
       - 'voicevox_tts.sh'
       - 'google_tts.sh'
@@ -115,7 +106,6 @@ on:
       - 'lib/poll_wait.sh'
       - 'lib/normalize_speech_text.py'
       - 'tests/test_docich_audio_delegation.py'
-      - 'tests/test_runtime_audio_fence.py'
       - 'tests/test_comment*'
       - 'tests/test_bug_dispatch*'
       - 'tests/fixtures/comment_pipeline/**'
@@ -139,14 +129,20 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      # The audio/chat queue lives in docich (ADR 0006); test against the real one.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: azumag/docich
+          ref: main
+          path: _docich
+          persist-credentials: false
+          sparse-checkout: |
+            lib
+            src/docich
       - name: Test dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y gettext-base zsh
       - name: Intent, rendering, output validation, history and translation
         run: python3 -m unittest -v tests.test_comment_viewer_memory tests.test_twitch_comment_identity tests.test_youtube_comment_identity
-      - name: Outbound YouTube UTF-8 split and failure contracts
-        run: python3 -m unittest discover -s tests -p test_outbound_queue_youtube_split.py -v
-      - name: Hanjuku runtime-bound narration
-        run: python3 -m unittest -v tests.test_runtime_audio_fence
       - name: Docich delegation regressions
         run: python3 -m unittest -v tests.test_docich_delegation
       - name: Docich audio delegation regressions
@@ -170,9 +166,8 @@ jobs:
       - name: Weather-corner shared audio consumer
         env:
           WEATHER_TEST_REQUIRE_PROCESS_GROUP_STOP: "1"
+          DOCICH_ROOT: ${{ github.workspace }}/_docich
         run: python3 -m unittest -v tests.test_weather_audio_consumer
-      - name: Comment audio enqueue lock regressions
-        run: python3 -m unittest -v tests.test_comment_audio_enqueue_lock
       - name: Twitch chat daemon regressions
         run: python3 -m unittest -v tests.test_twitch_chat_daemon
       - name: Raid and country-name regression tests
@@ -180,8 +175,7 @@ jobs:
       - name: Shell syntax and comment delivery contracts
         run: |
           bash -n broadcast/comment.sh broadcast/comment_lib.sh broadcast/comment_quality.sh broadcast/comment_runtime_policy.sh broadcast/radio_engine.sh lib/outbound_queue.sh say_enqueue.sh twitch_chat_daemon.sh workers/chat_worker.sh
-          for test in tests/test_outbound_delivery_characterization.sh; do
-            bash "$test"
-          done
       - name: Comment pipeline schema/corpus contract (soviet_now#144)
+        env:
+          DOCICH_ROOT: ${{ github.workspace }}/_docich
         run: python3 -m unittest -v tests.test_comment_pipeline_schemas

@@ -18,6 +18,7 @@ make_docich_stub_root() {
 	root="$(mktemp -d)/docich"
 	local paths="
 lib/closed_captions.sh
+lib/outbound_queue.sh
 lib/poll_wait.sh
 scripts/audio/audio_worker.sh
 scripts/audio/bilingual_comment_tts.sh

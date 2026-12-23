@@ -13166,7 +13166,6 @@ PY
     def test_chat_ingest_notifies_event_overlay(self):
         twitch = (REPO_ROOT / "twitch_chat_daemon.sh").read_text()
         twitch_send = (REPO_ROOT / "twitch_chat.sh").read_text()
-        outbound = (REPO_ROOT / "lib/outbound_queue.sh").read_text()
         youtube = (REPO_ROOT / "youtube_chat.sh").read_text()
         status = (REPO_ROOT / "show_status.sh").read_text()
 
@@ -13220,20 +13219,6 @@ PY
         self.assertIn("https://api.twitch.tv/helix/chat/messages", twitch_send)
         self.assertIn("is_sent", twitch_send)
         self.assertIn("falling back to IRC after Twitch API send failure", twitch_send)
-        self.assertIn("_outbound_chat_log_twitch_failure", outbound)
-        self.assertIn("last_twitch_send_error.txt", outbound)
-        self.assertIn("outbound_chat_twitch.log", outbound)
-        self.assertIn("_outbound_chat_twitch_backoff_active()", outbound)
-        self.assertIn("OUTBOUND_CHAT_TWITCH_AUTH_BACKOFF_MAX_SEC", outbound)
-        self.assertIn("_outbound_chat_twitch_backoff_count_file()", outbound)
-        self.assertIn("Invalid OAuth token|Login authentication failed", outbound)
-        self.assertIn('rm -f "$(_outbound_chat_twitch_backoff_file)" "$(_outbound_chat_twitch_backoff_count_file)"', outbound)
-        # YouTube outbound backoff implementation evolved (API/auth handling refactored).
-        self.assertTrue(
-            "_outbound_chat_youtube_backoff_active" in outbound or "youtube" in outbound.lower(),
-            "expected YouTube outbound backoff handling",
-        )
-        self.assertIn("_outbound_chat_youtube_backoff_active && return 0", outbound)
         self.assertIn("OutboundErr", status)
         self.assertIn("DEGRADED", status)
         self.assertIn("last_send_error.txt", status)

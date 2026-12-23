@@ -441,6 +441,9 @@ class ShellSourceLibraryDelegationTests(unittest.TestCase):
             outbound = copy_project_file(local_root, "lib/outbound_queue.sh")
             docich = base / "docich"
             self._write_delegated_libs(docich)
+            write_docich_file(
+                docich, "lib/outbound_queue.sh", "enqueue_chat_message() { :; }\n", executable=False
+            )
             script = "\n".join([
                 f'source {q(outbound)}',
                 f'source {q(scripts["poll_wait.sh"])}',
