@@ -306,6 +306,15 @@ test('decideGameStageLayout uses fixed 1280x720 for kiosk=0, macOS, and headless
   }
 });
 
+test('decideGameStageLayout uses window sizing for candidate app-mode windows', () => {
+  assert.deepEqual(decideGameStageLayout({
+    stageEnabled: false,
+    stageLayoutKiosk: false,
+    fullscreenCanvasKiosk: false,
+    appMode: true,
+  }), { staged: false, canvasSizing: 'window' });
+});
+
 // ---------- Motif decoration removal ----------
 
 test('Motif decoration removal uses python/Xlib with a Motif-typed property', () => {
@@ -588,5 +597,5 @@ test('soviet_local wires launch mode, fail-closed startup pages, stage layout, c
   assert.match(src, /await page\.reload\([\s\S]*?await applyGameStageLayout\(page, stageLayout\)[\s\S]*?readBroadcastYieldState\(STARTUP_YIELD_STATE_FILE\)[\s\S]*?convergeYieldStartup\(\{[\s\S]*?pipExit\(\{/);
   // 非 kiosk 起動でも Linux 配布経路の automation 帯抑制と Xvfb 描画設定は維持する。
   assert.match(src, /ignoreDefaultArgs: CHROME_KIOSK_NORMAL \? \['--enable-automation'\] : undefined/);
-  assert.match(src, /if \(CHROME_KIOSK_NORMAL\) \{[\s\S]*--disable-frame-rate-limit/);
+  assert.match(src, /if \(CHROME_KIOSK_NORMAL \|\| CHROME_APP_MODE_ACTIVE\) \{[\s\S]*--disable-frame-rate-limit/);
 });

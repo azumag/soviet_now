@@ -73,15 +73,30 @@ class TestSmallViewportEnv(unittest.TestCase):
             for tile in tiles:
                 self.assertGreaterEqual(tile["x"], 0)
                 self.assertGreaterEqual(tile["y"], 200)
-                self.assertLessEqual(tile["x"] + tile["w"], 1280)
-                self.assertLessEqual(tile["y"] + tile["h"], 720)
+                # ゲーム領域 (0,90,960,540) の内側に収め、右サイドバー・下部レールを隠さない。
+                self.assertLessEqual(tile["x"] + tile["w"], 960)
+                self.assertLessEqual(tile["y"] + tile["h"], 630)
                 self.assertEqual(tile["w"] * 9, tile["h"] * 16)
         two = wp.compute_candidate_window_tiles(2, display_size=(1280, 720), strip_h=200)
         self.assertEqual([(t["x"], t["y"], t["w"], t["h"]) for t in two],
-                         [(0, 280, 640, 360), (640, 280, 640, 360)])
+                         [(0, 280, 480, 270), (480, 280, 480, 270)])
         six = wp.compute_candidate_window_tiles(6, display_size=(1280, 720), strip_h=200)
         self.assertEqual([(t["col"], t["row"]) for t in six],
                          [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)])
+
+    def test_display_slot_pool_prevents_overlap_when_workers_less_than_jobs(self):
+        wp._init_display_slot_queue(2)
+        try:
+            a = wp._acquire_display_slot()
+            b = wp._acquire_display_slot()
+            self.assertEqual({a, b}, {0, 1})
+            wp._release_display_slot(a)
+            c = wp._acquire_display_slot()
+            self.assertEqual(c, a)
+            wp._release_display_slot(b)
+            wp._release_display_slot(c)
+        finally:
+            wp._DISPLAY_SLOT_QUEUE = None
 
 
 class TestSixSplitOverlay(unittest.TestCase):
@@ -225,6 +240,9 @@ class TestStaticWiring(unittest.TestCase):
         self.assertIn("SOREN_CHROME_WINDOW_POSITION", parallel)
         self.assertIn("raise_candidate_window", parallel)
         self.assertIn('"-b", "add,above"', parallel)
+        self.assertIn("_init_display_slot_queue", parallel)
+        self.assertIn("WILDCARD_PARALLEL_SERVE_BASE_PORT", config)
+        self.assertIn("appMode", (REPO / "lib" / "yield_startup.mjs").read_text(encoding="utf-8"))
         local = (REPO / "soviet_local.mjs").read_text(encoding="utf-8")
         self.assertIn("SOREN_CHROME_WINDOW_POSITION", local)
         self.assertIn("SOREN_CHROME_APP_MODE", local)
