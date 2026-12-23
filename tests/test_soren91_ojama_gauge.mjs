@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { detectCalibration } from '../soren91/calibration.mjs';
 import { analyzeScreenshot, detectOjamaGauge } from '../soren91/screenshot_analyzer.mjs';
-import { decide } from '../soren91/strategy.mjs';
+import { decide, TYPE_RADII } from '../soren91/strategy.mjs';
 
 async function fixture(name) {
   const path = new URL(`fixtures/soren91-sprites/${name}`, import.meta.url).pathname;
@@ -120,4 +120,48 @@ test('an imminent warning makes the measured replay take its reachable defensive
   assert.equal(pressured.diagnostics.merges, 1);
   assert.equal(pressured.diagnostics.risk, unpressured.diagnostics.risk);
   assert.equal(pressured.hold, false);
+});
+
+function game24Turn16WithTargetConfidence(gauge, typeConfidence) {
+  const state = game24Turn16(gauge);
+  state.pieces = state.pieces.map(p => (
+    p.type === 1 ? { ...p, typeConfidence } : p
+  ));
+  return state;
+}
+
+test('pressure does not turn low-confidence radius evidence into a merge', () => {
+  const pressured = decide(game24Turn16WithTargetConfidence(0.86, 0.59));
+  assert.equal(pressured.x, 3);
+  assert.equal(pressured.diagnostics.merges, 0);
+});
+
+const currentPiece = type => ({
+  type,
+  r: TYPE_RADII[type],
+  confidence: 0.9,
+  typeConfidence: 0.9,
+});
+
+function v221PressureBoard(gauge, ratio) {
+  const next = currentPiece(1);
+  return {
+    state: 'MOVE',
+    pieces: [{ ...currentPiece(1), x: 0, y: 2.7 }],
+    next,
+    nextPieces: [next],
+    garbage: { ratio, height: -5, gauge, columns: [] },
+  };
+}
+
+test('pressure does not promote a merge that remains at the fatal margin', () => {
+  const unpressured = decide(v221PressureBoard(0, 0));
+  assert.ok(Math.abs(unpressured.x) > 0.414, JSON.stringify(unpressured));
+  assert.equal(unpressured.diagnostics.merges, 0);
+
+  const pressured = decide(v221PressureBoard(1, 1));
+  assert.equal(pressured.x, unpressured.x, JSON.stringify(pressured));
+  assert.equal(pressured.diagnostics.merges, 0);
+  assert.ok(pressured.diagnostics.clearance > 0.4, JSON.stringify(pressured));
+  assert.ok(pressured.diagnostics.risk < 2, JSON.stringify(pressured));
 });
