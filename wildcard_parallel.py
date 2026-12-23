@@ -14,6 +14,7 @@ import html
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import shlex
@@ -83,6 +84,7 @@ WILDCARD_RENDER_FPS_MAX = 60
 WILDCARD_DEFAULT_DISPLAY_SIZE = (1280, 720)
 WILDCARD_DISPLAY_SIZE_MIN = (640, 360)
 WILDCARD_DISPLAY_SIZE_MAX = (3840, 2160)
+WILDCARD_GAME_AREA = (0, 90, 960, 540)
 WILDCARD_OVERLAY_DEFAULT_WIDTH = 1920
 WILDCARD_OVERLAY_DEFAULT_HEIGHT = 1080
 WILDCARD_OVERLAY_DEFAULT_STRIP_H = 200
@@ -142,11 +144,13 @@ def compute_candidate_window_tiles(
     count: int,
     display_size: tuple[int, int] | None = None,
     strip_h: int | None = None,
+    game_area: tuple[int, int, int, int] | None = None,
 ) -> list[dict[str, int]]:
     """候補 Chrome の headed ウィンドウを画面内の 16:9 タイルへ割り当てる。
 
-    2候補は横2列、3〜6候補は3列x2行。表示解像度は本番 Xvfb :99 を想定し、
-    上部の WILDCARD オーバーレイ strip と重ならない領域へ中央寄せする。
+    配信のゲーム領域 (既定 0,90,960,540) のうち、上部 WILDCARD strip より下の
+    領域へ中央寄せする。右サイドバー・下部レール・オーバーレイ帯を隠さない。
+    2候補は横2列、3〜6候補は3列x2行。
     """
     count = max(1, int(count or 1))
     width, height = display_size or WILDCARD_DEFAULT_DISPLAY_SIZE
@@ -154,10 +158,15 @@ def compute_candidate_window_tiles(
     height = max(WILDCARD_DISPLAY_SIZE_MIN[1], min(int(height), WILDCARD_DISPLAY_SIZE_MAX[1]))
     strip = 200 if strip_h is None else int(strip_h)
     strip = max(0, min(strip, max(0, height - 180)))
-    cols = 2 if count <= 2 else 3 if count <= 6 else 4
+    gx, gy, gw, gh = game_area or WILDCARD_GAME_AREA
+    area_x0 = max(0, int(gx))
+    area_y0 = max(int(gy), strip)
+    area_x1 = min(width, int(gx) + int(gw))
+    area_y1 = min(height, int(gy) + int(gh))
+    avail_w = max(160, area_x1 - area_x0)
+    avail_h = max(90, area_y1 - area_y0)
+    cols = 1 if count <= 1 else 2 if count <= 2 else 3 if count <= 6 else 4
     rows = (count + cols - 1) // cols
-    avail_w = width
-    avail_h = max(180, height - strip)
     max_w = avail_w // cols
     max_h = avail_h // rows
     tile_w = min(640, max_w, (max_h * 16) // 9)
@@ -165,8 +174,8 @@ def compute_candidate_window_tiles(
     tile_h = max(90, (tile_w * 9) // 16)
     grid_w = cols * tile_w
     grid_h = rows * tile_h
-    x0 = max(0, (width - grid_w) // 2)
-    y0 = strip + max(0, (avail_h - grid_h) // 2)
+    x0 = area_x0 + max(0, (avail_w - grid_w) // 2)
+    y0 = area_y0 + max(0, (avail_h - grid_h) // 2)
     tiles = []
     for index in range(count):
         col = index % cols
@@ -309,6 +318,49 @@ def _browser_base_env() -> dict[str, str]:
 # spinning + leaking chrome (which is what stranded the post-improve param run).
 _STOP_EVENT = Event()
 _DEADLINE_TS: float = 0.0
+_DISPLAY_SLOT_QUEUE: "queue.Queue[int] | None" = None
+
+
+def _init_display_slot_queue(max_workers: int) -> None:
+    global _DISPLAY_SLOT_QUEUE
+    slots = max(1, int(max_workers or 1))
+    q: queue.Queue[int] = queue.Queue()
+    for slot in range(slots):
+        q.put(slot)
+    _DISPLAY_SLOT_QUEUE = q
+
+
+def _acquire_display_slot() -> int | None:
+    q = _DISPLAY_SLOT_QUEUE
+    if q is None:
+        return None
+    try:
+        return q.get(timeout=5)
+    except queue.Empty:
+        return None
+
+
+def _release_display_slot(slot: int | None) -> None:
+    q = _DISPLAY_SLOT_QUEUE
+    if q is not None and slot is not None:
+        q.put(slot)
+
+
+def _broadcast_yield_active(env: dict[str, str]) -> bool:
+    path = env.get("BROADCAST_YIELD_STATE_FILE") or os.environ.get("BROADCAST_YIELD_STATE_FILE")
+    if not path:
+        return False
+    try:
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except Exception:
+        return False
+    if not isinstance(state, dict) or state.get("active") is not True:
+        return False
+    expires = state.get("expires_at")
+    if type(expires) not in (int, float) or not math.isfinite(expires) or expires <= 0:
+        return False
+    return time.time() <= float(expires)
 
 
 def _stop_now() -> bool:
@@ -3367,8 +3419,12 @@ def evaluate_real(
             or os.environ.get("SOREN_DIRECT_STREAM_SIZE")
         )
         strip_h = _int(os.environ.get("WILDCARD_PARALLEL_OVERLAY_STRIP_H"), 200)
-        tiles = compute_candidate_window_tiles(args.jobs, display_size, strip_h)
-        tile = tiles[candidate.index % len(tiles)]
+        tile_count = max(1, min(args.jobs, args.max_workers))
+        tiles = compute_candidate_window_tiles(tile_count, display_size, strip_h)
+        display_slot = slot_runtime.get("display_slot") if slot_runtime else None
+        if display_slot is None:
+            display_slot = candidate.index % tile_count
+        tile = tiles[int(display_slot) % len(tiles)]
         env["SOREN_CHROME_WINDOW_POSITION"] = f"{tile['x']},{tile['y']}"
         env["SOREN_CHROME_WINDOW_SIZE"] = f"{tile['w']},{tile['h']}"
         env["SOREN_CHROME_VIEWPORT_SIZE"] = f"{tile['w']},{tile['h']}"
@@ -3453,8 +3509,24 @@ def evaluate_real(
                 game_deadline = time.time() + game_timeout
                 stop_break = False
                 timeout_scored = False
+                headed_candidate = str(env.get("SOREN_CHROME_HEADLESS", "")).strip().lower() not in {"1", "true", "yes", "on"}
+                last_yield_check = 0.0
                 while proc.poll() is None:
                     now = time.time()
+                    if headed_candidate and now - last_yield_check >= 2.0:
+                        last_yield_check = now
+                        if _broadcast_yield_active(env):
+                            candidate.error = "stopped: broadcast_yield_active"
+                            try:
+                                proc.terminate()
+                                proc.communicate(timeout=5)
+                            except Exception:
+                                try:
+                                    proc.kill()
+                                except Exception:
+                                    pass
+                            stop_break = True
+                            break
                     if _stop_now():
                         # Signal received or wall-clock deadline hit: abort this game
                         # immediately instead of waiting up to game_timeout, so the
@@ -4052,7 +4124,8 @@ def _is_transient_launch_failure(error: str | None) -> bool:
 def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True, launch_retry_counts: dict | None = None) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
-    slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}"}
+    display_slot = _acquire_display_slot()
+    slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}", "display_slot": display_slot}
     # A transient launch/bridge failure used to kill the whole slot for the rest of the run
     # (evaluate_slot returned on any non-culled status). With 6 slots that meant the user saw
     # "only N windows" and 2/6 candidate boxes went dead/black (Chrome closed mid-startup under
@@ -4128,10 +4201,11 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                 str((Path(workdir) / "tmp" / "chromium_profile").resolve()),
                 _int(getattr(args, "cdp_base_port", 19000), 19000) + index,
             )
+        _release_display_slot(display_slot)
 
 
 def main() -> int:
-    global _ACTIVE_ARGS, _ACTIVE_HTML_FILE, _ACTIVE_RESULT_FILE, _ACTIVE_SESSION_DIR, _ACTIVE_STATUS_FILE, _DEADLINE_TS
+    global _ACTIVE_ARGS, _ACTIVE_HTML_FILE, _ACTIVE_RESULT_FILE, _ACTIVE_SESSION_DIR, _ACTIVE_STATUS_FILE, _DEADLINE_TS, _DISPLAY_SLOT_QUEUE
     parser = argparse.ArgumentParser()
     parser.add_argument("--cleanup-stale", action="store_true")
     parser.add_argument("--cleanup-sessions", action="store_true")
@@ -4161,7 +4235,7 @@ def main() -> int:
     parser.add_argument("--rolling-scores-file", type=Path, default=REPO_ROOT / os.getenv("ROLLING_SCORES_FILE", "tmp/state/rolling_scores.json"))
     parser.add_argument("--current-run-file", type=Path, default=REPO_ROOT / os.getenv("CURRENT_STRATEGY_RUN_FILE", "tmp/state/current_strategy_run.json"))
     parser.add_argument("--cdp-base-port", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_CDP_BASE_PORT"), 19320))
-    parser.add_argument("--serve-base-port", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_SERVE_BASE_PORT"), 18080))
+    parser.add_argument("--serve-base-port", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_SERVE_BASE_PORT"), 18280))
     parser.add_argument("--bridge-timeout", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_BRIDGE_TIMEOUT"), 45))
     # 2026-05-30: raised 420→1200s. A 7-min timeout was biased AGAINST good strategies —
     # they merge well, advance more turns, and run LONGER, so a short timeout killed the
@@ -4237,6 +4311,7 @@ def main() -> int:
 
     args.jobs = max(2, args.jobs)
     args.max_workers = max(1, min(_int(getattr(args, "max_workers", 1), 1), args.jobs))
+    _init_display_slot_queue(args.max_workers)
     args.games = max(1, args.games)
     args.game_timeout = max(30, args.game_timeout)
     if args.min_successful_games <= 0:
@@ -4443,6 +4518,7 @@ def main() -> int:
         return exit_code
     finally:
         cleanup_wildcard_chrome_processes(session_dir=session_dir)
+        _DISPLAY_SLOT_QUEUE = None
         pass
         _ACTIVE_ARGS = None
         _ACTIVE_RESULT_FILE = None

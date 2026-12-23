@@ -138,6 +138,8 @@ const USER_DATA_DIR = process.env.SOREN_LOCAL_USER_DATA_DIR || path.join(__dirna
 const CHROME_HEADLESS = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_HEADLESS || '').toLowerCase());
 const CHROME_APP_MODE = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_APP_MODE || '').toLowerCase());
 const CHROME_IGNORE_YIELD_STARTUP = ['1', 'true', 'yes', 'on'].includes(String(process.env.SOREN_CHROME_IGNORE_YIELD_STARTUP || '').toLowerCase());
+const CHROME_LINUX_HEADED = process.platform === 'linux' && !CHROME_HEADLESS;
+const CHROME_APP_MODE_ACTIVE = CHROME_LINUX_HEADED && CHROME_APP_MODE;
 // ゲームウィンドウのサイズ (WxH)。Xvfb を 1920x1080 で運用する Linux 配信では
 // SOREN_CHROME_WINDOW_SIZE=1920,1080 を .env で指定する。macOS 既定は従来どおり。
 const CHROME_WINDOW_SIZE = process.env.SOREN_CHROME_WINDOW_SIZE || '1300,800';
@@ -165,7 +167,7 @@ const GAME_INTERNAL_SIZE = parseUnityCanvasSize(process.env.SOREN_GAME_INTERNAL_
 // 起動してから yield 形状へ収束する。非活性・壊れたファイル・期限切れでは従来どおり kiosk。
 const STARTUP_YIELD_STATE_FILE = resolveYieldStateFile(__dirname, process.env);
 const STARTUP_YIELD_WINDOWED = process.platform === 'linux' && !CHROME_HEADLESS && !CHROME_IGNORE_YIELD_STARTUP;
-const CHROME_KIOSK_NORMAL = process.platform === 'linux' && !CHROME_HEADLESS
+const CHROME_KIOSK_NORMAL = CHROME_LINUX_HEADED
   && String(process.env.SOREN_CHROME_KIOSK || '1') !== '0';
 // OBS出力は30fpsなので、A1 LinuxではUnity描画も30fpsに上限を揃える。
 // --disable-frame-rate-limit はXvfbで1fps化する不具合を避けるため維持しつつ、
@@ -2583,6 +2585,7 @@ async function runLocalController() {
       stageEnabled: DIRECT_OVERLAY_CONFIG.stage?.enabled,
       stageLayoutKiosk: launchMode.stageLayoutKiosk,
       fullscreenCanvasKiosk: launchMode.fullscreenCanvasKiosk,
+      appMode: CHROME_APP_MODE_ACTIVE,
     }),
   };
 
@@ -2634,7 +2637,7 @@ async function runLocalController() {
     if (launchMode.kiosk) {
       launchArgs.push('--kiosk');
     }
-    if (CHROME_KIOSK_NORMAL) {
+    if (CHROME_KIOSK_NORMAL || CHROME_APP_MODE_ACTIVE) {
       // llvmpipe (ソフトウェア GL) 上で Unity WebGL の描画が vsync/フレームレート
       // 制限で 1fps 級に落ちるため、制限を解除して描画ループを最大限回す。
       // Xvfb には実 vsync が無いので実害はない。yield 起動では --kiosk だけを

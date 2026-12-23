@@ -1409,7 +1409,7 @@ PY
 			python3 wildcard_parallel.py --cleanup-stale \
 				--jobs "${WILDCARD_PARALLEL_JOBS:-6}" \
 				--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
-				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18080}" >/dev/null 2>&1 || true
+				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}" >/dev/null 2>&1 || true
 			wildcard_parallel_display_restore || true
 		}
 		wildcard_parallel_restore_once() {
@@ -1419,7 +1419,7 @@ PY
 			python3 wildcard_parallel.py --cleanup-stale \
 				--jobs "${WILDCARD_PARALLEL_JOBS:-6}" \
 				--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
-				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18080}" >/dev/null 2>&1 || true
+				--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}" >/dev/null 2>&1 || true
 			wildcard_parallel_display_restore || true
 			wildcard_parallel_restore_trap_active=0
 			trap - EXIT INT TERM
