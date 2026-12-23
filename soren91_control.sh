@@ -885,7 +885,19 @@ _soren91_stop_in_progress() {
 		return 0
 	fi
 	if [ -f "$SOREN91_STOP_FILE" ] || [ -f "$SOREN91_DIR/tmp/in_game" ]; then
-		return 0
+		# player は居ないのに停止要求だけが残っている。soren91_stop の片付け中なら
+		# すぐ消えるが、soren91_stop 自体が途中で殺されると誰も消さず、メインゲームが
+		# 永久に待機する(2026-12-24 に2時間40分停止)。正規の停止は最長でも
+		# SOREN91_STOP_TIMEOUT + 数十秒なので、それを十分に超えた印だけを外す。
+		local stale_sec="${SOREN91_STOPPING_STALE_SEC:-900}" mtime="" now=""
+		case "$stale_sec" in ''|*[!0-9]*) stale_sec=900 ;; esac
+		mtime=$(stat -c %Y "$SOREN91_STOPPING_FILE" 2>/dev/null) \
+			|| mtime=$(stat -f %m "$SOREN91_STOPPING_FILE" 2>/dev/null) \
+			|| mtime=""
+		now=$(date +%s)
+		case "$mtime" in ''|*[!0-9]*) return 0 ;; esac
+		[ $((now - mtime)) -ge "$stale_sec" ] || return 0
+		log "[SOREN91] 停止マーカーが $((now - mtime))秒 残存(player不在)。取り残しとみなしメインゲームを再開します"
 	fi
 
 	rm -f "$SOREN91_STOPPING_FILE" 2>/dev/null || true
