@@ -191,6 +191,21 @@ _play_comment_queue
 
 
 
+    def test_the_speedrun_corner_speaks_through_the_same_source(self):
+        # Every speedrun line was refused (g1841, 2026-12-24: the split time
+        # of chapter 1 was dropped five times), so the corner stayed silent.
+        self.identity = dict(self.identity, game='hanjuku-speedrun')
+        self.set_state()
+        result = self.shell(
+            'source "$1/lib/outbound_queue.sh"; enqueue_audio_text text hanjuku_commentary "" "$2"',
+            ROOT, json.dumps(self.identity))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target, = (self.root / 'queue').glob('*.txt')
+        fence.check(self.canonical, target)
+        self.set_state(terminal='game_over')
+        with self.assertRaises(ValueError):
+            fence.check(self.canonical, target)
+
     def test_invalid_enqueue_cannot_publish_unfenced_or_inject_path(self):
         for source, value in [('hanjuku:commentary', ''), ('hanjuku_commentary', ''), ('other', json.dumps(self.identity)),
                               ('../evil', ''), ('hanjuku_commentary', json.dumps(dict(self.identity, path='/tmp/no')) )]:

@@ -945,7 +945,7 @@ _enqueue_audio_text_unlocked() {
 	# its source is rejected rather than silently ignored.
 	local source_game="" fence_game=""
 	case "$source" in
-	hanjuku_commentary|hanjuku:commentary) source_game="hanjuku-hero" ;;
+	hanjuku_commentary|hanjuku:commentary) source_game="hanjuku-hero hanjuku-speedrun" ;;
 	trpg:*) source_game="trpg-view" ;;
 	esac
 	if [ -n "$runtime_fence" ]; then
@@ -958,7 +958,9 @@ _enqueue_audio_text_unlocked() {
 		[ "$encode_rc" -eq 0 ] || return "$encode_rc"
 		fence_game=$(printf '%s' "$encoded_fence" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("game",""))' 2>/dev/null) || return 1
 		[ -n "$source_game" ] || return 1
-		[ "$fence_game" = "$source_game" ] || return 1
+		# The speedrun corner is a fork of the same narrator and shares its source.
+		case " $source_game " in *" $fence_game "*) ;; *) return 1 ;; esac
+		[ -n "$fence_game" ] || return 1
 	elif [ -n "$source_game" ]; then
 		# Runtime-bound narration without a fence would play unbounded, so a
 		# stopped or superseded run could still be heard.

@@ -22,8 +22,8 @@ Web UIプロセスが終了してからPAPER通知を有効にします。旧wri
 
 ## 半熟英雄の実況音声
 
-`enqueue_audio_text TEXT hanjuku_commentary SPEAKER FENCE_JSON` は、半熟英雄だけに
-実行世代を固定した実況を積みます。第4引数は `game` (`hanjuku-hero`)、`runtime_id`、
+`enqueue_audio_text TEXT hanjuku_commentary SPEAKER FENCE_JSON` は、半熟英雄（通常版とスピードラン）だけに
+実行世代を固定した実況を積みます。第4引数は `game` (`hanjuku-hero` か `hanjuku-speedrun`)、`runtime_id`、
 `generation` (整数)、`lease_id`、`expires_at` (Unix秒、現在から最大120秒) の5項目のJSONです。
 本文公開前に `.runtime_fence.json` を保存し、metadataの欠落・破損・期限切れは破棄します。
 通常の3引数呼び出しは従来どおりです。
