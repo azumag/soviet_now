@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Measure prediction-vs-actual landing residuals from game history.
+
+For every turn record the runner logs the analyzer's predicted top of the
+board after the chosen drop (``decision_top_y_after_drop`` / the conservative
+``decision_risk_top_y_after_drop``).  One record later the same history
+contains the settled board with the piece that drop actually added.  Pairing
+the two reconstructs the real landing without any new runtime instrumentation,
+so the geometry model's systematic error can be measured instead of guessed
+(soviet_now#1073 analysis thread, docich#7420).
+
+Two residuals are reported per drop:
+
+* ``collider`` — actual top computed with the Unity prefab collider radius
+  (``TYPE_RADII``).  This is the quantity the analyzer's geometry model
+  predicts, so this residual is the model error the calibration thread needs.
+* ``bbox`` — actual top computed with the piece JSON ``r`` (sprite bounding
+  box circumcircle, larger than the collider by design).  The gap between the
+  two residuals is the bbox inflation, which is *not* a model bug.
+
+Drops whose piece cannot be identified unambiguously in the next snapshot
+(immediate merges, multi-piece chain reactions, missing records) are skipped
+and counted separately: their residuals are not defined, and mixing them in
+would bias the distribution.
+
+Known noise sources, documented so downstream readers do not over-trust the
+tail: x/y are rounded to 2 decimals in the snapshot (±0.005), pieces can still
+be nudged by later settle motion before the next record is written, and a drop
+that triggers a chain merge is excluded even though its initial landing was
+real.  Treat the median as the robust central estimate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import sys
+from pathlib import Path
+from typing import Any, Iterable
+
+from deadline_misplacement_monitor import TYPE_RADII
+
+DEFAULT_HISTORY = Path(__file__).resolve().parent / "game_history" / "latest.jsonl"
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None:
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _pieces(record: dict[str, Any]) -> list[dict[str, Any]]:
+    snapshot = record.get("state_snapshot", {})
+    pieces = snapshot.get("pieces", []) if isinstance(snapshot, dict) else []
+    return pieces if isinstance(pieces, list) else []
+
+
+def _detect_added_piece(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    decision_x: float,
+    next_type: int,
+) -> tuple[dict[str, Any] | None, str]:
+    """Find the piece a drop added, or say why it cannot be identified."""
+    before_ids = {p.get("id") for p in before}
+    added = [p for p in after if p.get("id") not in before_ids]
+    if not added:
+        return None, "no_added_piece"
+    typed = [p for p in added if int(p.get("type", 0) or 0) == next_type]
+    if not typed:
+        # The dropped type is absent from the additions: the piece merged
+        # away on contact (or a chain reaction retyped everything).  The
+        # landing position of a piece that no longer exists is undefined.
+        return None, "merged_on_contact"
+    pool = typed
+    best = min(
+        pool,
+        key=lambda p: abs(_num(p.get("x")) - decision_x),
+    )
+    if len(pool) > 1:
+        close = [
+            p for p in pool
+            if abs(abs(_num(p.get("x")) - decision_x) - abs(_num(best.get("x")) - decision_x)) < 1e-9
+        ]
+        if len(close) > 1:
+            return None, "ambiguous_added_piece"
+    return best, "ok"
+
+
+def _iter_records(paths: Iterable[Path]) -> Iterable[dict[str, Any]]:
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict):
+                        yield record
+        except OSError as exc:
+            print(f"warning: cannot read {path}: {exc}", file=sys.stderr)
+
+
+def pair_drops(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair each decision record with the next same-match board snapshot.
+
+    A new match starts when ``turn`` decreases or a ``match_end`` record
+    appears; pairs never cross that boundary.
+    """
+    out: list[dict[str, Any]] = []
+    prev: dict[str, Any] | None = None
+    for record in records:
+        if record.get("record_kind") == "match_end":
+            prev = None
+            continue
+        turn = record.get("turn")
+        if prev is not None:
+            prev_turn = prev.get("turn")
+            same_match = (
+                isinstance(turn, int)
+                and isinstance(prev_turn, int)
+                and turn > prev_turn
+            )
+            if same_match:
+                out.append({"decision": prev, "after": record})
+            # A turn reset ends the match; the previous decision's landing
+            # is still observable only if this record continues the match.
+        prev = record
+    return out
+
+
+def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
+    samples: list[dict[str, Any]] = []
+    skipped: dict[str, int] = {}
+    for pair in pair_drops(records):
+        decision, after = pair["decision"], pair["after"]
+        pred = decision.get("decision_top_y_after_drop")
+        decision_x = decision.get("decision_x")
+        next_type = int(decision.get("next_type", 0) or 0)
+        if pred is None or decision_x is None or not next_type:
+            skipped["missing_prediction"] = skipped.get("missing_prediction", 0) + 1
+            continue
+        piece, status = _detect_added_piece(
+            _pieces(decision), _pieces(after), _num(decision_x), next_type,
+        )
+        if piece is None:
+            skipped[status] = skipped.get(status, 0) + 1
+            continue
+        ptype = int(piece.get("type", 0) or 0)
+        collider_r = TYPE_RADII.get(ptype, 0.5)
+        y = _num(piece.get("y"))
+        predicted = _num(pred)
+        risk_predicted = decision.get("decision_risk_top_y_after_drop")
+        samples.append({
+            "turn": decision.get("turn"),
+            "type": ptype,
+            "decision_x": _num(decision_x),
+            "predicted_top": predicted,
+            "residual_collider": round(y + collider_r - predicted, 4),
+            "residual_bbox": round(y + _num(piece.get("r"), collider_r) - predicted, 4),
+            "residual_risk_collider": (
+                round(y + collider_r - _num(risk_predicted), 4)
+                if risk_predicted is not None
+                else None
+            ),
+        })
+
+    def stats(values: list[float]) -> dict[str, Any]:
+        if not values:
+            return {"n": 0}
+        ordered = sorted(values)
+        p = lambda q: ordered[min(len(ordered) - 1, int(q * len(ordered)))]
+        return {
+            "n": len(values),
+            "mean": round(statistics.fmean(values), 4),
+            "median": round(statistics.median(values), 4),
+            "p90": round(p(0.9), 4),
+            "p99": round(p(0.99), 4),
+            "max": round(ordered[-1], 4),
+            "min": round(ordered[0], 4),
+        }
+
+    by_type: dict[str, Any] = {}
+    types = sorted({s["type"] for s in samples})
+    for t in types:
+        subset = [s for s in samples if s["type"] == t]
+        by_type[str(t)] = {
+            "collider": stats([s["residual_collider"] for s in subset]),
+            "bbox": stats([s["residual_bbox"] for s in subset]),
+        }
+
+    return {
+        "overall": {
+            "collider": stats([s["residual_collider"] for s in samples]),
+            "bbox": stats([s["residual_bbox"] for s in samples]),
+            "risk_collider": stats([
+                s["residual_risk_collider"] for s in samples
+                if s["residual_risk_collider"] is not None
+            ]),
+        },
+        "by_type": by_type,
+        "skipped": skipped,
+        "pairs": len(samples) + sum(skipped.values()),
+        "noise_notes": [
+            "snapshot x/y rounded to 2 decimals (±0.005 noise)",
+            "pieces may still drift slightly before the next record",
+            "immediate-merge drops are excluded (landing undefined)",
+        ],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "history",
+        nargs="*",
+        type=Path,
+        default=[DEFAULT_HISTORY],
+        help="game history jsonl file(s) (default: %(default)s)",
+    )
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    records = list(_iter_records(args.history))
+    result = measure(records)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    overall = result["overall"]
+    for key in ("collider", "bbox", "risk_collider"):
+        s = overall[key]
+        if s.get("n"):
+            print(
+                f"{key}: n={s['n']} mean={s['mean']} median={s['median']} "
+                f"p90={s['p90']} p99={s['p99']} max={s['max']}"
+            )
+    if result["by_type"]:
+        print("by type (collider residual):")
+        for t, entry in result["by_type"].items():
+            s = entry["collider"]
+            if s.get("n"):
+                print(f"  type {t}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
+    if result["skipped"]:
+        print("skipped:", ", ".join(f"{k}={v}" for k, v in sorted(result["skipped"].items())))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
