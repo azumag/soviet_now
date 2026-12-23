@@ -1,0 +1,124 @@
+"""Tests for analyze_landing_residuals."""
+
+from __future__ import annotations
+
+import analyze_landing_residuals as alr
+
+
+def _piece(pid, ptype, x, y, r=None):
+    row = {"id": pid, "type": ptype, "x": x, "y": y}
+    if r is not None:
+        row["r"] = r
+    return row
+
+
+def _record(turn, pieces, decision_x=None, next_type=None, pred=None, risk=None):
+    record = {"turn": turn, "state_snapshot": {"pieces": pieces}}
+    if decision_x is not None:
+        record["decision_x"] = decision_x
+    if next_type is not None:
+        record["next_type"] = next_type
+    if pred is not None:
+        record["decision_top_y_after_drop"] = pred
+    if risk is not None:
+        record["decision_risk_top_y_after_drop"] = risk
+    return record
+
+
+def test_simple_drop_residual_collider_and_bbox():
+    # type 1 collider radius 0.207; piece bbox r is larger by design.
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=2.0, risk=2.5)
+    added = _piece(10, 1, 0.5, 1.5, r=0.25)
+    after = _record(2, [added])
+    result = alr.measure([decision, after])
+    stats = result["overall"]["collider"]
+    assert stats["n"] == 1
+    # actual collider top = 1.5 + 0.207 = 1.707 → residual -0.293
+    assert stats["mean"] == round(1.5 + 0.207 - 2.0, 4)
+    # bbox top = 1.5 + 0.25 = 1.75 → residual -0.25
+    assert result["overall"]["bbox"]["mean"] == round(1.5 + 0.25 - 2.0, 4)
+    assert result["overall"]["risk_collider"]["mean"] == round(1.5 + 0.207 - 2.5, 4)
+    assert result["skipped"] == {}
+
+
+def test_merge_on_contact_is_skipped():
+    decision = _record(1, [_piece(1, 2, 0.0, 1.0)], decision_x=0.0, next_type=2, pred=2.0)
+    # The added piece is type 3 (the merge result), not the dropped type 2.
+    after = _record(2, [_piece(1, 2, 0.0, 1.0), _piece(5, 3, 0.0, 1.3)])
+    result = alr.measure([decision, after])
+    assert result["overall"]["collider"]["n"] == 0
+    assert result["skipped"].get("merged_on_contact") == 1
+
+
+def test_no_added_piece_is_skipped():
+    decision = _record(1, [_piece(1, 2, 0.0, 1.0)], decision_x=0.0, next_type=2, pred=2.0)
+    after = _record(2, [_piece(1, 2, 0.0, 1.0)])
+    result = alr.measure([decision, after])
+    assert result["skipped"].get("no_added_piece") == 1
+
+
+def test_missing_prediction_is_skipped():
+    decision = _record(1, [], decision_x=0.0, next_type=2)
+    after = _record(2, [_piece(5, 2, 0.0, 1.0)])
+    result = alr.measure([decision, after])
+    assert result["skipped"].get("missing_prediction") == 1
+
+
+def test_match_boundary_turn_reset_blocks_pairing():
+    # Turn decreasing means a new match: the decision at turn 5 must not pair
+    # with the first record of the next match.
+    decision = _record(5, [], decision_x=0.0, next_type=1, pred=2.0)
+    next_match_first = _record(1, [_piece(9, 1, 0.0, 1.0)])
+    result = alr.measure([decision, next_match_first])
+    assert result["overall"]["collider"]["n"] == 0
+
+
+def test_match_end_record_blocks_pairing():
+    decision = _record(5, [], decision_x=0.0, next_type=1, pred=2.0)
+    end = {"record_kind": "match_end", "turn": 6, "state_snapshot": {"pieces": [_piece(9, 1, 0.0, 1.0)]}}
+    result = alr.measure([decision, end])
+    assert result["overall"]["collider"]["n"] == 0
+
+
+def test_within_match_pairing_uses_next_record():
+    first = _record(1, [], decision_x=0.0, next_type=1, pred=-4.5)
+    second = _record(2, [_piece(1, 1, 0.0, -4.79)], decision_x=0.3, next_type=2, pred=2.0)
+    third = _record(3, [_piece(1, 1, 0.0, -4.79), _piece(2, 2, 0.3, 1.5, r=0.3)])
+    result = alr.measure([first, second, third])
+    assert result["overall"]["collider"]["n"] == 2
+
+
+def test_by_type_breakdown_groups_per_type():
+    d1 = _record(1, [], decision_x=0.0, next_type=1, pred=2.0)
+    r2 = _record(2, [_piece(1, 1, 0.0, 1.5)], decision_x=0.0, next_type=2, pred=2.0)
+    r3 = _record(3, [_piece(1, 1, 0.0, 1.5), _piece(2, 2, 0.0, 1.0)])
+    result = alr.measure([d1, r2, r3])
+    assert result["by_type"]["1"]["collider"]["n"] == 1
+    assert result["by_type"]["2"]["collider"]["n"] == 1
+
+
+def test_ambiguous_same_distance_additions_skipped():
+    decision = _record(1, [], decision_x=0.0, next_type=1, pred=2.0)
+    # Two same-type pieces equidistant from decision_x: cannot tell which was dropped.
+    after = _record(2, [_piece(1, 1, -0.5, 1.0), _piece(2, 1, 0.5, 1.2)])
+    result = alr.measure([decision, after])
+    assert result["skipped"].get("ambiguous_added_piece") == 1
+
+
+def test_stats_shape_for_distribution():
+    records = []
+    pieces: list[dict] = []
+    for i in range(1, 12):
+        pass
+    # Build a small chain of 10 drops with constant landing error +0.1.
+    records.append(_record(1, [], decision_x=0.0, next_type=1, pred=1.0))
+    board: list[dict] = []
+    for turn in range(2, 12):
+        newp = _piece(turn, 1, 0.0, 1.0 - 0.207 + 0.1)  # collider top = pred + 0.1
+        board = board + [newp]
+        records.append(_record(turn, list(board), decision_x=0.0, next_type=1, pred=1.0))
+    result = alr.measure(records)
+    s = result["overall"]["collider"]
+    assert s["n"] == 10
+    assert abs(s["median"] - 0.1) < 1e-3
+    assert abs(s["mean"] - 0.1) < 1e-3
