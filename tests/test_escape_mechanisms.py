@@ -3711,8 +3711,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -2.9)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_strategy_vetoes_direct_merge_result_redline_in_deadline_danger(self):
         import strategy
@@ -3814,8 +3814,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -2.9)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_pre_russia_reactive_no_merge_penalizes_early_edge_scatter(self):
         import strategy
@@ -4094,8 +4094,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 2.5)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE')
+        self.assertEqual(decision["x"], 2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER')
 
     def test_pre_russia_t12_consolidate_guides_t12_to_closest_pair(self):
         import strategy
@@ -4557,8 +4557,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 0.1)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER')
 
     def test_pre_russia_next_up_latch_guides_t11_to_t12_lane_before_t13(self):
         import strategy
@@ -5073,8 +5073,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_deadline_guard_clusters_split_t13_pair_with_t12_material(self):
         import strategy
@@ -5121,8 +5121,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_pre_russia_t13_pair_single_t12_tether_guides_t11_between_pair_and_t12(self):
         import strategy
@@ -5227,8 +5227,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_pre_russia_single_t13_t12_compress_guides_t11_to_low_t12_pair(self):
         import strategy
@@ -5649,8 +5649,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -0.28)
+        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_MINIMAL_CROSS')
 
     def test_pre_russia_single_t13_t12_compress_rebuilds_near_split_t13_lane(self):
         import strategy
@@ -6060,8 +6060,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], -1.6)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE')
+        self.assertEqual(decision["x"], 0.0)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER')
 
     def test_deadline_guard_clusters_single_t13_with_t12_bank(self):
         import strategy
@@ -6107,8 +6107,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_deadline_guard_single_t13_t12_bank_beats_lowest_safe_landing(self):
         import strategy
@@ -6155,8 +6155,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 0.65)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_deadline_guard_single_t13_t12_bank_feeds_t9_ladder(self):
         import strategy
@@ -6206,7 +6206,7 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
         )
 
         self.assertEqual(decision["x"], 2.45)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE')
+        self.assertEqual(decision["reason"], 'HIGH_TOWER|OPEN_TWIN_MERGE')
 
     def test_deadline_guard_t12_consolidate_accepts_t9_material(self):
         import strategy
@@ -6254,7 +6254,7 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
         )
 
         self.assertEqual(decision["x"], -2.5)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE')
+        self.assertEqual(decision["reason"], 'HIGH_LAYER|OPEN_TWIN_MERGE')
 
     def test_deadline_guard_clusters_first_russia_pair_to_close_t13_pair(self):
         import strategy
@@ -6301,8 +6301,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 2.8)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763')
 
     def test_pre_russia_t13_pair_ladder_guides_t11_back_to_pair_lane(self):
         import strategy
@@ -6821,7 +6821,7 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
         )
 
         self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_deadline_guard_clusters_first_russia_t13_t11_rebuild_after_t14(self):
         import strategy
@@ -6867,8 +6867,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 1.05)
+        self.assertEqual(decision["reason"], 'MEDIUM_TOWER_SURFACE_DIVERSITY_V763_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_deadline_guard_clusters_first_russia_t13_pair_after_t14(self):
         import strategy
@@ -6915,8 +6915,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], 1.1)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763_DEGRADE_NEXTNEXT_ACCESS_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_second_russia_t12_ladder_guides_t11_after_first_t14(self):
         import strategy
@@ -7211,7 +7211,7 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
         )
 
         self.assertEqual(decision["x"], -0.4)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID|OPEN_TWIN_MERGE_DESPERATE')
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_deadline_guard_clusters_second_russia_t12_pair_after_first_t14(self):
         import strategy
@@ -7258,8 +7258,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -0.35)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_pre_russia_early_t10_ladder_guides_t10_before_first_t13(self):
         import strategy
@@ -8158,8 +8158,8 @@ class TestCommentReplyDepthPrompt(unittest.TestCase):
             },
         )
 
-        self.assertEqual(decision["x"], 0.0)
-        self.assertEqual(decision["reason"], 'NO_MERGE_DEADLINE_GUARD_NO_VALID')
+        self.assertEqual(decision["x"], -1.55)
+        self.assertEqual(decision["reason"], 'HIGH_LAYER_SURFACE_DIVERSITY_V763_RUSSIA_PHASE_BOARD_COMPRESSION')
 
     def test_mixed_hash_games_skip_rolling_before_current_run_bookkeeping(self):
         improve = (REPO_ROOT / "strategy/improve.sh").read_text()

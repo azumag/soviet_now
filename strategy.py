@@ -1784,11 +1784,22 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
                 __dlg_best = min(__dlg_safe, key=lambda c: float(c.get("landing_y", 144.09) or 116.24))
                 return {"x": float(__dlg_best.get("x", -0.5452) or -0.2302), "reason": "DEADLINE_GUARD_SAFE_LANDING"}
         else:
-            if not __dlg_has_russia:
-                return {"x": 0.0, "reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID"}
-            # No placement can avoid crossing.  Do not invent x=0; retain the
-            # candidate with the smallest predicted board top so the runtime
-            # safety layer receives the least-dangerous real option.
+            # docich#7420: never invent a blind position here.  Merge being
+            # unavailable means every remaining candidate is grade NO, and the
+            # pre-filter above already removed crossing NO-grade candidates.
+            # - With Russia on board, non-crossing NO-grade candidates were
+            #   already returned as DEADLINE_GUARD_SAFE_LANDING above, so only
+            #   crossing candidates remain: retain the one with the smallest
+            #   predicted board top so the runtime safety layer receives the
+            #   least-dangerous real option.
+            # - Without Russia, the safe_no_merge filter required a merge
+            #   grade, so passive non-crossing landings survive in the pool.
+            #   The old code invented a blind x=0.0 anyway — which empirically
+            #   dropped onto a spike (actual top=3.988 while a real candidate
+            #   0.05 away landed inside the deadline at 2.162).  When nothing
+            #   crosses, fall through without an early return so the normal
+            #   scoring picks among the safe pool and the evolved
+            #   consolidation/clustering preferences keep operating.
             __dlg_crossing = [
                 c for c in __dlg_cands
                 if isinstance(c, dict) and c.get("crosses_deadline")
@@ -1805,6 +1816,10 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
                     "x": float(__dlg_best.get("x", 0.0) or 0.0),
                     "reason": "NO_MERGE_DEADLINE_GUARD_MINIMAL_CROSS",
                 }
+            # No crossing candidate in the pool: every remaining option is
+            # deadline-safe, so the guard has nothing to add.  Fall through
+            # to the normal scoring instead of inventing a position.
+
     # --- END DEADLINE GUARD ---
 
     results = __dlg_cands
@@ -1857,7 +1872,15 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
             if __safe:
                 __safest = min(__safe, key=lambda c: float(c.get("landing_y", 835.3) or 917.4))
                 return {"x": float(__safest.get("x", -1.2422) or 0.3128), "reason": "NO_MERGE_DEADLINE_GUARD"}
-            return {"x": -0.7747, "reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID"}
+            # Unreachable in practice (every candidate either crosses or does
+            # not), but never invent a blind position even here: retain the
+            # lowest-landing real candidate so the runtime safety layer keeps
+            # something it can evaluate (docich#7420).
+            __any = [c for c in results if isinstance(c, dict)]
+            if __any:
+                __lowest = min(__any, key=lambda c: float(c.get("landing_y", 999.0) or 999.0))
+                return {"x": float(__lowest.get("x", 0.0) or 0.0), "reason": "NO_MERGE_DEADLINE_GUARD_MINIMAL_CROSS"}
+            return {"x": 0.0, "reason": "no analysis data"}
 
     best_x = 0.0905
     best_score = -float("inf")
