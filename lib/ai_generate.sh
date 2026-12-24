@@ -617,7 +617,7 @@ _ai_generation_queue_enter() {
 	local stale_sec="${AI_GENERATION_QUEUE_STALE_SEC:-900}"
 	local max_wait_sec
 	max_wait_sec=$(_ai_generation_queue_max_wait_sec "$label")
-	local waited=0 token now mt age owner_summary="" owner_pid="${AI_GENERATION_QUEUE_OWNER_PID:-${BASHPID:-$$}}" reap_reason=""
+	local waited=0 token now mt age owner_summary="" owner_pid="${AI_GENERATION_QUEUE_OWNER_PID:-${BASHPID:-$$}}" existing_owner_pid="" reap_reason=""
 	lock_dir=$(_ai_generation_queue_lock_dir "$label")
 
 	case "$wait_sec" in
@@ -651,7 +651,7 @@ _ai_generation_queue_enter() {
 			return 0
 		fi
 
-		owner_pid=$(sed -n 's/^pid=//p' "$lock_dir/owner" 2>/dev/null | head -n 1)
+		existing_owner_pid=$(sed -n 's/^pid=//p' "$lock_dir/owner" 2>/dev/null | head -n 1)
 		owner_summary=$(tr '\n' ' ' <"$lock_dir/owner" 2>/dev/null | sed 's/[[:space:]]\+/ /g')
 		now=$(date +%s)
 		mt=$(stat -f %m "$lock_dir" 2>/dev/null) \
@@ -659,11 +659,11 @@ _ai_generation_queue_enter() {
 			|| mt="$now"
 		age=$((now - mt))
 		reap_reason=""
-		case "$owner_pid" in
+		case "$existing_owner_pid" in
 		'' | *[!0-9]*) ;;
 		*)
-			if ! kill -0 "$owner_pid" 2>/dev/null; then
-				reap_reason="dead generation lock owner cleared (pid=${owner_pid})"
+			if ! kill -0 "$existing_owner_pid" 2>/dev/null; then
+				reap_reason="dead generation lock owner cleared (pid=${existing_owner_pid})"
 			fi
 			;;
 		esac

@@ -73,6 +73,40 @@ if [ -n "$stats_file" ]; then
 fi
 
 rm -rf "$AI_GENERATION_QUEUE_LOCK_DIR"
+mkdir -p "$AI_GENERATION_QUEUE_LOCK_DIR"
+printf 'token=dead-holder\npid=999999999\nlabel=RADIO:dead-holder\n' >"$AI_GENERATION_QUEUE_LOCK_DIR/owner"
+(
+	if _ai_generation_queue_enter "RADIO:reowned-after-dead" >/dev/null 2>&1; then
+		reowned_token="$AI_GENERATION_QUEUE_LAST_TOKEN"
+		sleep 1
+		_ai_generation_queue_leave "$reowned_token" "RADIO:reowned-after-dead" >/dev/null 2>&1 || true
+	fi
+) &
+reowned_pid=$!
+new_owner_pid=""
+for _ in $(seq 1 100); do
+	new_owner_pid=$(sed -n 's/^pid=//p' "$AI_GENERATION_QUEUE_LOCK_DIR/owner" 2>/dev/null | head -n 1)
+	[ -n "$new_owner_pid" ] && [ "$new_owner_pid" != "999999999" ] && break
+	sleep 0.02
+done
+case "$new_owner_pid" in
+	'' | *[!0-9]* | 999999999)
+		printf 'not ok - dead-owner回収後のownerは新しいPIDを記録する\n'
+		fail=$((fail + 1))
+		;;
+	*)
+		if kill -0 "$new_owner_pid" 2>/dev/null; then
+			printf 'ok - dead-owner回収後のownerは新しい生存PIDを記録する\n'
+			ok=$((ok + 1))
+		else
+			printf 'not ok - dead-owner回収後のownerは新しい生存PIDを記録する\n'
+			fail=$((fail + 1))
+		fi
+		;;
+esac
+wait "$reowned_pid" 2>/dev/null || true
+
+rm -rf "$AI_GENERATION_QUEUE_LOCK_DIR"
 RADIO_GENERATION_ID=rg111-222-333 _ai_generation_queue_enter "RADIO:success" >/dev/null 2>&1
 success_rc=$?
 token="$AI_GENERATION_QUEUE_LAST_TOKEN"
