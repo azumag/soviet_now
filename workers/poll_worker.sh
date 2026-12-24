@@ -14,7 +14,8 @@ PID_FILE="tmp/state/${WORKER_NAME}.pid"
 PAUSE_FILE="tmp/state/${WORKER_NAME}.paused"
 STATE_FILE="${TWITCH_POLL_STATE_FILE:-tmp/state/current_poll.json}"
 SCHEDULE_FILE="${TWITCH_POLL_SCHEDULE_FILE:-tmp/state/poll_schedule.json}"
-HISTORY_FILE="${TWITCH_POLL_HISTORY_FILE:-tmp/history/polls.jsonl}"
+# config.sh の HISTORY_FILE (ゲーム履歴) と同名にすると、reload のたびに保存先を奪われる。
+POLL_HISTORY_FILE="${TWITCH_POLL_HISTORY_FILE:-tmp/history/polls.jsonl}"
 PLAN_FILE="${TWITCH_POLL_PLAN_FILE:-tmp/state/corner_poll_plan.json}"
 POLL_INTERVAL="${TWITCH_POLL_WORKER_INTERVAL:-10}"
 _STOPPED=0
@@ -57,7 +58,7 @@ if [ -f "$PID_FILE" ]; then
 	if _pid_alive "$old_pid"; then _log "ERROR: 既に起動中 (PID=$old_pid)"; exit 1; fi
 	rm -f "$PID_FILE"
 fi
-mkdir -p "$(dirname "$PID_FILE")" "$(dirname "$HISTORY_FILE")"
+mkdir -p "$(dirname "$PID_FILE")" "$(dirname "$POLL_HISTORY_FILE")"
 echo $$ >"$PID_FILE"
 
 _json_ok() {
@@ -342,7 +343,7 @@ _deliver_ready_commentary() {
 	choice_values=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("choice_values",[]),ensure_ascii=False))' "$STATE_FILE" 2>/dev/null || echo "[]")
 	enqueue_chat_message "アンケート結果：${commentary}" "polls" 5 || return 1
 	enqueue_audio_text "$commentary" "polls" || return 1
-	python3 - "$HISTORY_FILE" "$final_poll" "$commentary" "$poll_kind" "$plan_sequence" "$choice_values" <<'PY'
+	python3 - "$POLL_HISTORY_FILE" "$final_poll" "$commentary" "$poll_kind" "$plan_sequence" "$choice_values" <<'PY'
 import json, sys, time
 path, poll_raw, commentary, kind, sequence_raw, values_raw = sys.argv[1:7]
 try:
