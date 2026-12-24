@@ -10,6 +10,7 @@ ON では全経路が遮断されて監査イベントが残ることを確認�
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -69,6 +70,31 @@ class TestControl(unittest.TestCase):
         y = YieldEnv(self)
         proc = run(["./broadcast_yield_control.sh", "status"], env_extra=y.env())
         self.assertIn("inactive", proc.stdout)
+
+    def test_pytest_cannot_change_the_production_yield(self):
+        """2026-12-24: 本番 VM 上の pytest が配信中の yield を解除した。"""
+        with tempfile.TemporaryDirectory() as raw:
+            root = os.path.realpath(raw)
+            os.makedirs(os.path.join(root, "lib"))
+            os.makedirs(os.path.join(root, "tmp", "state"))
+            for name in ("broadcast_yield_control.sh", "lib/broadcast_yield.sh"):
+                shutil.copy(os.path.join(REPO, name), os.path.join(root, name))
+            state = os.path.join(root, "tmp", "state", "broadcast_yield.json")
+            with open(state, "w", encoding="utf-8") as fh:
+                fh.write('{"active": true}')
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("BROADCAST_YIELD_STATE_FILE", "PYTEST_CURRENT_TEST")}
+            env["SOREN_PROD_ROOT"] = root
+            command = ["bash", os.path.join(root, "broadcast_yield_control.sh"), "deactivate"]
+            refused = subprocess.run(
+                command, env={**env, "PYTEST_CURRENT_TEST": "x (call)"},
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(refused.returncode, 3, refused.stderr)
+            self.assertTrue(os.path.exists(state))
+            allowed = subprocess.run(
+                command, env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertFalse(os.path.exists(state))
 
     def test_activate_deactivate_roundtrip(self):
         y = YieldEnv(self)
