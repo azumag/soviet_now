@@ -135,6 +135,7 @@ export function simulateDrop(pieces, piece, x, columns = []) {
       type, r, x: mergedX,
       y: landingAt(board, { r }, mergedX, columns),
       confidence: Math.min(certainty(placed), certainty(target.p)),
+      typeConfidence: Math.min(typeCertainty(placed), typeCertainty(target.p)),
     };
     peak = Math.max(peak, placed.y + r);
     merges++;

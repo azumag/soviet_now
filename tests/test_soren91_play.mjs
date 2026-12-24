@@ -74,6 +74,16 @@ test('radius-only type uncertainty blocks merge prediction but preserves geometr
   const certainRadiusEstimate = piece(1, 0, -4.793, { typeEvidence: 'radius-only', typeConfidence: 0.9 });
   assert.equal(simulateDrop([certainRadiusEstimate], piece(1), 0).merges, 1);
 });
+test('promoted pieces retain type evidence through a chain merge', () => {
+  const typed = (type, x = 0, y = -5 + TYPE_RADII[type]) => piece(type, x, y, {
+    confidence: 0.45, typeConfidence: 0.8, typeEvidence: 'radius-only',
+  });
+  const r = simulateDrop([typed(1), typed(2, TYPE_RADII[2] * 2)], typed(1), 0);
+  assert.equal(r.merges, 2);
+  assert.equal(r.placed.type, 3);
+  assert.equal(r.placed.typeConfidence, 0.8);
+});
+
 test('terminal type 15 never creates type 16 or disappears', () => {
   const r = simulateDrop([piece(15)], piece(15), 0); assert.equal(r.merges, 0); assert.equal(r.pieces.length, 2);
 });
@@ -112,6 +122,46 @@ test('retained replay: unsupported high cursor observations do not fabricate dea
   assert.equal(d.diagnostics.ignoredUnsupportedHigh, 1, JSON.stringify(d));
   assert.equal(d.diagnostics.risk, 0, JSON.stringify(d));
   assert.ok(d.diagnostics.merges >= 1, JSON.stringify(d));
+});
+
+test('retained replay: chain-aware merged futures keep type evidence', () => {
+  const recordedPiece = (type, x, y, r, confidence, typeConfidence) => ({
+    type, x, y, r, confidence, measuredRadius: r,
+    typeEvidence: type ? 'radius-only' : 'untyped-silhouette', typeConfidence,
+  });
+  const previewPiece = (type, confidence) => ({
+    type, r: { 5: 0.414, 6: 0.47, 7: 0.559, 8: 0.66 }[type],
+    confidence, fallback: false, recognitionSource: 'flag-template',
+  });
+  const columns = Array.from({ length: 28 }, (_, i) => ({
+    left: -3.5 + i * 0.25,
+    right: -3.25 + i * 0.25,
+    top: -3.968888888888889,
+  }));
+  const ps = [
+    recordedPiece(13, -0.1, -2.01, 1.207, 0.7302176545014881, 0.7507602771346215),
+    recordedPiece(8, 3.03, -2.79, 0.66, 0.83696761981184, 0.8302539694118788),
+    recordedPiece(7, -0.18, -0.34, 0.559, 0.45, 0.7336038019229313),
+    recordedPiece(4, -2.91, -1.16, 0.38, 0.8377049810600639, 0.8176446870001681),
+    recordedPiece(3, 0.72, -0.76, 0.316, 0.7932308492164997, 0.6703507886598091),
+    recordedPiece(2, -0.81, -0.52, 0.259, 0.45, 0.6301243678358727),
+    recordedPiece(2, -1.9, -1.97, 0.259, 0.45, 0.6301243678358727),
+    recordedPiece(1, -2.47, -1.31, 0.207, 0.8379958163551432, 0.7920087746625276),
+    recordedPiece(1, 1.31, -1.1, 0.207, 0.8220420369940992, 0.7149373767830879),
+    recordedPiece(0, -1.54, -3.24, 1.1500682910662055, 0.45, 0),
+    recordedPiece(0, 2.04, -2.65, 1.1669765054034837, 0.45, 0),
+  ];
+  const current = previewPiece(5, 0.8);
+  const d = decide(board(ps, current, {
+    nextPieces: [current, previewPiece(7, 0.78), previewPiece(8, 0.79)],
+    hold: previewPiece(6, 0.83),
+    holdKnownEmpty: false,
+    canHold: true,
+    garbage: { ratio: 0.07737127371273712, height: -3.968888888888889, gauge: 0, columns },
+  }));
+  assert.equal(d.x, 3, JSON.stringify(d));
+  assert.equal(d.hold, false);
+  assert.equal(d.diagnostics.risk, 0, JSON.stringify(d));
 });
 
 test('physically supported high stack remains deadline-dangerous', () => {
