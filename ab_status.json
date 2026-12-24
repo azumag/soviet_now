@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-24T12:40:57",
- "observed_epoch": 1798083657,
+ "observed_at": "2026-12-24T12:40:58",
+ "observed_epoch": 1798083658,
  "active": false,
  "aborted": false,
  "candidate_pending": true,
