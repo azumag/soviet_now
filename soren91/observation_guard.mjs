@@ -667,6 +667,12 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && previewType(next) != null
       && pendingDrop.previousCurrent != null
       && previewType(next) !== pendingDrop.previousCurrent;
+    const postDropQueueTailAdvanced = !!pendingDrop && postDropBoundary
+      && postDropQueueTailEvidence(pendingDrop.previousQueue, detectedQueue);
+    const postDropQueueAdvanced = postDropQueueTailAdvanced
+      && previewType(detectedQueue[0]) != null
+      && previewType(pendingDrop.previousQueue?.[1]) != null
+      && previewType(detectedQueue[0]) === previewType(pendingDrop.previousQueue[1]);
     const sameTypePostDropAccepted = !!pendingDrop && postDropBoundary
       && previewType(next) != null
       && previewType(next) === pendingDrop.previousCurrent
@@ -674,7 +680,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && (
         (Number.isInteger(pendingDrop.previousPiecesLength)
           && state.pieces.length !== pendingDrop.previousPiecesLength)
-        || postDropQueueTailEvidence(pendingDrop.previousQueue, detectedQueue)
+        || postDropQueueTailAdvanced
       );
 
     // Do not mistake the expected PRE-drop -> POST-drop board delta for ongoing
@@ -687,7 +693,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       && !sameTypeVerticalMotion
       && !boardStable
       && (
-        ((currentChanged || postDropCurrentChanged || sameTypePostDropAccepted)
+        ((currentChanged || postDropCurrentChanged || postDropQueueAdvanced || sameTypePostDropAccepted)
           && postDropElapsedMs >= singleFrameAdvanceMs())
         || postDropElapsedMs >= postDropBoardAdvanceMs()
       );
