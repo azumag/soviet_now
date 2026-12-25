@@ -1067,7 +1067,6 @@ def motion_risk_mode():
 # 静止盤面では margin はゼロなので既存の挙動・終盤のレーン選択を一切変えず、
 # v729 の過剰フラグ化 (全レーン crossing → DEADLINE_FALLBACK 嵐) は構造的に再発しない。
 MOTION_RISK_SPEED_COEF = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_SPEED_COEF", "0.2") or 0.2)
-MOTION_RISK_AWAKE_BASE = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_AWAKE_BASE", "0.1") or 0.1)
 MOTION_RISK_CAP = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_CAP", "0.4") or 0.4)
 
 
@@ -1075,12 +1074,18 @@ def motion_uncertainty_margin(drop_x, drop_horiz, pieces):
     """Landing-lane-local motion uncertainty margin for the risk envelope.
 
     Considers pieces whose horizontal extent overlaps the dropped piece at drop_x
-    and returns a bounded margin derived from their speed/awake state.  Pieces
+    and returns a bounded margin derived from their measured speed.  Pieces
     without motion fields (fixtures, older snapshots) contribute nothing, so the
     margin is zero on any board recorded before velocity projection existed.
+
+    The margin is purely speed-driven: whether Unity puts bodies to sleep at all
+    is engine configuration we cannot observe from here, so ``awake`` without
+    motion is not evidence of instability (a speed-zero awake piece would
+    otherwise inflate every ordinary post-settle drop — settle detection ignores
+    awake counts and is speed-only).  A body moving at speed is necessarily
+    awake, so speed alone already captures every genuinely moving support.
     """
     best_speed = 0.0
-    any_awake = False
     for p in pieces:
         if not isinstance(p, dict):
             continue
@@ -1088,18 +1093,15 @@ def motion_uncertainty_margin(drop_x, drop_horiz, pieces):
             speed = math.sqrt(float(p.get("vx", 0) or 0) ** 2 + float(p.get("vy", 0) or 0) ** 2)
         except (TypeError, ValueError):
             continue
-        awake = bool(p.get("awake"))
-        if speed < 0.05 and not awake:
+        if speed < 0.05:
             continue
         p_horiz = float(p.get("r", 0.5) or 0.5)
         if abs(float(p.get("x", 0.0) or 0.0) - drop_x) >= drop_horiz + p_horiz + 0.3:
             continue
-        any_awake = any_awake or awake
         best_speed = max(best_speed, speed)
-    if not any_awake and best_speed < 0.05:
+    if best_speed < 0.05:
         return 0.0
-    margin = (MOTION_RISK_AWAKE_BASE if any_awake else 0.0) + MOTION_RISK_SPEED_COEF * best_speed
-    return min(MOTION_RISK_CAP, margin)
+    return min(MOTION_RISK_CAP, MOTION_RISK_SPEED_COEF * best_speed)
 
 
 def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=None):
@@ -1154,8 +1156,19 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         edge_occlusion = get_edge_occlusion_landing_info(
             x, next_r, pieces, deadline_eff_radii, next_type
         )
+        # 幅のあるピースは壁際で静止可能な中心 x まで押し戻される
+        # (get_deadline_landing_y 内のクランプと同じ幾何)。動きの不確実性は
+        # 投下 x ではなく実際に着地するクランプ後の x のレーンで評価しないと、
+        # 壁レーンで着地先の動くピースを見落とす。
+        _motion_horiz = _type_deadline_extents(next_type, next_r, deadline_eff_radii)["horiz"]
+        _motion_wall_lo = WALL_LEFT + _motion_horiz
+        _motion_wall_hi = WALL_RIGHT - _motion_horiz
+        if _motion_wall_lo <= _motion_wall_hi:
+            _motion_eval_x = min(max(x, _motion_wall_lo), _motion_wall_hi)
+        else:
+            _motion_eval_x = x
         _motion_margin = (
-            motion_uncertainty_margin(x, _type_deadline_extents(next_type, next_r, deadline_eff_radii)["horiz"], pieces)
+            motion_uncertainty_margin(_motion_eval_x, _motion_horiz, pieces)
             if motion_risk_mode()
             else 0.0
         )
