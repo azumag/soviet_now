@@ -1052,6 +1052,56 @@ def has_horizontal_obstruction(from_x, from_y, from_r, target, pieces, deadline_
     return False
 
 
+def motion_risk_mode():
+    """ANALYZE_BOARD_MOTION_RISK: 1=motion-aware risk inflation (default), 0=off."""
+    raw = str(os.environ.get("ANALYZE_BOARD_MOTION_RISK", "1") or "").strip().lower()
+    if raw in ("0", "false", "off", "no"):
+        return 0
+    return 1
+
+
+# 着地レーン近傍のピースが動いているとき、静的スナップショット前提の着地予測は
+# 無効になる (docich#7420 のインシデントクラス: mid-motion 盤面への投下で多点支持・
+# 連鎖変位が起き、実測は予測を +0.3〜+0.77 上回った)。動的物理を解くことはできないが、
+# 「このレーンの予測は不確実」という honesty を risk envelope へ入れることはできる。
+# 静止盤面では margin はゼロなので既存の挙動・終盤のレーン選択を一切変えず、
+# v729 の過剰フラグ化 (全レーン crossing → DEADLINE_FALLBACK 嵐) は構造的に再発しない。
+MOTION_RISK_SPEED_COEF = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_SPEED_COEF", "0.2") or 0.2)
+MOTION_RISK_AWAKE_BASE = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_AWAKE_BASE", "0.1") or 0.1)
+MOTION_RISK_CAP = float(os.environ.get("ANALYZE_BOARD_MOTION_RISK_CAP", "0.4") or 0.4)
+
+
+def motion_uncertainty_margin(drop_x, drop_horiz, pieces):
+    """Landing-lane-local motion uncertainty margin for the risk envelope.
+
+    Considers pieces whose horizontal extent overlaps the dropped piece at drop_x
+    and returns a bounded margin derived from their speed/awake state.  Pieces
+    without motion fields (fixtures, older snapshots) contribute nothing, so the
+    margin is zero on any board recorded before velocity projection existed.
+    """
+    best_speed = 0.0
+    any_awake = False
+    for p in pieces:
+        if not isinstance(p, dict):
+            continue
+        try:
+            speed = math.sqrt(float(p.get("vx", 0) or 0) ** 2 + float(p.get("vy", 0) or 0) ** 2)
+        except (TypeError, ValueError):
+            continue
+        awake = bool(p.get("awake"))
+        if speed < 0.05 and not awake:
+            continue
+        p_horiz = float(p.get("r", 0.5) or 0.5)
+        if abs(float(p.get("x", 0.0) or 0.0) - drop_x) >= drop_horiz + p_horiz + 0.3:
+            continue
+        any_awake = any_awake or awake
+        best_speed = max(best_speed, speed)
+    if not any_awake and best_speed < 0.05:
+        return 0.0
+    margin = (MOTION_RISK_AWAKE_BASE if any_awake else 0.0) + MOTION_RISK_SPEED_COEF * best_speed
+    return min(MOTION_RISK_CAP, margin)
+
+
 def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=None):
     """全サンプルXについて着地Y・併合可否を計算。
     物理挙動（ドリフト・爆発衝撃波）を考慮した拡張版。
@@ -1103,6 +1153,11 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         ly_poly = get_deadline_landing_y(x, next_r, pieces, deadline_eff_radii, next_type)
         edge_occlusion = get_edge_occlusion_landing_info(
             x, next_r, pieces, deadline_eff_radii, next_type
+        )
+        _motion_margin = (
+            motion_uncertainty_margin(x, _type_deadline_extents(next_type, next_r, deadline_eff_radii)["horiz"], pieces)
+            if motion_risk_mode()
+            else 0.0
         )
 
         # ポリゴン形状によるドリフト推定
@@ -1273,6 +1328,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
             edge_occlusion_top_after_drop
             if edge_occlusion_top_after_drop is not None
             else top_after_drop,
+            top_after_drop + _motion_margin,
         )
         # v729 NOTE: 較正値は min(legacy, ·) で旧式を上限とするため、旧式より高い値は決して出ない
         # (299,798 候補で 0 件)。下の「過剰フラグ化 → DEADLINE_FALLBACK 嵐」は構造的に再発しない。
@@ -1356,6 +1412,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                     "wall_rotation_risk": wall_rotation_risk,
                     "wall_clearance": round(wall_clearance, 3),
                     "risk_top_y_after_drop": round(risk_top_after_drop, 3),
+                    "motion_uncertainty_margin": round(_motion_margin, 3),
                     "edge_occlusion_applied": bool(edge_occlusion.get("applied")),
                     "edge_occlusion_support_hit_id": edge_occlusion.get("support_hit_id"),
                     "edge_occlusion_hit_id": edge_occlusion.get("hit_id"),
