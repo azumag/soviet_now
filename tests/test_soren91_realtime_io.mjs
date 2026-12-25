@@ -317,9 +317,9 @@ const loopSource = extract('gameLoop', '/**\n * HOLD').replaceAll('import.meta.u
 async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDrops = 2, pieces = [],
   observation = null, diagnosticsEnabled = false, env = null, calibration: cal = calibration,
   blockedReason = 'unknown-current', blockedState = 'DROP', source = loopSource,
-  blockedLossOverlay = false, connectionErrorAt = null } = {}) {
+  blockedLossOverlay = false, connectionErrorAt = null, blockedNext = false } = {}) {
   let now = 0, shots = 0, drops = 0, holds = 0, decisions = 0, recoveries = 0;
-  const dropTimes = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
+  const dropTimes = [], dropOptions = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
   const context = {
     join, HISTORY_DIR: 'history', SCREENSHOT_DIR: 'screens', SCREENSHOT_EXTENSION: 'png',
     DROP_COOLDOWN_MS: 1200, DROP_OBSERVATION_DELAY_MS: 800, POLL_INTERVAL_MS: 200, HOLD_ESCAPE_X: 0,
@@ -350,6 +350,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
       analyzeScreenshot: async () => ({ state: shots <= blocked
         ? (typeof blockedState === 'function' ? blockedState(shots) : blockedState) : 'MOVE',
         pieces, confidence: 1,
+        next: shots <= blocked && blockedNext ? { type: 1, confidence: 0.9 } : null,
         lossOverlay: shots <= blocked
           && (typeof blockedLossOverlay === 'function' ? blockedLossOverlay(shots) : Boolean(blockedLossOverlay)),
         currentDetection: shots <= blocked ? 'missing-current' : 'detected-current',
@@ -358,12 +359,12 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
     }),
     loadStrategy: async () => ({ decide: () => ({ x: 0, reason: 'test', hold: hold && decisions++ === 0 }) }),
     executeHold: async () => { holds++; now += 300; },
-    executeDrop: async () => { now += 200; drops++; dropTimes.push(now); },
+    executeDrop: async (...args) => { now += 200; drops++; dropTimes.push(now); dropOptions.push(args[4]); },
     sleep: async ms => { now += ms; },
   };
   const loop = vm.runInNewContext(`(${source})`, context);
   await loop({}, cal, 1);
-  return { now, shots, drops, holds, recoveries, dropTimes, writes, comments, diagnosticCalls, logs };
+  return { now, shots, drops, holds, recoveries, dropTimes, dropOptions, writes, comments, diagnosticCalls, logs };
 }
 test('persistent unknown-current DROP frames probe and recover from a connection error', async () => {
   // The dialog leaves the analyzer reporting DROP with reason=unknown-current,
@@ -430,6 +431,23 @@ test('a persistent recognition hold gets one bounded fallback drop instead of ho
   // diagnosed without the rejected frame.
   assert.ok(s.logs.some(line => line.includes('detection=missing-current')));
 });
+test('bounded escape drops opt into unstable post-drop boundaries while ordinary drops do not', async () => {
+  const recognition = await simulateLoop({ blocked: 100, maxDrops: 1,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(recognition.dropOptions.length, 1);
+  assert.equal(recognition.dropOptions[0]?.allowUnstableDropBoundary, true);
+
+  const boardMoving = await simulateLoop({ blocked: 100, maxDrops: 1, blockedReason: 'board-moving',
+    blockedNext: true, observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(boardMoving.dropOptions.length, 1);
+  assert.equal(boardMoving.dropOptions[0]?.allowUnstableDropBoundary, true);
+
+  const ordinary = await simulateLoop({ maxDrops: 1,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(ordinary.dropOptions.length, 1);
+  assert.equal(ordinary.dropOptions[0], undefined);
+});
+
 test('the recognition-hold escape is bounded and kill-switchable', async () => {
   const disabled = await simulateLoop({ blocked: 100, maxDrops: 4,
     observation: stalledFrame, calibration: validCalibration(),
@@ -530,6 +548,26 @@ test('real drop arms the post-drop observation boundary only after the click is 
     },
   }, 0, calibration, { width: 800, height: 450 });
   assert.deepEqual(events, ['move', 'click', 'mark']);
+});
+
+test('real drop forwards allowUnstableDropBoundary to the post-drop guard only when requested', async () => {
+  const marks = [];
+  const fn = vm.runInNewContext(`(${extract('executeDrop', '/**\n * ラウンド終了処理')})`, {
+    loadModule: async () => ({ dropXToPixel: () => 400 }),
+    canvasIO: { frameBox: () => G },
+    inputCanvasBox: async () => G,
+    process: { env: {} },
+    sleep: async () => {},
+    markObservationDropSent: (...args) => { marks.push(args); },
+  });
+  const page = { mouse: { move: async () => {}, click: async () => {} } };
+  const frame = { width: 800, height: 450 };
+  await fn(page, 0, calibration, frame);
+  await fn(page, 0, calibration, frame, { allowUnstableDropBoundary: true });
+  assert.equal(marks.length, 2);
+  assert.equal(typeof marks[0][1], 'number');
+  assert.equal(marks[0][2].allowUnstable, false);
+  assert.equal(marks[1][2].allowUnstable, true);
 });
 
 test('input freshness uses adaptive capture budget unless an operator overrides it', async () => {

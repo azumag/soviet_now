@@ -98,6 +98,22 @@ test('a sent drop can use a settled first post-drop board delta instead of a sec
   assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
 }));
 
+test('markDropSent arms an unstable frame-valid boundary only when explicitly allowed', () => {
+  const unstable = () => observation([null, 2, 3], 0);
+
+  const allowed = calibration();
+  assert.equal(gateObservation(unstable(), allowed, 1000).perception.stableFrames, 1);
+  assert.equal(markDropSent(allowed, 1500, { allowUnstable: true }), true);
+
+  const defaulted = calibration();
+  assert.equal(gateObservation(unstable(), defaulted, 1000).perception.stableFrames, 1);
+  assert.equal(markDropSent(defaulted, 1500), false);
+
+  const invalid = calibration();
+  gateObservation(observation([null, 2, 3], 0, { mergeFlash: true }), invalid, 1000);
+  assert.equal(markDropSent(invalid, 1500, { allowUnstable: true }), false);
+});
+
 test('a merge-flash frame cannot use the bounded post-drop fast path', () => withRemoteCadence(() => {
   const cal = calibration();
   assertBlocked(gateObservation(observation([1, 1, 1], 0), cal, 1000), 'confirm-frame');
@@ -132,6 +148,19 @@ test('an unrecognised first post-drop frame still reaches the advance path on th
   // on settle + confirmation (which cost ~2.4s per drop on the remote cadence).
   const advanced = gateObservation(observation([4, 5, 6], 1,
     { pieces: board([[1, 1, -3.0], [2, 0, -4]]) }), cal, 4900);
+  assert.equal(advanced.state, 'MOVE');
+  assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
+}));
+
+test('an escape-armed unstable boundary reaches the bounded post-drop advance path', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(observation([null, 2, 3], 0, { pieces: board([[2, 0, -4]]) }), cal, 1000);
+  assert.equal(markDropSent(cal, 1500, { allowUnstable: true }), true);
+  const missed = gateObservation(observation([null, 3, 4], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.4]]) }), cal, 2700);
+  assertBlocked(missed, 'unknown-current');
+  const advanced = gateObservation(observation([4, 5, 6], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.0]]) }), cal, 4600);
   assert.equal(advanced.state, 'MOVE');
   assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
 }));

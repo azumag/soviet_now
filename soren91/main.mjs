@@ -2045,7 +2045,8 @@ async function gameLoop(page, calibration, gameNumber) {
           const escapeDecision = decide({ ...boardState, canHold: false });
           const escapeX = Number.isFinite(escapeDecision?.x) ? escapeDecision.x : HOLD_ESCAPE_X;
           console.log(`[game] Board-moving escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> strategy drop x=${escapeX}`);
-          await latency.measure('input', () => executeDrop(page, escapeX, calibration, observation));
+          await latency.measure('input', () => executeDrop(page, escapeX, calibration, observation,
+            { allowUnstableDropBoundary: true }));
           boardMovingEscape.noteDrop();
           holdEscape.noteDrop();
           holdUsedThisTurn = false;
@@ -2065,7 +2066,8 @@ async function gameLoop(page, calibration, gameNumber) {
         }
         if (holdReason === 'unknown-current' && escapeFrameHealthy && !lossOverlay && escapeDue) {
           console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
-          await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation));
+          await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation,
+            { allowUnstableDropBoundary: true }));
           holdUsedThisTurn = false;
           lastDropTime = performance.now();
           latency.dropSent();
@@ -2265,7 +2267,7 @@ async function executeHold(page, calibration, frame = null, safeGameX = null) {
  * ドロップ操作を実行
  * ゲームX座標をピクセル座標に変換し、キャンバス上でクリック
  */
-async function executeDrop(page, gameX, calibration, frame = null) {
+async function executeDrop(page, gameX, calibration, frame = null, options = {}) {
   const { dropXToPixel } = await loadModule('./calibration.mjs');
   const pixelX = dropXToPixel(gameX, calibration);
 
@@ -2294,7 +2296,9 @@ async function executeDrop(page, gameX, calibration, frame = null) {
   await page.mouse.click(clickX, clickY);
   // Arm exactly one post-drop observation boundary. The guard only uses this
   // after an actual sent click; failed validation/aiming can never create it.
-  markObservationDropSent(calibration);
+  markObservationDropSent(calibration, Date.now(), {
+    allowUnstable: options.allowUnstableDropBoundary === true,
+  });
 }
 
 /**
