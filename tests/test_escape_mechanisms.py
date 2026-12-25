@@ -9779,6 +9779,19 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         """#867 A層: 別xの監視見積が実topより低くても締切超なら inappropriate にしない。"""
         import deadline_misplacement_monitor as monitor
 
+        # 幾何整列 (graze + 壁クランプ、docich#7420 系) で密 grid の較正が崩れるため
+        # 組み直す: 全体を y=2.9 の高い列で塞ぎ、x=-1.3/-0.9/-0.5 に y=2.3 の
+        # ポケットを掘る。ポケット直上のレーンは実 top (4.0) より低いが締切は超える
+        # 「lower-only」になり、締切内レーンは存在しない。
+        pieces = [
+            {"id": i + 1, "type": 4, "x": x, "y": 2.9, "r": 0.5}
+            for i, x in enumerate((-3.0, -2.2, 0.2, 1.0, 1.8, 2.6))
+        ]
+        pieces += [
+            {"id": 21, "type": 4, "x": -1.3, "y": 2.3, "r": 0.5},
+            {"id": 22, "type": 4, "x": -0.9, "y": 2.3, "r": 0.5},
+            {"id": 23, "type": 4, "x": -0.5, "y": 2.3, "r": 0.5},
+        ]
         prev = {
             "turn": 83,
             "score": 900,
@@ -9786,24 +9799,13 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
             "decision_x": 0.0,
             "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
             "next_type": 5,
-            "state_snapshot": {
-                "pieces": [
-                    {
-                        "id": i + 1,
-                        "type": 4,
-                        "x": round(-3.0 + i * 0.4, 1),
-                        "y": 2.2 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 2.8,
-                        "r": 0.4,
-                    }
-                    for i in range(16)
-                ]
-            },
+            "state_snapshot": {"pieces": pieces},
         }
         curr = {
             "turn": 84,
             "state_snapshot": {
-                "pieces": prev["state_snapshot"]["pieces"] + [
-                    {"id": 99, "type": 5, "x": 0.0, "y": 3.1, "r": 0.4},
+                "pieces": pieces + [
+                    {"id": 99, "type": 5, "x": 0.0, "y": 3.5, "r": 0.5},
                 ]
             },
         }
@@ -9815,7 +9817,8 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         self.assertFalse(event["has_lower_alternative"])
         self.assertIsNone(event["best_lower_alternative"])
         self.assertEqual(event["lower_candidate_count"], 0)
-        self.assertEqual(event["lower_only_candidate_count"], 1)
+        # 厳密な個数はスキャン grid 密度依存の偶発的な値なので 1 以上の不変量だけを固定する
+        self.assertGreaterEqual(event["lower_only_candidate_count"], 1)
 
     def test_deadline_monitor_flags_within_deadline_alternative_at_different_x(self):
         """#867 B層 大余白: 別xに締切内(監視見積)の代替があれば inappropriate。"""
@@ -9870,6 +9873,23 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         """#867 C層: 監視見積で締切内なのが選択xのみなら same-x 循環として除外。"""
         import deadline_misplacement_monitor as monitor
 
+        # 幾何整列 (graze マージン + 壁クランプ、docich#7420 系) で密 grid (間隔 0.4,
+        # contact ちょうど 0.8) はかすめ帯が全域へ効くナイフエッジになるため、
+        # 意図的なポケット構造へ組み直す: 選択 x=1.0 の真下にだけ低い支持ピースを置き、
+        # 両脇 ±1.33 (contact+graze の 1.3 をわずかに超える) に高い壁を立てると、
+        # 壁の graze が隣接レーンを全て締切超へ押し上げつつ x=1.0 ちょうどだけが
+        # 影響範囲外に残る。外側は y=2.9 の高い一列で全レーンを締切超に塞ぐ。
+        # 外側の高い一列 (間隔 0.8): ポケット窓 (-0.78, 2.78) の内側は置かない
+        pieces = [
+            {"id": i + 1, "type": 4, "x": x, "y": 2.9, "r": 0.5}
+            for i, x in enumerate((-3.0, -2.2, -1.4, 2.6))
+        ]
+        pieces += [
+            {"id": 11, "type": 4, "x": -0.33, "y": 2.9, "r": 0.5},  # 左の壁 (選択 x から dx=1.33)
+            {"id": 12, "type": 4, "x": 2.33, "y": 2.9, "r": 0.5},  # 右の壁
+            {"id": 13, "type": 4, "x": 1.0, "y": 1.8, "r": 0.5},  # 選択 x 真下の低い支持ピース
+        ]
+
         prev = {
             "turn": 90,
             "score": 950,
@@ -9877,24 +9897,13 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
             "decision_x": 1.0,
             "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
             "next_type": 5,
-            "state_snapshot": {
-                "pieces": [
-                    {
-                        "id": i + 1,
-                        "type": 4,
-                        "x": round(-3.0 + i * 0.4, 1),
-                        "y": 2.1 if round(-3.0 + i * 0.4, 1) in (0.6, 1.0, 1.4) else 2.9,
-                        "r": 0.4,
-                    }
-                    for i in range(16)
-                ]
-            },
+            "state_snapshot": {"pieces": pieces},
         }
         curr = {
             "turn": 91,
             "state_snapshot": {
                 "pieces": prev["state_snapshot"]["pieces"] + [
-                    {"id": 99, "type": 5, "x": 1.0, "y": 3.5, "r": 0.4},
+                    {"id": 99, "type": 5, "x": 1.0, "y": 3.5, "r": 0.5},
                 ]
             },
         }
@@ -9955,6 +9964,20 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         """別xの併合機会(実topより低い)でも、締切内着地代替が無ければ inappropriate にしない。"""
         import deadline_misplacement_monitor as monitor
 
+        # 幾何整列 (graze + 壁クランプ、docich#7420 系) で密 grid の較正が崩れるため
+        # test_deadline_monitor_ignores_lower_alternative_still_over_deadline と同じ
+        # 盤面へ組み直し、ポケットのピースだけ同種 (type5) にする。ポケット直上の
+        # レーンでは同種ピースの近傍へ着地するため併合機会が見えるが、見積 top は
+        # 締切を超えるので telemetry に留まる。
+        pieces = [
+            {"id": i + 1, "type": 4, "x": x, "y": 2.9, "r": 0.5}
+            for i, x in enumerate((-3.0, -2.2, 0.2, 1.0, 1.8, 2.6))
+        ]
+        pieces += [
+            {"id": 21, "type": 5, "x": -1.3, "y": 2.3, "r": 0.5},
+            {"id": 22, "type": 5, "x": -0.9, "y": 2.3, "r": 0.5},
+            {"id": 23, "type": 5, "x": -0.5, "y": 2.3, "r": 0.5},
+        ]
         prev = {
             "turn": 85,
             "score": 910,
@@ -9962,24 +9985,13 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
             "decision_x": 0.0,
             "decision_reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
             "next_type": 5,
-            "state_snapshot": {
-                "pieces": [
-                    {
-                        "id": i + 1,
-                        "type": 5 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 4,
-                        "x": round(-3.0 + i * 0.4, 1),
-                        "y": 2.2 if round(-3.0 + i * 0.4, 1) in (-1.4, -1.0, -0.6) else 2.8,
-                        "r": 0.4,
-                    }
-                    for i in range(16)
-                ]
-            },
+            "state_snapshot": {"pieces": pieces},
         }
         curr = {
             "turn": 86,
             "state_snapshot": {
-                "pieces": prev["state_snapshot"]["pieces"] + [
-                    {"id": 99, "type": 5, "x": 0.0, "y": 3.1, "r": 0.4},
+                "pieces": pieces + [
+                    {"id": 99, "type": 5, "x": 0.0, "y": 3.5, "r": 0.5},
                 ]
             },
         }
@@ -10002,19 +10014,20 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
         """
         import deadline_misplacement_monitor as monitor
 
-        pieces = []
-        for i in range(16):
-            x = round(-3.0 + i * 0.4, 1)
-            if x in (0.6, 1.4):
-                continue  # ポケット内は空ける
-            if x in (0.2, 1.8):
-                # 選択x=1.0 から dx=0.8 (接触境界) の高い壁
-                pieces.append({"id": i + 1, "type": 4, "x": x, "y": 3.6, "r": 0.4})
-            elif x == 1.0:
-                # 選択x直上の同種ピース
-                pieces.append({"id": i + 1, "type": 5, "x": 1.0, "y": 2.4, "r": 0.4})
-            else:
-                pieces.append({"id": i + 1, "type": 4, "x": x, "y": 3.0, "r": 0.4})
+        # 幾何整列 (graze + 壁クランプ、docich#7420 系) で密 grid のナイフエッジが
+        # 崩れるためポケット構造へ組み直す: 選択 x=1.0 直上に同種ピース、両脇 ±1.33
+        # (contact+graze の 1.3 をわずかに超える) に高い壁を立て、壁の graze/接触弧が
+        # 隣接レーンの着地を標的ピースから遠い高さへ押し上げる (same-x 以外で併合
+        # ギャップが縮まらないことが本テストの前提)。外側は高い一列で塞ぐ。
+        pieces = [
+            {"id": i + 1, "type": 4, "x": x, "y": 3.0, "r": 0.5}
+            for i, x in enumerate((-3.0, -2.2, -1.4, 2.6))
+        ]
+        pieces += [
+            {"id": 10, "type": 4, "x": -0.33, "y": 3.6, "r": 0.5},  # 左の高い壁
+            {"id": 11, "type": 5, "x": 1.0, "y": 2.2, "r": 0.5},  # 選択x直上の同種ピース
+            {"id": 12, "type": 4, "x": 2.33, "y": 3.6, "r": 0.5},  # 右の高い壁
+        ]
         prev = {
             "turn": 95,
             "score": 980,
@@ -10028,7 +10041,7 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
             "turn": 96,
             "state_snapshot": {
                 "pieces": pieces + [
-                    {"id": 99, "type": 5, "x": 1.0, "y": 3.2, "r": 0.4},
+                    {"id": 99, "type": 5, "x": 1.0, "y": 3.2, "r": 0.5},
                 ]
             },
         }
@@ -10045,7 +10058,7 @@ class TestSovietObjectiveImproveInputs(unittest.TestCase):
 
         # _merge_alternative 自体で same-x 併合の有無を区別できることを確認:
         # 選択xを含む候補集合では same-x 併合が見え、除外済み候補では None になる
-        r = 0.4
+        r = 0.5
         candidates = [
             monitor._landing_at_x(pieces, x, r)
             for x in monitor._candidate_xs(prev["decision_x"], pieces)

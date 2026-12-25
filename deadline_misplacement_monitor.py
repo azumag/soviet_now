@@ -59,6 +59,52 @@ TYPE_RADII = {
     15: 1.600,
 }
 
+# strategy_runner の独立幾何モデル (docich#7420 系) と同じ物理拘束。
+# この monitor は analyze_board を呼ばない設計のため、Unity prefab の
+# コライダー半幅テーブルは analyze_board.UNITY_PREFAB_DEADLINE_RADII の
+# 独立コピーとして保持する (物理形状データであり解析モデルではない)。
+# 乖離検出は tests/test_escape_mechanisms.py の一貫性テストが守る。
+GRAZE_MARGIN_X = 0.30
+WALL_LEFT = -3.5
+WALL_RIGHT = 3.5
+PREFAB_HALF_WIDTHS = {
+    1: (0.208, 0.368),
+    2: (0.280, 0.362),
+    3: (0.358, 0.315),
+    4: (0.554, 0.371),
+    5: (0.477, 0.371),
+    6: (0.556, 0.442),
+    7: (0.530, 0.564),
+    8: (0.767, 0.604),
+    9: (1.045, 0.533),
+    10: (0.888, 0.572),
+    11: (1.390, 0.981),
+    12: (1.075, 0.873),
+    13: (1.342, 0.946),
+    14: (1.637, 0.807),
+    15: (2.243, 1.068),
+}
+
+
+def _oriented_xs(x: float, piece_type: int) -> list[float]:
+    """投下 x を向きごとの壁クランプに通した静止可能な中心 x の集合。
+
+    幅のあるピースは壁際の投下 x には物理的に静止できず、壁から半幅分だけ
+    内側へ押し戻される (strategy_runner._geometry_oriented_xs と同じ構造)。
+    テーブルに無い type はクランプなし。"""
+    halves = PREFAB_HALF_WIDTHS.get(int(piece_type or 0))
+    if not halves:
+        return [x]
+    xs = set()
+    for half in sorted({h for h in halves if h > 0}):
+        lo = WALL_LEFT + half
+        hi = WALL_RIGHT - half
+        if lo > hi:
+            xs.add(0.0)
+            continue
+        xs.add(min(max(x, lo), hi))
+    return sorted(xs)
+
 
 def _num(value: Any, default: float = 0.0) -> float:
     try:
@@ -103,24 +149,44 @@ def _new_piece(before: list[dict[str, Any]], after: list[dict[str, Any]], decisi
     )
 
 
-def _landing_at_x(pieces: list[dict[str, Any]], x: float, r: float) -> dict[str, Any]:
-    landing_y = FLOOR_Y + r
-    support_id = None
-    for p in pieces:
-        pr = _radius(p)
-        dx = abs(x - _num(p.get("x")))
-        contact = r + pr
-        if dx >= contact:
-            continue
-        y = _num(p.get("y")) + math.sqrt(max(contact * contact - dx * dx, 0.0))
-        if y > landing_y:
-            landing_y = y
-            support_id = p.get("id")
+def _landing_at_x(pieces: list[dict[str, Any]], x: float, r: float, piece_type: int = 0) -> dict[str, Any]:
+    """strategy_runner の独立幾何モデルと同じ拘束で着地高を推定する。
+
+    - かすめ接触 (dx が [contact, contact+GRAZE_MARGIN_X)) はマージン分だけ
+      内側へ転がった静止高を保守的な上限として使う (#1119 系)
+    - 幅のあるピースは壁際に静止できないため、向きごとの壁クランプを通した
+      x で評価し、保守的に高い方を採用する (docich#7420 turn64 系)
+    """
+    top_y = None
+    landing_y_best = None
+    support_id_best = None
+    for x_eff in _oriented_xs(x, piece_type):
+        landing_y = FLOOR_Y + r
+        support_id = None
+        for p in pieces:
+            pr = _radius(p)
+            dx = abs(x_eff - _num(p.get("x")))
+            contact = r + pr
+            if dx < contact:
+                dx_eff = dx
+            elif dx < contact + GRAZE_MARGIN_X:
+                dx_eff = dx - GRAZE_MARGIN_X
+            else:
+                continue
+            y = _num(p.get("y")) + math.sqrt(max(contact * contact - dx_eff * dx_eff, 0.0))
+            if y > landing_y:
+                landing_y = y
+                support_id = p.get("id")
+        oriented_top = landing_y + r
+        if top_y is None or oriented_top > top_y:
+            top_y = oriented_top
+            landing_y_best = landing_y
+            support_id_best = support_id
     return {
         "x": round(x, 3),
-        "landing_y": round(landing_y, 3),
-        "top_y": round(landing_y + r, 3),
-        "support_id": support_id,
+        "landing_y": round(landing_y_best, 3),
+        "top_y": round(top_y, 3),
+        "support_id": support_id_best,
     }
 
 
@@ -215,8 +281,8 @@ def evaluate_transition(prev: dict[str, Any], curr: dict[str, Any]) -> dict[str,
         return None
 
     r = _radius(placed, next_type)
-    candidates = [_landing_at_x(before, x, r) for x in _candidate_xs(decision_x, before)]
-    chosen_estimate = _landing_at_x(before, decision_x, r)
+    candidates = [_landing_at_x(before, x, r, next_type) for x in _candidate_xs(decision_x, before)]
+    chosen_estimate = _landing_at_x(before, decision_x, r, next_type)
     chosen_x = round(max(DROP_X_MIN, min(DROP_X_MAX, decision_x)), 3)
     alt_candidates = [c for c in candidates if _num(c.get("x")) != chosen_x]
     lower = [c for c in alt_candidates if _num(c.get("top_y")) <= DEADLINE_Y]

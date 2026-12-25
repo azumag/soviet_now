@@ -50,5 +50,27 @@ class TestDropSettleProjection(unittest.TestCase):
         self.assertIsNone(event.get("drop_settle"))
 
 
+
+
+class TestPrefabHalfWidthsConsistency(unittest.TestCase):
+    def test_prefab_half_widths_match_analyze_board(self):
+        """monitor は analyze_board を呼ばない設計のため prefab コライダー半幅を
+        独立コピーで保持する。Unity 側データが更新されたとき片方だけ変わると
+        監視見積が判断側の物理とずれるので、複写の一致をここで固定する。"""
+        import analyze_board
+        import deadline_misplacement_monitor as monitor
+
+        self.assertEqual(
+            sorted(monitor.PREFAB_HALF_WIDTHS),
+            sorted(analyze_board.UNITY_PREFAB_DEADLINE_RADII),
+        )
+        for piece_type, (horiz, vert) in monitor.PREFAB_HALF_WIDTHS.items():
+            info = analyze_board.UNITY_PREFAB_DEADLINE_RADII[piece_type]
+            self.assertAlmostEqual(info["horiz"], horiz, places=3, msg=f"type{piece_type} horiz")
+            self.assertAlmostEqual(
+                max(info["top"], info["bottom"]), vert, places=3, msg=f"type{piece_type} vert"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
