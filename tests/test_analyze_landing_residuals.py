@@ -122,3 +122,45 @@ def test_stats_shape_for_distribution():
     assert s["n"] == 10
     assert abs(s["median"] - 0.1) < 1e-3
     assert abs(s["mean"] - 0.1) < 1e-3
+
+
+def _record_with_settle(turn, pieces, decision_x, next_type, pred, fast_drop):
+    record = _record(turn, pieces, decision_x=decision_x, next_type=next_type, pred=pred)
+    record["settle"] = {"fast_drop": fast_drop}
+    return record
+
+
+def test_center_residual_uses_prefab_radius_not_collider():
+    # type 1: prefab top 0.368 vs collider 0.207.  A perfect center prediction
+    # must yield zero center residual even though the collider residual is -0.161.
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=1.5 + 0.368)
+    added = _piece(10, 1, 0.5, 1.5, r=0.25)
+    after = _record(2, [added])
+    result = alr.measure([decision, after])
+    center = result["overall"]["center"]
+    assert center["n"] == 1
+    assert abs(center["mean"]) < 1e-3
+    # The collider-basis value keeps its (instrument-artifact) offset for continuity.
+    assert abs(result["overall"]["collider"]["mean"] - (0.207 - 0.368)) < 1e-3
+
+
+def test_decomposition_bins_fast_drop_crowding_and_lane():
+    records = []
+    # crowded + fast_drop drop with -0.5 center error
+    crowded_board = [_piece(i, 1, 0.1 * i, 1.0) for i in range(35)]
+    records.append(_record_with_settle(1, crowded_board, 2.8, 1, 2.0 + 0.368 + 0.5, True))
+    after1 = _record(2, crowded_board + [_piece(999, 1, 2.8, 2.0, r=0.3)])
+    # sparse + normal drop with zero error
+    records.append(after1)
+    records.append(_record_with_settle(3, [], 0.5, 1, 1.5 + 0.368, False))
+    records.append(_record(4, [_piece(1000, 1, 0.5, 1.5, r=0.3)]))
+    result = alr.measure(records)
+    fd = result["by_fast_drop"]
+    assert fd["true"]["center"]["median"] == -0.5
+    assert fd["false"]["center"]["median"] == 0.0
+    crowd = result["by_crowding"]
+    assert crowd["crowded"]["center"]["n"] == 1
+    assert crowd["sparse"]["center"]["n"] == 1
+    lane = result["by_lane"]
+    assert lane["edge"]["center"]["median"] == -0.5  # |2.8| >= 2.5
+    assert lane["center"]["center"]["median"] == 0.0
