@@ -23,8 +23,8 @@ grep -q '^HISTORY_FILE=' eloop_lib.sh || { echo "not ok - config.sh の HISTORY_
 unset TWITCH_POLL_STATE_FILE TWITCH_POLL_HISTORY_FILE
 WORKER_NAME=poll_worker
 _log() { :; }
-enqueue_chat_message() { :; }
-enqueue_audio_text() { :; }
+enqueue_chat_message() { printf '%s\n' "$1" >>chat.log; }
+enqueue_audio_text() { printf '%s\n' "$1" >>audio.log; }
 _schedule_after() { :; }
 # shellcheck source=/dev/null
 . ./functions.sh
@@ -39,6 +39,9 @@ _RELOAD_REQUESTED=1
 _reload_runtime
 _deliver_ready_commentary || { echo "not ok - 結果の配信に失敗"; exit 1; }
 
+# 読み上げはチャット投稿のコメント読みに任せる。直接登録すると二度読まれる。
+[ ! -e audio.log ] || { echo "not ok - 結果を読み上げキューへ直接登録した"; exit 1; }
+[ "$(cat chat.log)" = "アンケート結果：「コーナーの間隔は？」結果です。" ] || { echo "not ok - 結果のチャット投稿が不正: $(cat chat.log)"; exit 1; }
 [ ! -e game_history/latest.jsonl ] || { echo "not ok - ゲーム履歴へ書き込んだ"; exit 1; }
 python3 - tmp/history/polls.jsonl <<'PY' || { echo "not ok - polls.jsonl の記録が不正"; exit 1; }
 import json, sys

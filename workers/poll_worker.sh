@@ -332,7 +332,7 @@ PY
 
 _deliver_ready_commentary() {
 	[ -f "$STATE_FILE" ] || return 1
-	local phase commentary final_poll
+	local phase commentary final_poll title
 	phase=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("phase",""))' "$STATE_FILE" 2>/dev/null || true)
 	[ "$phase" = "commentary_ready" ] || return 1
 	commentary=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("commentary",""))' "$STATE_FILE" 2>/dev/null || true)
@@ -341,8 +341,10 @@ _deliver_ready_commentary() {
 	poll_kind=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("poll_kind","casual"))' "$STATE_FILE" 2>/dev/null || echo casual)
 	plan_sequence=$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get("plan_sequence"); print("" if v is None else v)' "$STATE_FILE" 2>/dev/null || true)
 	choice_values=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("choice_values",[]),ensure_ascii=False))' "$STATE_FILE" 2>/dev/null || echo "[]")
-	enqueue_chat_message "アンケート結果：${commentary}" "polls" 5 || return 1
-	enqueue_audio_text "$commentary" "polls" || return 1
+	title=$(printf '%s' "$final_poll" | python3 -c 'import json,sys; print(" ".join(str((json.load(sys.stdin) or {}).get("title","")).split()))' 2>/dev/null || true)
+	# 読み上げはここで登録しない。チャット投稿がコメントとして拾われて読まれるため、
+	# 直接登録すると同じ結果を二度読む。質問文は、読み上げ側が話を広げる材料として添える。
+	enqueue_chat_message "アンケート結果：${title:+「${title}」}${commentary}" "polls" 5 || return 1
 	python3 - "$POLL_HISTORY_FILE" "$final_poll" "$commentary" "$poll_kind" "$plan_sequence" "$choice_values" <<'PY'
 import json, sys, time
 path, poll_raw, commentary, kind, sequence_raw, values_raw = sys.argv[1:7]

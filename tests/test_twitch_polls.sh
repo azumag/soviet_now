@@ -76,9 +76,11 @@ if grep -Fq 'TWITCH_POLL_DURATION_SEC="${TWITCH_POLL_DURATION_SEC:-1800}"' "$con
   ok "既定回答時間は30分で子プロセスへexport"; else not_ok "既定回答時間は30分で子プロセスへexport"; fi
 if grep -Fq 'corner_poll_plan.json' "$worker" && grep -Fq 'choice_values' "$worker"; then
   ok "poll planと結果metadataをworkerへ配線"; else not_ok "poll planと結果metadataをworkerへ配線"; fi
-for needle in 'ai_generate_list "RADIO_POLL_QUESTION"' 'ai_generate_list "RADIO_POLL_RESULT"' 'enqueue_chat_message "アンケート結果：${commentary}"' 'enqueue_audio_text "$commentary" "polls"' '手動または別プロセスのアンケートが進行中'; do
+for needle in 'ai_generate_list "RADIO_POLL_QUESTION"' 'ai_generate_list "RADIO_POLL_RESULT"' 'enqueue_chat_message "アンケート結果：${title:+「${title}」}${commentary}"' '手動または別プロセスのアンケートが進行中'; do
   if grep -Fq "$needle" "$worker"; then ok "worker wiring: $needle"; else not_ok "worker wiring: $needle"; fi
 done
+if grep -q 'enqueue_audio_text' "$worker"; then
+  not_ok "結果を直接読み上げない（コメント経由と二重になる）"; else ok "結果を直接読み上げない（コメント経由と二重になる）"; fi
 
 printf '1..%d\n' "$((pass + fail))"
 [ "$fail" -eq 0 ]
