@@ -851,6 +851,31 @@ _ab_repo_queue_discard_withdrawn() {
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
 	[ -f "$AB_STATE_FILE" ] && return 0
+	# rollback episode が予算超過（年齢/候補数）または既に非 active のまま待機中の
+	# 古い rollback 候補を抱え続けないよう、候補スロットを退避し active なら exhausted で閉じる。
+	if [ -f "$AB_CANDIDATE_DIR/meta.json" ] && [ -f "$AB_CANDIDATE_DIR/strategy.py" ] &&
+		{ [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; }; then
+		if command -v _rollback_episode_active >/dev/null 2>&1 && ! _rollback_episode_active; then
+			local _rb_archive_closed
+			mkdir -p "$AB_HISTORY_DIR" || true
+			_rb_archive_closed="$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)"
+			mv "$AB_CANDIDATE_DIR" "$_rb_archive_closed" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			log "[ROLLBACK-EPISODE] 終了済みepisodeの残留rollback候補を退避"
+		elif command -v _rollback_episode_exhausted_by_budget >/dev/null 2>&1 &&
+			command -v _rollback_episode_close >/dev/null 2>&1 &&
+			_rollback_episode_exhausted_by_budget; then
+			local _rb_root _rb_archive
+			_rb_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+			if command -v _rollback_episode_rebaseline_control >/dev/null 2>&1; then
+				_rollback_episode_rebaseline_control "$_rb_root" >/dev/null 2>&1 || true
+			fi
+			_rollback_episode_close "exhausted" "episode_budget_exhausted_pending_candidate" || true
+			mkdir -p "$AB_HISTORY_DIR" || true
+			_rb_archive="$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)"
+			mv "$AB_CANDIDATE_DIR" "$_rb_archive" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			log "[ROLLBACK-EPISODE] 待機中の期限切れrollback候補を退避 (${_rb_root:0:12}) → episode exhausted"
+		fi
+	fi
 	# rollback episode active時は、空いている candidate slotへ次のrollback候補を補充する。
 	# 改善候補が既に入っている場合は上書きせず、通常候補の実験を先に終える。
 	if command -v _rollback_episode_prepare_candidate >/dev/null 2>&1; then

@@ -8,6 +8,8 @@ on:
       - 'show_status.sh'
       - 'tools/ab_rejection_streak.py'
       - 'tests/test_wildcard_ab_yield_small_viewport.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tests/test_stagnation_pipeline_fixes.py'
       - '.github/workflows/wildcard-parallel.yml'
   push:
     branches: [main]
@@ -18,6 +20,8 @@ on:
       - 'show_status.sh'
       - 'tools/ab_rejection_streak.py'
       - 'tests/test_wildcard_ab_yield_small_viewport.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tests/test_stagnation_pipeline_fixes.py'
       - '.github/workflows/wildcard-parallel.yml'
 permissions:
   contents: read
@@ -30,4 +34,5 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest tests.test_wildcard_ab_yield_small_viewport
+      - run: python3 -m unittest tests.test_stagnation_pipeline_fixes
       - run: bash -n eloop_improve.sh strategy/improve.sh show_status.sh

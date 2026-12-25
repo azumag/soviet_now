@@ -28,6 +28,40 @@ raise SystemExit(0 if d.get("active") is True else 1)
 PY
 }
 
+_rollback_episode_exhausted_by_budget() {
+	local file max_candidates max_age
+	file=$(_rollback_episode_file)
+	[ -f "$file" ] || return 1
+	max_candidates="${ROLLBACK_EPISODE_MAX_CANDIDATES:-3}"
+	max_age="${ROLLBACK_EPISODE_MAX_AGE_SEC:-86400}"
+	python3 - "$file" "$max_candidates" "$max_age" <<'PY' >/dev/null 2>&1
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+try:
+    max_candidates = int(float(sys.argv[2]))
+except Exception:
+    max_candidates = 3
+try:
+    max_age = int(float(sys.argv[3]))
+except Exception:
+    max_age = 86400
+exhausted = False
+try:
+    started_at = int(d.get("started_at") or 0)
+except Exception:
+    started_at = 0
+if max_age > 0 and started_at > 0 and (int(time.time()) - started_at) > max_age:
+    exhausted = True
+eliminated = d.get("eliminated_hashes") or []
+if max_candidates > 0 and isinstance(eliminated, list) and len(eliminated) >= max_candidates:
+    exhausted = True
+raise SystemExit(0 if exhausted else 1)
+PY
+}
+
 _rollback_episode_get() {
 	local file
 	file=$(_rollback_episode_file)
@@ -256,6 +290,17 @@ _rollback_episode_prepare_candidate() {
 	if [ -n "$root" ] && [ "$root" != "$control" ]; then
 		_rollback_episode_close "aborted" "control_root_changed"
 		log "[ROLLBACK-EPISODE] control root changed (${control:0:12} -> ${root:0:12}) → episode abort"
+		return 1
+	fi
+	if _rollback_episode_exhausted_by_budget; then
+		if [ -n "$(_rollback_episode_get last_apply_rejected_hash)" ]; then
+			_rollback_episode_close "apply_blocked" "no_uneliminated_candidate_after_apply_rejection"
+			log "[ROLLBACK-EPISODE] apply拒否後の候補なし → anchorは変更せず運用復旧待ち"
+		else
+			_rollback_episode_rebaseline_control "$control" >/dev/null 2>&1 || true
+			_rollback_episode_close "exhausted" "episode_budget_exhausted"
+			log "[ROLLBACK-EPISODE] episode予算超過 → control=${control:0:12} を現行anchorとして維持"
+		fi
 		return 1
 	fi
 	# episode内排除はTTLに依存しない。TTL切れで候補選定へ残っていても、

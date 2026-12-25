@@ -39,6 +39,7 @@ from statistics import NormalDist
 
 
 DEAD_EVAL_THRESHOLD_DEFAULT = 3000
+SOVIET_BONUS = 1_000_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -87,16 +88,43 @@ def metrics(scores, w_p50=0.55, w_p25=0.30, w_lcb=0.15, lcb_z=1.28, min_games=0)
     n = len(xs)
     if n == 0 or n < min_games:
         return None
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in xs) / n
-        std = math.sqrt(var)
+    if any(x >= SOVIET_BONUS for x in xs):
+        base_xs = [
+            x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x
+            for x in xs
+        ]
+        p25 = quantile(base_xs, 0.25)
+        p50 = quantile(base_xs, 0.50)
+        mean = sum(base_xs) / n
+        if n > 1:
+            std_base = math.sqrt(sum((x - mean) ** 2 for x in base_xs) / n)
+        else:
+            std_base = 0.0
+        lcb_base = mean - lcb_z * (std_base / math.sqrt(n))
+        non_soviet = [x for x in xs if x < SOVIET_BONUS]
+        lcb = lcb_base
+        if non_soviet:
+            cap = max(non_soviet)
+            clamped_xs = [min(b, cap) for b in base_xs]
+            mean_c = sum(clamped_xs) / n
+            if n > 1:
+                std_c = math.sqrt(sum((x - mean_c) ** 2 for x in clamped_xs) / n)
+            else:
+                std_c = 0.0
+            lcb_clamped = mean_c - lcb_z * (std_c / math.sqrt(n))
+            lcb = max(lcb_base, lcb_clamped)
+        comp = w_p50 * p50 + w_p25 * p25 + w_lcb * lcb
     else:
-        std = 0.0
-    lcb = mean - lcb_z * (std / math.sqrt(n))
-    comp = w_p50 * p50 + w_p25 * p25 + w_lcb * lcb
+        mean = sum(xs) / n
+        p25 = quantile(xs, 0.25)
+        p50 = quantile(xs, 0.50)
+        if n > 1:
+            var = sum((x - mean) ** 2 for x in xs) / n
+            std = math.sqrt(var)
+        else:
+            std = 0.0
+        lcb = mean - lcb_z * (std / math.sqrt(n))
+        comp = w_p50 * p50 + w_p25 * p25 + w_lcb * lcb
     return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "mean": mean, "n": n}
 
 

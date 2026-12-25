@@ -21,6 +21,8 @@ on:
       - 'tests/test_objective_schema.py'
       - 'tests/test_objective_schema_ledger.sh'
       - 'tests/test_soviet_terminal_utility.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tests/test_stagnation_pipeline_fixes.py'
       - '.github/workflows/objective-schema.yml'
   push:
     branches: [main]
@@ -37,6 +39,8 @@ on:
       - 'tests/test_objective_schema.py'
       - 'tests/test_objective_schema_ledger.sh'
       - 'tests/test_soviet_terminal_utility.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tests/test_stagnation_pipeline_fixes.py'
       - '.github/workflows/objective-schema.yml'
 permissions:
   contents: read
@@ -58,6 +62,8 @@ jobs:
         run: bash tests/test_ab_ledger_fields.sh
       - name: shell syntax
         run: bash -n eloop.sh repair_current_run_from_history.sh strategy/ab_interleave.sh strategy/improve.sh strategy/regression.sh
+      - name: stagnation pipeline fixes
+        run: python3 -m unittest tests.test_stagnation_pipeline_fixes
       - name: ab_report / ab_decide import cleanly
         run: >-
           python3 -c "import sys; sys.path.insert(0, 'tools');
