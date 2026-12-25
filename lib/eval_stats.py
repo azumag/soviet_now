@@ -66,6 +66,59 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 
+def _soviet_base(x):
+    return x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x
+
+
+def _soviet_lcb_exact(xs, lcb_z=1.28):
+    """Exact monotone lower confidence bound for samples containing Soviet bonuses.
+
+    Computes max { lcb(y) : y_i = x_i for non-Soviet, 0 <= y_i <= base(x_i) for Soviet }.
+    Guarantees that replacing any score with a Soviet-founding game of equal or
+    higher base score (or raising a Soviet game's base score) can never decrease
+    the LCB or composite score, regardless of sample size n or Soviet count m.
+    """
+    n = len(xs)
+    if n <= 1:
+        return float(_soviet_base(xs[0]))
+    fixed = [float(x) for x in xs if x < SOVIET_BONUS]
+    caps = sorted(float(_soviet_base(x)) for x in xs if x >= SOVIET_BONUS)
+    k = lcb_z / math.sqrt(n)
+
+    def _lcb(arr):
+        m = sum(arr) / n
+        sd = math.sqrt(sum((v - m) ** 2 for v in arr) / n)
+        return m - k * sd
+
+    best = _lcb(fixed + caps)
+    s = len(caps)
+    start = 0 if fixed else 1
+    for split in range(start, s + 1):
+        part_fixed = fixed + caps[:split]
+        m_free = s - split
+        if m_free == 0:
+            val = _lcb(part_fixed)
+        else:
+            r = len(part_fixed)
+            mu_r = sum(part_fixed) / r
+            var_r = sum((v - mu_r) ** 2 for v in part_fixed) / r
+            denom = k * k * r - m_free
+            if denom > 0:
+                t = mu_r + math.sqrt(n * var_r / denom)
+                if split > 0 and t < caps[split - 1]:
+                    continue
+                if t > caps[split]:
+                    t = caps[split]
+                if t < 0.0:
+                    t = 0.0
+                val = _lcb(part_fixed + [t] * m_free)
+            else:
+                val = _lcb(part_fixed + [caps[split]] * m_free)
+        if val > best:
+            best = val
+    return best
+
+
 def metrics(scores, w_p50=0.55, w_p25=0.30, w_lcb=0.15, lcb_z=1.28, min_games=0):
     """Composite/percentile/lcb metrics for a list of scores.
 
@@ -89,30 +142,11 @@ def metrics(scores, w_p50=0.55, w_p25=0.30, w_lcb=0.15, lcb_z=1.28, min_games=0)
     if n == 0 or n < min_games:
         return None
     if any(x >= SOVIET_BONUS for x in xs):
-        base_xs = [
-            x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x
-            for x in xs
-        ]
+        base_xs = [_soviet_base(x) for x in xs]
         p25 = quantile(base_xs, 0.25)
         p50 = quantile(base_xs, 0.50)
         mean = sum(base_xs) / n
-        if n > 1:
-            std_base = math.sqrt(sum((x - mean) ** 2 for x in base_xs) / n)
-        else:
-            std_base = 0.0
-        lcb_base = mean - lcb_z * (std_base / math.sqrt(n))
-        non_soviet = [x for x in xs if x < SOVIET_BONUS]
-        lcb = lcb_base
-        if non_soviet:
-            cap = max(non_soviet)
-            clamped_xs = [min(b, cap) for b in base_xs]
-            mean_c = sum(clamped_xs) / n
-            if n > 1:
-                std_c = math.sqrt(sum((x - mean_c) ** 2 for x in clamped_xs) / n)
-            else:
-                std_c = 0.0
-            lcb_clamped = mean_c - lcb_z * (std_c / math.sqrt(n))
-            lcb = max(lcb_base, lcb_clamped)
+        lcb = _soviet_lcb_exact(xs, lcb_z=lcb_z)
         comp = w_p50 * p50 + w_p25 * p25 + w_lcb * lcb
     else:
         mean = sum(xs) / n

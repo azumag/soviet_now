@@ -388,45 +388,19 @@ def metrics(scores):
     vals = []
     for raw in scores or []:
         try:
-            vals.append(float(raw))
+            vals.append(int(float(raw)))
         except Exception:
             pass
     if not vals:
         return None
-    SOVIET_BONUS = 1_000_000_000
-    if any(x >= SOVIET_BONUS for x in vals):
-        base_xs = [x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x for x in vals]
-        n = len(vals)
-        mean = sum(base_xs) / n
-        if n > 1:
-            std_base = math.sqrt(sum((x - mean) ** 2 for x in base_xs) / n)
-        else:
-            std_base = 0.0
-        lcb_base = mean - 1.28 * (std_base / math.sqrt(n))
-        non_soviet = [x for x in vals if x < SOVIET_BONUS]
-        lcb = lcb_base
-        if non_soviet:
-            cap = max(non_soviet)
-            clamped_xs = [min(b, cap) for b in base_xs]
-            mean_c = sum(clamped_xs) / n
-            if n > 1:
-                std_c = math.sqrt(sum((x - mean_c) ** 2 for x in clamped_xs) / n)
-            else:
-                std_c = 0.0
-            lcb_clamped = mean_c - 1.28 * (std_c / math.sqrt(n))
-            lcb = max(lcb_base, lcb_clamped)
-        comp = 0.55 * quantile(base_xs, 0.50) + 0.30 * quantile(base_xs, 0.25) + 0.15 * lcb
-    else:
-        mean = sum(vals) / len(vals)
-        if len(vals) > 1:
-            var = sum((x - mean) ** 2 for x in vals) / len(vals)
-            lcb = mean - 1.28 * (math.sqrt(var) / math.sqrt(len(vals)))
-        else:
-            lcb = mean
-        comp = 0.55 * quantile(vals, 0.50) + 0.30 * quantile(vals, 0.25) + 0.15 * lcb
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(vals)
     return {
-        "n": len(vals),
-        "comp": comp,
+        "n": m["n"],
+        "comp": m["comp"],
     }
 
 def boolish(value, default=True):
@@ -3079,36 +3053,14 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def metrics(scores):
-    xs = [int(x) for x in scores]
-    if not xs:
+    if not scores:
         return None
-    n = len(xs)
-    SOVIET_BONUS = 1_000_000_000
-    if any(x >= SOVIET_BONUS for x in xs):
-        base_xs = [x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x for x in xs]
-        p25 = quantile(base_xs, 0.25)
-        p50 = quantile(base_xs, 0.50)
-        mean = sum(base_xs) / n
-        std_base = math.sqrt(sum((x - mean) ** 2 for x in base_xs) / n) if n > 1 else 0.0
-        lcb_base = mean - 1.28 * (std_base / math.sqrt(n))
-        non_soviet = [x for x in xs if x < SOVIET_BONUS]
-        lcb = lcb_base
-        if non_soviet:
-            cap = max(non_soviet)
-            clamped_xs = [min(b, cap) for b in base_xs]
-            mean_c = sum(clamped_xs) / n
-            std_c = math.sqrt(sum((x - mean_c) ** 2 for x in clamped_xs) / n) if n > 1 else 0.0
-            lcb_clamped = mean_c - 1.28 * (std_c / math.sqrt(n))
-            lcb = max(lcb_base, lcb_clamped)
-        comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    else:
-        mean = sum(xs) / n
-        p25 = quantile(xs, 0.25)
-        p50 = quantile(xs, 0.50)
-        std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-        lcb = mean - 1.28 * (std / math.sqrt(n))
-        comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 def key(m):
     if not m:
@@ -3594,13 +3546,12 @@ def comp(scores):
     xs = [as_int(x) for x in scores]
     if not xs:
         return 0.0
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    return 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return float(m["comp"]) if m else 0.0
 
 def row_comp(row):
     explicit = as_float(row.get("comp", 0.0), 0.0)
@@ -3963,33 +3914,12 @@ def metrics(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    SOVIET_BONUS = 1_000_000_000
-    if any(x >= SOVIET_BONUS for x in xs):
-        base_xs = [x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x for x in xs]
-        p25 = quantile(base_xs, 0.25)
-        p50 = quantile(base_xs, 0.50)
-        mean = sum(base_xs) / n
-        std_base = math.sqrt(sum((x - mean) ** 2 for x in base_xs) / n) if n > 1 else 0.0
-        lcb_base = mean - 1.28 * (std_base / math.sqrt(n))
-        non_soviet = [x for x in xs if x < SOVIET_BONUS]
-        lcb = lcb_base
-        if non_soviet:
-            cap = max(non_soviet)
-            clamped_xs = [min(b, cap) for b in base_xs]
-            mean_c = sum(clamped_xs) / n
-            std_c = math.sqrt(sum((x - mean_c) ** 2 for x in clamped_xs) / n) if n > 1 else 0.0
-            lcb_clamped = mean_c - 1.28 * (std_c / math.sqrt(n))
-            lcb = max(lcb_base, lcb_clamped)
-        comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    else:
-        mean = sum(xs) / n
-        p25 = quantile(xs, 0.25)
-        p50 = quantile(xs, 0.50)
-        std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-        lcb = mean - 1.28 * (std / math.sqrt(n))
-        comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "n": m["n"]}
 
 attempt = load(attempt_file, {})
 origin = load(origin_file, {})

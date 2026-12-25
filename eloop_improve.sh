@@ -2032,14 +2032,12 @@ def metrics(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 def boolish(value, default=True):
     if value is None:
@@ -2435,14 +2433,12 @@ def metrics_from_scores(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 origin = load(origin_file, {})
 rolling = load(rolling_file, {})
@@ -2616,6 +2612,60 @@ _resolve_host_path() {
 HOST_REJECTED_HASHES_FILE=$(_resolve_host_path "$REJECTED_HASHES_FILE")
 HOST_REJECTED_HASH_META_FILE=$(_resolve_host_path "$REJECTED_HASH_META_FILE")
 HOST_AB_REJECTED_FILE=$(_resolve_host_path "${AB_REJECTED_FILE:-${REJECTED_HASHES_FILE:-${TMP_STATE_DIR:-tmp/state}/rejected_hashes.txt}}")
+
+_check_staging_rejected_hash() {
+	local h="$1"
+	[ -n "$h" ] || return 1
+	# A/B 棄却ファイル (メタ無し legacy 行も含む) を、prune を伴う rollback 照合より先に読み取り専用で確認する。
+	if [ -n "${HOST_AB_REJECTED_FILE:-}" ] && [ -f "$HOST_AB_REJECTED_FILE" ] && grep -qxF "$h" "$HOST_AB_REJECTED_FILE" 2>/dev/null; then
+		return 0
+	fi
+	if [ -f "$HOST_REJECTED_HASHES_FILE" ] && REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$h"; then
+		return 0
+	fi
+	return 1
+}
+
+_SHADOW_GATE_MSG=""
+_run_shadow_diff_gate() {
+	local cand_file="$1"
+	_SHADOW_GATE_MSG=""
+	[ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] || return 0
+	[ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ] || return 0
+	local _shadow_hist_args=() _hf _hf_resolved _shadow_root_helpers _shadow_gate_out _rc=0
+	for _hf in $HISTORY_FILES; do
+		_hf_resolved="$_hf"
+		case "$_hf" in
+		/*) ;;
+		*)
+			if [ -f "$HOST_ROOT/$_hf" ]; then
+				_hf_resolved="$HOST_ROOT/$_hf"
+			fi
+			;;
+		esac
+		_shadow_hist_args+=("--history-file" "$_hf_resolved")
+	done
+	_shadow_root_helpers="${SANDBOX_HELPERS_BASELINE_DIR:-$PWD/strategy_helpers}"
+	if _shadow_gate_out=$(python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
+		--repo-root "$HOST_ROOT" \
+		--root-strategy "$PWD/strategy.py" \
+		--root-helpers "$_shadow_root_helpers" \
+		--cand-strategy "$PWD/$cand_file" \
+		--cand-helpers "$PWD/strategy_helpers" \
+		--min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
+		--limit "${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
+		--min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
+		--delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
+		--fallback-dir "$HOST_ROOT/game_history" \
+		"${_shadow_hist_args[@]}" 2>&1); then
+		_rc=0
+	else
+		_rc=$?
+	fi
+	_SHADOW_GATE_MSG=$(printf '%s\n' "$_shadow_gate_out" | grep -v '^[[:space:]]*$' | tail -n 1)
+	[ -n "$_SHADOW_GATE_MSG" ] || _SHADOW_GATE_MSG="shadow diff gate exited rc=$_rc"
+	return "$_rc"
+}
 
 improve_ok=false
 sandbox_ready=false
@@ -3967,12 +4017,8 @@ EOF
 			# 一方で実質無変更や文言だけの変更は探索を進めず、ここで再試行させる。
 			HASH_STAGING=$(python3 extract_decide_hash.py "$STAGING_FILE" 2>/dev/null || echo "")
 			_staging_rejected_hash=false
-			if [ -n "$HASH_STAGING" ]; then
-				if [ -f "$HOST_REJECTED_HASHES_FILE" ] && REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$HASH_STAGING"; then
-					_staging_rejected_hash=true
-				elif [ -n "${HOST_AB_REJECTED_FILE:-}" ] && [ -f "$HOST_AB_REJECTED_FILE" ] && grep -qxF "$HASH_STAGING" "$HOST_AB_REJECTED_FILE" 2>/dev/null; then
-					_staging_rejected_hash=true
-				fi
+			if _check_staging_rejected_hash "$HASH_STAGING"; then
+				_staging_rejected_hash=true
 			fi
 			if [ "$_staging_rejected_hash" = true ]; then
 				if [ "${IMPROVE_REJECT_REPEATED_HASH:-1}" = "1" ]; then
@@ -4053,41 +4099,14 @@ PY2
 			fi
 
 			if [ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] && [ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ]; then
-				_shadow_hist_args=()
-				for _hf in $HISTORY_FILES; do
-					_hf_resolved="$_hf"
-					case "$_hf" in
-					/*) ;;
-					*)
-						if [ -f "$HOST_ROOT/$_hf" ]; then
-							_hf_resolved="$HOST_ROOT/$_hf"
-						fi
-						;;
-					esac
-					_shadow_hist_args+=("--history-file" "$_hf_resolved")
-				done
-				_shadow_root_helpers="${SANDBOX_HELPERS_BASELINE_DIR:-$PWD/strategy_helpers}"
-				if _shadow_gate_out=$(python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
-					--repo-root "$HOST_ROOT" \
-					--root-strategy "$PWD/strategy.py" \
-					--root-helpers "$_shadow_root_helpers" \
-					--cand-strategy "$PWD/$STAGING_FILE" \
-					--cand-helpers "$PWD/strategy_helpers" \
-					--min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
-					--limit "${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
-					--min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
-					--delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
-					--fallback-dir "$HOST_ROOT/game_history" \
-					"${_shadow_hist_args[@]}" 2>&1); then
+				if _run_shadow_diff_gate "$STAGING_FILE"; then
 					_shadow_gate_rc=0
 				else
 					_shadow_gate_rc=$?
 				fi
 				if [ "$_shadow_gate_rc" -eq 2 ] || [ "$_shadow_gate_rc" -eq 3 ]; then
-					_shadow_gate_msg=$(printf '%s\n' "$_shadow_gate_out" | grep -v '^[[:space:]]*$' | tail -n 1)
-					[ -n "$_shadow_gate_msg" ] || _shadow_gate_msg="shadow diff gate failed (rc=$_shadow_gate_rc)"
-					log "[IMPROVE] shadow diff gate 不合格 (rc=$_shadow_gate_rc): $_shadow_gate_msg"
-					VALIDATE_ERROR="$_shadow_gate_msg"
+					log "[IMPROVE] shadow diff gate 不合格 (rc=$_shadow_gate_rc): $_SHADOW_GATE_MSG"
+					VALIDATE_ERROR="$_SHADOW_GATE_MSG"
 					_improve_note "validation failed (fresh ${fresh_retry}/${IMPROVE_MAX_RETRIES}, continue ${continue_retry}/${IMPROVE_CONTINUE_MAX}): ${VALIDATE_ERROR}"
 					if [ "$continue_retry" -lt "$IMPROVE_CONTINUE_MAX" ]; then
 						continue_retry=$((continue_retry + 1))
@@ -4098,11 +4117,11 @@ PY2
 					continue_retry=0
 					continue
 				elif [ "$_shadow_gate_rc" -ne 0 ]; then
-					log "[IMPROVE] shadow diff gate 実行不可 (rc=$_shadow_gate_rc) → 観測のみで継続"
+					log "[IMPROVE] shadow diff gate 実行不可 (rc=$_shadow_gate_rc) → 観測のみで継続: $_SHADOW_GATE_MSG"
 					_improve_note "validation observation: shadow diff gate unavailable (rc=$_shadow_gate_rc); apply continues"
 				else
-					log "[IMPROVE] shadow diff gate 通過: $_shadow_gate_out"
-					_improve_note "validation observation: shadow diff gate passed: ${_shadow_gate_out:0:160}"
+					log "[IMPROVE] shadow diff gate 通過: $_SHADOW_GATE_MSG"
+					_improve_note "validation observation: shadow diff gate passed: ${_SHADOW_GATE_MSG:0:160}"
 				fi
 			fi
 
@@ -4208,13 +4227,18 @@ ${helpers_diff}"
 			if validate_strategy_with_helpers "$STAGING_FILE" "strategy_helpers"; then
 				_review_reverted=false
 				_r_hash=$(python3 extract_decide_hash.py "$STAGING_FILE" 2>/dev/null || echo "")
-				if [ -n "$_r_hash" ] && [ -f "$HOST_REJECTED_HASHES_FILE" ]; then
-					if REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$_r_hash"; then
+				if _check_staging_rejected_hash "$_r_hash"; then
+					if [ "${IMPROVE_REJECT_REPEATED_HASH:-1}" = "1" ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: 棄却済み hash ($_r_hash) → スナップショット復元"
+						_improve_note "Stage3: review mutation rejected (repeated rejected hash) → restore snapshot"
+						cp "$_pre_review_snapshot" "$STAGING_FILE"
+						_review_reverted=true
+					else
 						log "[IMPROVE] Stage 3 レビュー修正: ハッシュ反復検出 (起動検証OKのため適用は継続)"
 						_improve_note "Stage3: review mutation observation: repeated rejected hash; apply continues"
 					fi
 				fi
-				if [ -n "$_r_hash" ] && [ "$_r_hash" = "$HASH_BEFORE" ]; then
+				if [ "$_review_reverted" != true ] && [ -n "$_r_hash" ] && [ "$_r_hash" = "$HASH_BEFORE" ]; then
 					log "[IMPROVE] Stage 3 レビュー修正: decide()本体に変更なし → スナップショット復元"
 					_improve_note "Stage3: review mutation rejected (no logic change) → restore snapshot"
 					cp "$_pre_review_snapshot" "$STAGING_FILE"
@@ -4229,6 +4253,22 @@ ${helpers_diff}"
 				if [ "$_review_reverted" != true ] && _strategy_change_introduces_fixed_turn_gate "strategy.py" "$STAGING_FILE"; then
 					log "[IMPROVE] Stage 3 レビュー修正: 固定ターンゲート検出 (起動検証OKのため適用は継続)"
 					_improve_note "Stage3: review mutation observation: fixed-turn gate; apply continues"
+				fi
+				if [ "$_review_reverted" != true ]; then
+					if _run_shadow_diff_gate "$STAGING_FILE"; then
+						_r_shadow_rc=0
+					else
+						_r_shadow_rc=$?
+					fi
+					if [ "$_r_shadow_rc" -eq 2 ] || [ "$_r_shadow_rc" -eq 3 ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: shadow diff gate 不合格 (rc=$_r_shadow_rc) → スナップショット復元: $_SHADOW_GATE_MSG"
+						_improve_note "Stage3: review mutation rejected (shadow diff gate rc=$_r_shadow_rc) → restore snapshot"
+						cp "$_pre_review_snapshot" "$STAGING_FILE"
+						_review_reverted=true
+					elif [ "$_r_shadow_rc" -ne 0 ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: shadow diff gate 実行不可 (rc=$_r_shadow_rc) → 観測のみで継続: $_SHADOW_GATE_MSG"
+						_improve_note "Stage3: review mutation observation: shadow diff gate unavailable (rc=$_r_shadow_rc); apply continues"
+					fi
 				fi
 				if [ "$_review_reverted" != true ]; then
 					log "[IMPROVE] Stage 3 レビュー修正: 起動検証成功"

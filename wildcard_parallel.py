@@ -478,29 +478,12 @@ SOVIET_BONUS = 1_000_000_000
 def composite(scores: list[int]) -> float:
     if not scores:
         return 0.0
-    if any(x >= SOVIET_BONUS for x in scores):
-        base_xs = [
-            x - SOVIET_BONUS * (x // SOVIET_BONUS) if x >= SOVIET_BONUS else x
-            for x in scores
-        ]
-        n = len(base_xs)
-        mean = sum(base_xs) / n
-        variance = sum((x - mean) ** 2 for x in base_xs) / n if n > 1 else 0.0
-        lcb_base = mean - 1.28 * (math.sqrt(variance) / math.sqrt(n))
-        non_soviet = [x for x in scores if x < SOVIET_BONUS]
-        lcb = lcb_base
-        if non_soviet:
-            cap = max(non_soviet)
-            clamped_xs = [min(b, cap) for b in base_xs]
-            mean_c = sum(clamped_xs) / n
-            variance_c = sum((x - mean_c) ** 2 for x in clamped_xs) / n if n > 1 else 0.0
-            lcb_clamped = mean_c - 1.28 * (math.sqrt(variance_c) / math.sqrt(n))
-            lcb = max(lcb_base, lcb_clamped)
-        return 0.55 * quantile(base_xs, 0.50) + 0.30 * quantile(base_xs, 0.25) + 0.15 * lcb
-    mean = sum(scores) / len(scores)
-    variance = sum((x - mean) ** 2 for x in scores) / len(scores) if len(scores) > 1 else 0.0
-    lcb = mean - 1.28 * (math.sqrt(variance) / math.sqrt(len(scores)))
-    return 0.55 * quantile(scores, 0.50) + 0.30 * quantile(scores, 0.25) + 0.15 * lcb
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from lib.eval_stats import metrics as _eval_metrics
+
+    m = _eval_metrics(scores)
+    return float(m["comp"]) if m else 0.0
 
 
 def compute_strategy_hash(path: Path) -> str:

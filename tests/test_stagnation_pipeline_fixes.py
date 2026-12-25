@@ -65,13 +65,23 @@ def _load_functions_from_block(block: str, names):
     ns = {
         "__name__": "embedded_under_test",
         "math": math,
+        "os": os,
+        "sys": sys,
         "min_games": 0,
         "lcb_z": 1.28,
         "w_p50": 0.55,
         "w_p25": 0.30,
         "w_lcb": 0.15,
     }
-    exec(compile(module, "<embedded>", "exec"), ns)
+    prev_lib = os.environ.get("ELOOP_LIB_DIR")
+    os.environ["ELOOP_LIB_DIR"] = str(ROOT)
+    try:
+        exec(compile(module, "<embedded>", "exec"), ns)
+    finally:
+        if prev_lib is None:
+            os.environ.pop("ELOOP_LIB_DIR", None)
+        else:
+            os.environ["ELOOP_LIB_DIR"] = prev_lib
     return ns
 
 
@@ -96,23 +106,42 @@ class TestSovietBonusMetrics(unittest.TestCase):
     SOVIET_CASES = [
         ([12500] * 51 + [1_000_045_745], [12500] * 52),
         ([12000] * 5 + [1_000_045_745], [12000] * 6),
+        ([10000, 11000, 12000, 13000, 16000, 1_000_045_745], [10000, 11000, 12000, 13000, 16000, 20000]),
+        ([5000, 10000, 50000], [5000, 10000, 50000]),
     ]
 
     def _variants(self):
         variants = []
-        for script_name, expected in (("strategy/regression.sh", 5), ("strategy/improve.sh", 3)):
+        for script_name, expected in (
+            ("strategy/regression.sh", 5),
+            ("strategy/improve.sh", 3),
+            ("eloop_improve.sh", 2),
+        ):
             blocks = _extract_shell_python_blocks(ROOT / script_name)
             found = []
             for block in blocks:
                 if "def metrics(scores):" in block:
                     ns = _load_functions_from_block(block, {"quantile", "metrics"})
-                    found.append(("metrics", ns["metrics"]))
+                    found.append((f"{script_name}:metrics", ns["metrics"]))
+                elif "def metrics_from_scores(scores):" in block:
+                    ns = _load_functions_from_block(block, {"quantile", "metrics_from_scores"})
+                    found.append((f"{script_name}:metrics_from_scores", ns["metrics_from_scores"]))
                 elif "def composite_score(scores):" in block:
                     ns = _load_functions_from_block(block, {"quantile", "composite_score"})
-                    found.append(("composite_score", ns["composite_score"]))
+                    found.append((f"{script_name}:composite_score", ns["composite_score"]))
+                elif "def comp(scores):" in block:
+                    ns = _load_functions_from_block(block, {"quantile", "as_int", "comp"})
+                    found.append((f"{script_name}:comp", ns["comp"]))
             self.assertGreaterEqual(len(found), expected, f"{script_name} embedded metrics variants")
             variants.extend(found)
         return variants
+
+    def test_embedded_metrics_all_delegate_to_eval_stats(self):
+        for rel in ("strategy/regression.sh", "strategy/improve.sh", "eloop_improve.sh", "wildcard_parallel.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("from lib.eval_stats import metrics", text, rel)
+        reg = (ROOT / "strategy/regression.sh").read_text(encoding="utf-8")
+        self.assertIn("_anchor_recomputed = metrics(_anchor_scores)", reg)
 
     def test_embedded_metrics_are_bit_identical_without_soviet_bonus(self):
         for name, fn in self._variants():
@@ -149,6 +178,17 @@ class TestSovietBonusMetrics(unittest.TestCase):
             base_comp, base_lcb = _ref_comp(baseline)
             self.assertGreaterEqual(result["comp"], base_comp)
             self.assertGreaterEqual(result["lcb"], base_lcb)
+        # All-Soviet monotone check: raising a Soviet game's base never decreases comp/lcb
+        all_sov_lo = [mod.SOVIET_BONUS + 5000, mod.SOVIET_BONUS + 10000, mod.SOVIET_BONUS + 20000]
+        all_sov_hi = [mod.SOVIET_BONUS + 5000, mod.SOVIET_BONUS + 10000, mod.SOVIET_BONUS + 50000]
+        self.assertGreaterEqual(mod.metrics(all_sov_hi)["comp"], mod.metrics(all_sov_lo)["comp"])
+        self.assertGreaterEqual(mod.metrics(all_sov_hi)["lcb"], mod.metrics(all_sov_lo)["lcb"])
+        # Multi-Soviet replacement check (2nd Soviet game replaces a non-Soviet game with higher base)
+        s0 = [10000, 11000, 12000, 13000, 16000, 20000]
+        s1 = [10000, 11000, 12000, 13000, 16000, mod.SOVIET_BONUS + 45745]
+        s2 = [10000, mod.SOVIET_BONUS + 15000, 12000, 13000, 16000, mod.SOVIET_BONUS + 45745]
+        self.assertGreaterEqual(mod.metrics(s1)["comp"], mod.metrics(s0)["comp"])
+        self.assertGreaterEqual(mod.metrics(s2)["comp"], mod.metrics(s1)["comp"])
 
     def test_wildcard_parallel_composite(self):
         spec = importlib.util.spec_from_file_location("wildcard_parallel_under_test", ROOT / "wildcard_parallel.py")
@@ -239,6 +279,51 @@ class TestShadowDiffGate(unittest.TestCase):
         ]
         return subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=60, env=env)
 
+    def _load_tool(self):
+        spec = importlib.util.spec_from_file_location("shadow_gate_under_test", TOOL)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _run_with_mock_isolation(self, mod, extra_argv, root_res, cand_res):
+        from unittest import mock
+
+        class _FakeRunner:
+            @staticmethod
+            def detect_backend():
+                return "bwrap", ""
+
+            @staticmethod
+            def _resolve_python3():
+                return "/usr/bin/python3"
+
+        calls = []
+
+        def _fake_arm(**kwargs):
+            calls.append(kwargs)
+            return root_res if kwargs["label"] == "root" else cand_res
+
+        argv = [
+            "--repo-root", str(self.repo),
+            "--root-strategy", str(self.tmp / "root.py"),
+            "--cand-strategy", str(self.tmp / "strategy.py.staging"),
+            "--min-turns", "2",
+            "--limit", "10",
+            "--fallback-dir", str(self.tmp / "no_fallback"),
+            "--history-file", str(self.history),
+            *extra_argv,
+        ]
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with mock.patch.object(mod, "_load_run_isolated", return_value=_FakeRunner), \
+             mock.patch.object(mod, "_run_arm_isolated", side_effect=_fake_arm), \
+             redirect_stdout(buf):
+            rc = mod.main(argv)
+        return rc, buf.getvalue(), calls
+
     def test_insufficient_turns_is_fail_open_skip(self):
         self._write_history(1)
         self._write_strategy(self.tmp / "root.py", "0.0")
@@ -247,107 +332,160 @@ class TestShadowDiffGate(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("skipped_insufficient_turns", result.stdout)
 
-    def test_identical_or_tiny_change_is_rejected_with_ratio_message(self):
-        self._write_strategy(self.tmp / "root.py", "0.0")
-        self._write_strategy(self.tmp / "cand.py", "0.00005")
-        result = self._run("--delta-eps", "1e-4", "--min-diff-ratio", "0.005")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("changed/n=0/4", result.stdout)
-        self.assertIn("0.00%", result.stdout)
-        self.assertIn("0.50%", result.stdout)
-        self.assertIn("deadline safety override", result.stdout)
-        self.assertIn("early return", result.stdout)
+    def test_fail_closed_when_isolation_backend_unavailable(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
 
-    def test_sufficient_change_passes(self):
+        mod = self._load_tool()
         self._write_strategy(self.tmp / "root.py", "0.0")
-        self._write_strategy(self.tmp / "cand.py", "1.0")
-        result = self._run("--min-diff-ratio", "0.005")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("changed=4", result.stdout)
+        self._write_strategy(self.tmp / "strategy.py.staging", "1.0")
 
-    def test_ratio_below_threshold_is_rejected(self):
-        self._write_history(4, varied_scores=True)
-        self._write_strategy(self.tmp / "root.py", "0.0")
-        (self.tmp / "cand.py").write_text(
-            "def decide(game_state, analysis):\n"
-            "    x = 1.0 if game_state.get('score') == 1 else 0.0\n"
-            "    return {'x': x, 'reason': 'test'}\n",
-            encoding="utf-8",
+        class _NoBackend:
+            @staticmethod
+            def detect_backend():
+                return None, "no bwrap"
+
+        buf = io.StringIO()
+        with mock.patch.object(mod, "_load_run_isolated", return_value=_NoBackend), \
+             redirect_stdout(buf):
+            rc = mod.main([
+                "--repo-root", str(self.repo),
+                "--root-strategy", str(self.tmp / "root.py"),
+                "--cand-strategy", str(self.tmp / "strategy.py.staging"),
+                "--min-turns", "2",
+                "--limit", "10",
+                "--fallback-dir", str(self.tmp / "no_fallback"),
+                "--history-file", str(self.history),
+            ])
+        self.assertEqual(rc, 4, buf.getvalue())
+        self.assertIn("OS isolation backend unavailable", buf.getvalue())
+
+    def test_staging_extension_and_copy_helpers_only(self):
+        mod = self._load_tool()
+        staging = self.tmp / "strategy.py.staging"
+        self._write_strategy(staging, "1.5")
+        loaded = mod._load_strategy_module(str(staging))
+        self.assertEqual(loaded.decide({}, {})["x"], 1.5)
+
+        # repo_root 側にあっても候補側で削除した helper は復活しない
+        repo_helpers = self.repo / "strategy_helpers"
+        repo_helpers.mkdir()
+        (repo_helpers / "__init__.py").write_text("", encoding="utf-8")
+        (repo_helpers / "deleted_by_cand.py").write_text("X = 9\n", encoding="utf-8")
+        cand_helpers = self.tmp / "cand_helpers"
+        cand_helpers.mkdir()
+        (cand_helpers / "__init__.py").write_text("", encoding="utf-8")
+        (cand_helpers / "kept.py").write_text("Y = 2\n", encoding="utf-8")
+        input_dir = self.tmp / "iso_in"
+        input_dir.mkdir()
+        mod._stage_arm_input(
+            repo_root=str(self.repo),
+            strategy=str(staging),
+            helpers=str(cand_helpers),
+            turns=[{"gs": {}, "analysis": {"results": []}}],
+            input_dir=str(input_dir),
         )
-        result = self._run("--min-diff-ratio", "0.5")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("changed/n=1/4", result.stdout)
-        self.assertIn("25.00%", result.stdout)
-        self.assertIn("50.00%", result.stdout)
+        self.assertTrue((input_dir / "strategy.py").is_file())
+        self.assertTrue((input_dir / "strategy_helpers" / "kept.py").is_file())
+        self.assertFalse((input_dir / "strategy_helpers" / "deleted_by_cand.py").exists())
 
-    def test_strategy_helpers_change_is_detected_without_cache_mixing(self):
-        root_dir = self.tmp / "root_arm"
-        cand_dir = self.tmp / "cand_arm"
-        (root_dir / ".baseline_helpers").mkdir(parents=True)
-        (cand_dir / "strategy_helpers").mkdir(parents=True)
-        for helper_dir, value in ((root_dir / ".baseline_helpers", "0.0"), (cand_dir / "strategy_helpers", "1.0")):
-            (helper_dir / "__init__.py").write_text("", encoding="utf-8")
-            (helper_dir / "base.py").write_text(f"X = {value}\n", encoding="utf-8")
-        for arm_dir in (root_dir, cand_dir):
-            (arm_dir / "strategy.py").write_text(
-                "from strategy_helpers import base\n"
-                "def decide(game_state, analysis):\n"
-                "    return {'x': base.X, 'reason': 'helper'}\n",
-                encoding="utf-8",
-            )
-        cmd = [
-            sys.executable,
-            str(TOOL),
-            "--repo-root",
-            str(self.repo),
-            "--root-strategy",
-            str(root_dir / "strategy.py"),
-            "--root-helpers",
-            str(root_dir / ".baseline_helpers"),
-            "--cand-strategy",
-            str(cand_dir / "strategy.py"),
-            "--cand-helpers",
-            str(cand_dir / "strategy_helpers"),
-            "--min-turns",
-            "2",
-            "--limit",
-            "10",
-            "--min-diff-ratio",
-            "0.005",
-            "--history-file",
-            str(self.history),
-        ]
-        result = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("changed=4", result.stdout)
+    def test_evenly_samples_across_history_files(self):
+        mod = self._load_tool()
+        h1 = self.tmp / "a.jsonl"
+        h2 = self.tmp / "b.jsonl"
+        for fh, offset in ((h1, 0), (h2, 100)):
+            lines = [
+                json.dumps({
+                    "next_type": 1,
+                    "score": offset + i,
+                    "state_snapshot": {"pieces": [{"type": 1, "x": 0.0, "y": 0.0, "r": 0.2}]},
+                })
+                for i in range(10)
+            ]
+            fh.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        sampled = mod._sample_rows_evenly([str(h1), str(h2)], 4)
+        self.assertEqual(len(sampled), 4)
+        scores = [r["score"] for r in sampled]
+        self.assertTrue(any(s < 100 for s in scores) and any(s >= 100 for s in scores), scores)
 
-    def test_candidate_exception_exits_3(self):
+    def test_exit_codes_for_diff_cand_error_and_root_error(self):
+        mod = self._load_tool()
         self._write_strategy(self.tmp / "root.py", "0.0")
-        (self.tmp / "cand.py").write_text(
-            "def decide(game_state, analysis):\n"
-            "    raise RuntimeError('boom-candidate')\n",
-            encoding="utf-8",
-        )
-        result = self._run("--min-diff-ratio", "0.005")
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertIn("boom-candidate", result.stdout)
+        self._write_strategy(self.tmp / "strategy.py.staging", "1.0")
 
-    def test_analyzer_env_defaults_respect_caller_override(self):
-        self._write_strategy(self.tmp / "root.py", "0.0")
-        (self.tmp / "cand.py").write_text(
-            "import os\n"
-            "def decide(game_state, analysis):\n"
-            "    x = 1.0 if os.environ.get('ANALYZE_BOARD_MERGE_TOP_MODEL') == '2' else 0.0\n"
-            "    return {'x': x, 'reason': 'env'}\n",
-            encoding="utf-8",
+        rc, out, calls = self._run_with_mock_isolation(
+            mod, ["--delta-eps", "1e-4", "--min-diff-ratio", "0.005"],
+            ({"n": 4, "xs": [0.0, 0.0, 0.0, 0.0]}, None),
+            ({"n": 4, "xs": [0.00005, 0.0, 0.0, 0.0]}, None),
         )
-        env = os.environ.copy()
-        env.pop("ANALYZE_BOARD_MERGE_TOP_MODEL", None)
-        result = self._run("--min-diff-ratio", "0.005", env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        env["ANALYZE_BOARD_MERGE_TOP_MODEL"] = "9"
-        result = self._run("--min-diff-ratio", "0.005", env=env)
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("changed/n=0/4", out)
+        self.assertEqual(len(calls), 2)
+        # ホスト事前解析の turns が両腕に同一リストで渡る
+        self.assertIs(calls[0]["turns"], calls[1]["turns"])
+
+        rc, out, _ = self._run_with_mock_isolation(
+            mod, ["--min-diff-ratio", "0.005"],
+            ({"n": 4, "xs": [0.0, 0.0, 0.0, 0.0]}, None),
+            ({"n": 4, "xs": [1.0, 0.0, 0.0, 0.0]}, None),
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("changed=1", out)
+
+        rc, out, _ = self._run_with_mock_isolation(
+            mod, ["--min-diff-ratio", "0.005"],
+            ({"n": 4, "xs": [0.0, 0.0, 0.0, 0.0]}, None),
+            (None, "RuntimeError: boom-candidate"),
+        )
+        self.assertEqual(rc, 3, out)
+        self.assertIn("boom-candidate", out)
+
+        rc, out, _ = self._run_with_mock_isolation(
+            mod, ["--min-diff-ratio", "0.005"],
+            (None, "root timed out"),
+            ({"n": 4, "xs": [1.0, 1.0, 1.0, 1.0]}, None),
+        )
+        self.assertEqual(rc, 4, out)
+        self.assertIn("root", out)
+
+        rc, out, _ = self._run_with_mock_isolation(
+            mod, ["--min-diff-ratio", "0.005"],
+            ({"n": 4, "xs": [0.0, 0.0, 0.0, 0.0]}, None),
+            ({"n": 3, "xs": [1.0, 1.0, 1.0]}, None),
+        )
+        self.assertEqual(rc, 4, out)
+        self.assertIn("不一致", out)
+
+    def test_eval_arm_worker_executes_staged_strategy_py(self):
+        mod = self._load_tool()
+        self._write_strategy(self.tmp / "strategy.py.staging", "1.25")
+        input_dir = self.tmp / "worker_in"
+        output_dir = self.tmp / "worker_out"
+        input_dir.mkdir()
+        output_dir.mkdir()
+        turns = mod._precompute_turns(str(self.repo), [str(self.history)], 10)
+        mod._stage_arm_input(
+            repo_root=str(self.repo),
+            strategy=str(self.tmp / "strategy.py.staging"),
+            helpers=None,
+            turns=turns,
+            input_dir=str(input_dir),
+        )
+        out_path = output_dir / "result.json"
+        res = subprocess.run(
+            [
+                sys.executable, str(input_dir / "worker.py"),
+                "--_eval-arm",
+                "--_eval-input", str(input_dir),
+                "--_eval-out", str(out_path),
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["n"], 4)
+        self.assertEqual(data["xs"], [1.25, 1.25, 1.25, 1.25])
 
 
 class TestImproveBriefAndChangeLogFixes(unittest.TestCase):
@@ -815,6 +953,159 @@ exit 0
                 text=True,
                 timeout=30,
             )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_ab_gate_apply_rejected_and_control_drift_preserve_anchor(self):
+        with tempfile.TemporaryDirectory() as td:
+            workdir = Path(td)
+            script = r'''
+set -u
+cd "$1"
+cp "$2/extract_decide_hash.py" .
+mkdir -p tmp/state tmp/history
+printf 'def decide(game_state, analysis):\n    return {"x": 0, "reason": "control"}\n' > strategy.py
+printf 'def decide(game_state, analysis):\n    return {"x": 1, "reason": "candidate"}\n' > candidate.py
+printf 'AB_GATE_ENABLED=1\nAB_GATE_DRY_RUN=1\n' > .env
+TMP_STATE_DIR=tmp/state
+STRATEGY_FILE=strategy.py
+AB_STATE_FILE=tmp/state/ab_state.json
+AB_GAMES_FILE=tmp/state/ab_games.jsonl
+AB_ALT_FILE=tmp/state/ab_alt_strategy.py
+AB_ABORT_FILE=tmp/state/ab_abort
+AB_HISTORY_DIR=tmp/history
+AB_HISTORY_FILE=tmp/history/ab_history.jsonl
+AB_CANDIDATE_DIR=tmp/state/ab_candidate
+REJECTED_HASHES_FILE=tmp/state/rejected_hashes.txt
+REJECTED_HASH_META_FILE=tmp/state/rejected_hash_metrics.json
+ROLLBACK_EPISODE_STATE_FILE=tmp/state/rollback_episode.json
+BEST_STRATEGY_ANCHOR_FILE=tmp/state/best_strategy_anchor.json
+log() { :; }
+_get_current_strategy_run_metrics() { echo "8000|8000.0|8000.0|8000.0|12|12"; }
+_get_rolling_metrics_for_hash() { echo "8000|8000.0|8000.0|8000.0|12|12"; }
+_clear_active_branch() { :; }
+_reset_current_strategy_run() { :; }
+_seed_current_strategy_run_from_rolling() { :; }
+_promote_current_strategy_to_anchor() { :; }
+source "$2/strategy/ab_interleave.sh"
+source "$2/strategy/ab_gate.sh"
+source "$2/strategy/ab_integrity.sh"
+source "$2/strategy/rollback_episode.sh"
+A=$(python3 extract_decide_hash.py strategy.py)
+B=$(python3 extract_decide_hash.py candidate.py)
+
+# 1) last_apply_rejected_hash 記録済みなら anchor を上書きせず apply_blocked で閉じる
+printf '{"hash":"orig-anchor","comp":9999}\n' > "$BEST_STRATEGY_ANCHOR_FILE"
+mkdir -p "$AB_CANDIDATE_DIR"
+cp candidate.py "$AB_CANDIDATE_DIR/strategy.py"
+python3 - "$AB_CANDIDATE_DIR/meta.json" "$A" "$B" <<'PY'
+import json, sys
+json.dump({"base_hash": sys.argv[2], "cand_hash": sys.argv[3], "rollback_episode": True}, open(sys.argv[1], "w"))
+PY
+python3 - "$ROLLBACK_EPISODE_STATE_FILE" "$A" <<'PY'
+import json, sys, time
+json.dump({
+    "active": True, "phase": "selecting", "control_hash": sys.argv[2],
+    "started_at": int(time.time()) - 90000, "last_apply_rejected_hash": "prevcand",
+    "eliminated_hashes": ["prevcand"], "tested_hashes": ["prevcand"],
+}, open(sys.argv[1], "w"))
+PY
+_ab_gate_before_game
+python3 - <<'PY'
+import json, os
+st = json.load(open("tmp/state/rollback_episode.json"))
+assert st["active"] is False and st["phase"] == "apply_blocked", st
+anchor = json.load(open("tmp/state/best_strategy_anchor.json"))
+assert anchor["hash"] == "orig-anchor", anchor
+assert not os.path.exists("tmp/state/ab_candidate")
+PY
+
+# 2) control_hash != 現 root なら anchor を上書きせず aborted/control_root_changed
+printf '{"hash":"orig-anchor","comp":9999}\n' > "$BEST_STRATEGY_ANCHOR_FILE"
+mkdir -p "$AB_CANDIDATE_DIR"
+cp candidate.py "$AB_CANDIDATE_DIR/strategy.py"
+python3 - "$AB_CANDIDATE_DIR/meta.json" "$A" "$B" <<'PY'
+import json, sys
+json.dump({"base_hash": sys.argv[2], "cand_hash": sys.argv[3], "rollback_episode": True}, open(sys.argv[1], "w"))
+PY
+python3 - "$ROLLBACK_EPISODE_STATE_FILE" <<'PY'
+import json, sys, time
+json.dump({
+    "active": True, "phase": "selecting", "control_hash": "different-control",
+    "started_at": int(time.time()) - 90000,
+    "eliminated_hashes": [], "tested_hashes": [],
+}, open(sys.argv[1], "w"))
+PY
+_ab_gate_before_game
+python3 - <<'PY'
+import json
+st = json.load(open("tmp/state/rollback_episode.json"))
+assert st["active"] is False and st["phase"] == "aborted" and st["terminal_reason"] == "control_root_changed", st
+anchor = json.load(open("tmp/state/best_strategy_anchor.json"))
+assert anchor["hash"] == "orig-anchor", anchor
+PY
+
+# 3) 進行中の rollback A/B が有効期限超過したら、性能敗北にせず retire + episode exhausted
+printf '{"hash":"orig-anchor","comp":9999}\n' > "$BEST_STRATEGY_ANCHOR_FILE"
+cp candidate.py "$AB_ALT_FILE"
+: > "$AB_GAMES_FILE"
+python3 - "$AB_STATE_FILE" "$A" "$B" <<'PY'
+import json, sys
+json.dump({
+    "a_hash": sys.argv[2], "b_hash": sys.argv[3], "rollback_episode": True,
+    "regression_disabled_before": "0", "games_recorded": 5,
+}, open(sys.argv[1], "w"))
+PY
+python3 - "$ROLLBACK_EPISODE_STATE_FILE" "$A" <<'PY'
+import json, sys, time
+json.dump({
+    "active": True, "phase": "selecting", "control_hash": sys.argv[2],
+    "started_at": int(time.time()) - 90000,
+    "eliminated_hashes": [], "tested_hashes": ["cand"],
+}, open(sys.argv[1], "w"))
+PY
+_ab_gate_before_game
+python3 - "$B" <<'PY'
+import json, os, sys
+assert not os.path.exists("tmp/state/ab_state.json")
+st = json.load(open("tmp/state/rollback_episode.json"))
+assert st["active"] is False and st["phase"] == "exhausted", st
+assert st["terminal_reason"] == "episode_age_expired_active_ab", st
+if os.path.exists("tmp/state/rejected_hashes.txt"):
+    assert sys.argv[1] not in open("tmp/state/rejected_hashes.txt").read()
+PY
+exit 0
+'''
+            result = subprocess.run(
+                ["bash", "-c", script, "test", str(workdir), str(ROOT)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_rejected_hash_check_catches_legacy_ab_rejected_without_pruning_first(self):
+        eloop = (ROOT / "eloop_improve.sh").read_text(encoding="utf-8")
+        ab_gate = (ROOT / "strategy/ab_gate.sh").read_text(encoding="utf-8")
+        match = re.search(r"_check_staging_rejected_hash\(\) \{.*?\n\}\n", eloop, re.S)
+        self.assertIsNotNone(match)
+        self.assertIn("ab_rejected", ab_gate)
+        self.assertIn("_check_staging_rejected_hash \"$_r_hash\"", eloop)
+        self.assertIn("_run_shadow_diff_gate \"$STAGING_FILE\"", eloop)
+        self.assertIn("Stage3: review mutation rejected (shadow diff gate", eloop)
+        self.assertIn("Stage3: review mutation rejected (repeated rejected hash)", eloop)
+        with tempfile.TemporaryDirectory() as td:
+            workdir = Path(td)
+            rej = workdir / "rejected_hashes.txt"
+            rej.write_text("deadbeef1234\n", encoding="utf-8")
+            script = (
+                "set -eu\n"
+                f"HOST_AB_REJECTED_FILE='{rej}'\n"
+                f"HOST_REJECTED_HASHES_FILE='{rej}'\n"
+                f"HOST_REJECTED_HASH_META_FILE='{workdir}/meta.json'\n"
+                "_is_recently_rejected_for_rollback() { : > \"$REJECTED_HASHES_FILE\"; return 1; }\n"
+                + match.group(0)
+                + "_check_staging_rejected_hash deadbeef1234 || exit 21\n"
+                + "exit 0\n"
+            )
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
 

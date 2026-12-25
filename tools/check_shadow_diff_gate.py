@@ -3,24 +3,37 @@
 
 `tools/replay_shadow.py` と同じ決定チェーン
 (decide -> clamp -> enforce_deadline_safety -> apply_strategy_final_decision -> clamp)
-で root と candidate の着手 x を比較する。candidate が `strategy_helpers/` も
-変更している場合にモジュールキャッシュが混ざらないよう、root と candidate は
-別々の subprocess で評価する。
+で root と candidate の着手 x を比較する。
+
+セキュリティ設計 (issue #34/#35):
+- AI 生成候補 (および root) は **ホストプロセス上で絶対に exec/import しない**。
+- `strategy/isolated_runner/run_isolated.py` の OS 隔離バックエンド (bubblewrap 優先、
+  無ければ unshare+setpriv+chroot) の内側 (非特権 UID・read-only /input・network 無し・
+  空 env・resource limit) でのみ戦略を読み込み・実行する。
+- OS 隔離バックエンドが利用できない環境では fail-closed として終了コード 4 を返し、
+  ホスト実行へはフォールバックしない。
+- `sr.build_analysis(gs)` はホスト側で 1 回だけ事前計算し、`/input/turns.json` として
+  両腕へ同一入力を渡す (2 倍高速化 + 比較の厳密一致)。
+- 候補戦略は `/input/strategy.py` へコピーし、明示的 `SourceFileLoader` で読み込む
+  (`.staging` 拡張子でも動作する)。
+- 候補の `strategy_helpers/` は候補ディレクトリのみをコピーし、`repo_root/strategy_helpers`
+  から削除済みファイルを復活させない。
 
 終了コード:
   0 通過 (または有効ターン数が --min-turns 未満で fail-open skip)
   2 実手変化率が --min-diff-ratio 未満 (AI の修正リトライ用メッセージを stdout へ1行)
-  3 評価中の例外 (候補の import/decide 例外など。内容を stdout へ出力)
+  3 候補側の評価例外・タイムアウト (AI の修正リトライ対象)
+  4 root/ハーネス/隔離バックエンド起因エラー (AI リトライ予算を消費しない)
 """
 from __future__ import annotations
 
 import argparse
 import glob
+import importlib.machinery
 import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import traceback
@@ -37,8 +50,37 @@ except Exception:
     }
 
 
+EXIT_OK = 0
+EXIT_DIFF_TOO_LOW = 2
+EXIT_CANDIDATE_ERROR = 3
+EXIT_HARNESS_ERROR = 4
+
+# 1200 ターン replay 向けの隔離実行リソース上限
+SHADOW_LIMITS = {
+    "wall_seconds": 120,
+    "cpu_seconds": 90,
+    "mem_mb": 1024,
+    "nproc": 32,
+    "fsize_kb": 16384,
+    "nofile": 128,
+    "max_output_bytes": 4 * 1024 * 1024,
+}
+
+
 def _default_repo_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _load_run_isolated(repo_root: str):
+    path = os.path.join(repo_root, "strategy", "isolated_runner", "run_isolated.py")
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("shadow_gate_run_isolated", path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _resolve_input(repo_root: str, path: str) -> str:
@@ -108,59 +150,86 @@ def _load_shapes(repo_root: str) -> dict:
     return shapes
 
 
-def _iter_turns(history_files: list[str], shapes: dict, ab, sr, limit: int):
-    seen = 0
-    type_radii = getattr(ab, "TYPE_RADII", {}) or {}
+def _sample_rows_evenly(history_files: list[str], limit: int) -> list[dict]:
+    """全 history_files から先頭偏りなく最大 limit ターン候補を均等サンプリングする。"""
+    raw_rows: list[dict] = []
     for path in history_files:
         try:
             with open(path, encoding="utf-8", errors="ignore") as fh:
-                lines = fh.readlines()
+                for raw in fh:
+                    if not raw.strip():
+                        continue
+                    try:
+                        row = json.loads(raw)
+                    except Exception:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    if row.get("record_kind") == "match_end":
+                        continue
+                    ntype = row.get("next_type")
+                    snapshot = row.get("state_snapshot")
+                    if not isinstance(snapshot, dict):
+                        continue
+                    pieces = snapshot.get("pieces") or []
+                    if not ntype or not pieces:
+                        continue
+                    raw_rows.append(row)
         except Exception:
             continue
-        for raw in lines:
-            if not raw.strip():
-                continue
-            try:
-                row = json.loads(raw)
-            except Exception:
-                continue
-            if not isinstance(row, dict):
-                continue
-            if row.get("record_kind") == "match_end":
-                continue
-            ntype = row.get("next_type")
-            snapshot = row.get("state_snapshot")
-            if not isinstance(snapshot, dict):
-                continue
-            pieces = snapshot.get("pieces") or []
-            if not ntype or not pieces:
-                continue
-            try:
-                types = {str(p["type"]) for p in pieces} | {str(ntype)}
-                nn = row.get("next_next_type") or 5
-                gs = {
-                    "state": "MOVE",
-                    "score": row.get("score", 0),
-                    "pieceCount": row.get("piece_count", len(pieces)),
-                    "piece_count": row.get("piece_count", len(pieces)),
-                    "makeSorenCount": 0,
-                    "record": 0,
-                    "deadline_crossed": bool(row.get("deadline_crossed")),
-                    "deadline_y": row.get("deadline_y", 3.32),
-                    "pieces": [dict(p) for p in pieces],
-                    "shapes": {k: v for k, v in shapes.items() if k in types},
-                    "next": {"type": ntype, "r": type_radii.get(ntype, 0.5), "x": 0},
-                    "nextNext": {"type": nn, "r": type_radii.get(nn, 0.5)},
-                }
-                analysis = sr.build_analysis(gs)
-            except Exception:
-                continue
-            if not isinstance(analysis, dict) or not analysis.get("results"):
-                continue
-            yield row, gs, analysis
-            seen += 1
-            if seen >= limit:
-                return
+    if limit <= 0 or len(raw_rows) <= limit:
+        return raw_rows
+    step = len(raw_rows) / float(limit)
+    return [raw_rows[min(len(raw_rows) - 1, int(i * step))] for i in range(limit)]
+
+
+def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> list[dict]:
+    """ホスト側で信頼済み analyze_board/strategy_runner のみを用いて 1 回だけ解析する。"""
+    for key, val in ANALYZER_DEFAULTS.items():
+        os.environ.setdefault(key, val)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    import analyze_board as ab
+    import strategy_runner as sr
+
+    sr.log = lambda *a, **k: None
+    shapes = _load_shapes(repo_root)
+    type_radii = getattr(ab, "TYPE_RADII", {}) or {}
+    # 解析失敗行に備え、候補行をやや多めに拾って均等サンプリング後 limit で打ち切る
+    pool_limit = max(limit * 2, limit) if limit > 0 else 0
+    rows = _sample_rows_evenly(history_files, pool_limit)
+    turns: list[dict] = []
+    for row in rows:
+        ntype = row.get("next_type")
+        pieces = (row.get("state_snapshot") or {}).get("pieces") or []
+        if not ntype or not pieces:
+            continue
+        try:
+            types = {str(p["type"]) for p in pieces} | {str(ntype)}
+            nn = row.get("next_next_type") or 5
+            gs = {
+                "state": "MOVE",
+                "score": row.get("score", 0),
+                "pieceCount": row.get("piece_count", len(pieces)),
+                "piece_count": row.get("piece_count", len(pieces)),
+                "makeSorenCount": 0,
+                "record": 0,
+                "deadline_crossed": bool(row.get("deadline_crossed")),
+                "deadline_y": row.get("deadline_y", 3.32),
+                "pieces": [dict(p) for p in pieces],
+                "shapes": {k: v for k, v in shapes.items() if k in types},
+                "next": {"type": ntype, "r": type_radii.get(ntype, 0.5), "x": 0},
+                "nextNext": {"type": nn, "r": type_radii.get(nn, 0.5)},
+            }
+            analysis = sr.build_analysis(gs)
+        except Exception:
+            continue
+        if not isinstance(analysis, dict) or not analysis.get("results"):
+            continue
+        turns.append({"gs": gs, "analysis": analysis})
+        if limit > 0 and len(turns) >= limit:
+            break
+    return turns
 
 
 def _run_chain(mod, gs: dict, analysis: dict, sr) -> dict:
@@ -174,85 +243,41 @@ def _run_chain(mod, gs: dict, analysis: dict, sr) -> dict:
     return decision
 
 
-def _prepare_helper_parent(
-    helpers_dir: str | None, repo_root: str
-) -> tuple[str | None, str | None]:
-    if not helpers_dir:
-        return None, None
-    helpers_dir = os.path.abspath(helpers_dir)
-    if not os.path.isdir(helpers_dir):
-        return None, None
-    nested = os.path.join(helpers_dir, "strategy_helpers")
-    if os.path.isdir(nested):
-        helpers_dir = nested
-    temp_dir = tempfile.mkdtemp(prefix="shadow_helpers_")
-    package_dir = os.path.join(temp_dir, "strategy_helpers")
-    os.makedirs(package_dir, exist_ok=True)
-    repo_helpers = os.path.join(repo_root, "strategy_helpers")
-
-    def _link_entries(src_dir: str) -> None:
-        try:
-            names = sorted(os.listdir(src_dir))
-        except OSError:
-            return
-        for name in names:
-            if name in ("__pycache__",) or name.endswith(".pyc"):
-                continue
-            dst = os.path.join(package_dir, name)
-            if os.path.exists(dst) or os.path.islink(dst):
-                continue
-            src = os.path.join(src_dir, name)
-            try:
-                os.symlink(src, dst)
-            except OSError:
-                try:
-                    if os.path.isdir(src):
-                        shutil.copytree(src, dst)
-                    else:
-                        shutil.copy2(src, dst)
-                except Exception:
-                    pass
-
-    _link_entries(helpers_dir)
-    if os.path.isdir(repo_helpers):
-        _link_entries(repo_helpers)
-    if not os.path.exists(os.path.join(package_dir, "__init__.py")):
-        open(os.path.join(package_dir, "__init__.py"), "w").close()
-    return temp_dir, temp_dir
+def _load_strategy_module(strategy_path: str):
+    """`.staging` など任意の拡張子でも SourceFileLoader で明示ロードする。"""
+    loader = importlib.machinery.SourceFileLoader("strategy", strategy_path)
+    spec = importlib.util.spec_from_loader("strategy", loader, origin=strategy_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"strategy not found: {strategy_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["strategy"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _eval_arm(args) -> int:
-    for key, val in ANALYZER_DEFAULTS.items():
-        os.environ.setdefault(key, val)
-    repo_root = os.path.abspath(args.repo_root)
-    strategy_path = os.path.abspath(args._eval_strategy)
-    out_path = args._eval_out
-    helper_parent = None
-    temp_dir = None
+    """OS 隔離の内側でのみ起動されるワーカー。strategy を exec して xs を書く。"""
+    input_dir = os.path.abspath(args._eval_input)
+    out_path = os.path.abspath(args._eval_out)
     try:
-        helper_parent, temp_dir = _prepare_helper_parent(args._eval_helpers, repo_root)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        if helper_parent:
-            sys.path.insert(0, helper_parent)
+        if input_dir not in sys.path:
+            sys.path.insert(0, input_dir)
         for name in list(sys.modules):
             if name == "strategy_helpers" or name.startswith("strategy_helpers."):
                 del sys.modules[name]
-        import analyze_board as ab
         import strategy_runner as sr
 
         sr.log = lambda *a, **k: None
-        shapes = _load_shapes(repo_root)
-        history_files = _collect_history_files(args, repo_root)
-        spec = importlib.util.spec_from_file_location("strategy", strategy_path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"strategy not found: {strategy_path}")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["strategy"] = mod
-        spec.loader.exec_module(mod)
+        turns_path = os.path.join(input_dir, "turns.json")
+        with open(turns_path, encoding="utf-8") as fh:
+            turns = json.load(fh)
+        strategy_path = os.path.join(input_dir, "strategy.py")
+        mod = _load_strategy_module(strategy_path)
 
         xs: list[float] = []
-        for _row, gs, analysis in _iter_turns(history_files, shapes, ab, sr, args.limit):
+        for item in turns:
+            gs = item["gs"]
+            analysis = item["analysis"]
             xs.append(float(_run_chain(mod, gs, analysis, sr)["x"]))
         payload = {"n": len(xs), "xs": xs}
         with open(out_path, "w", encoding="utf-8") as fh:
@@ -264,84 +289,148 @@ def _eval_arm(args) -> int:
             "traceback": traceback.format_exc(),
         }
         try:
-            if out_path:
-                with open(out_path, "w", encoding="utf-8") as fh:
-                    json.dump(payload, fh)
+            with open(out_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
         except Exception:
             pass
         sys.stderr.write(payload["traceback"])
         return 1
-    finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _run_child(
+def _copy_helpers_only(helpers_dir: str | None, dst_helpers_dir: str) -> None:
+    """arm の strategy_helpers のみをコピーする。repo_root 側の削除済みファイルは復活させない。"""
+    os.makedirs(dst_helpers_dir, exist_ok=True)
+    src_dir = None
+    if helpers_dir:
+        cand = os.path.abspath(helpers_dir)
+        if os.path.isdir(cand):
+            nested = os.path.join(cand, "strategy_helpers")
+            src_dir = nested if os.path.isdir(nested) else cand
+    if src_dir:
+        for root, dirnames, filenames in os.walk(src_dir):
+            dirnames[:] = [d for d in sorted(dirnames) if d != "__pycache__"]
+            rel_root = os.path.relpath(root, src_dir)
+            target_root = dst_helpers_dir if rel_root == "." else os.path.join(dst_helpers_dir, rel_root)
+            os.makedirs(target_root, exist_ok=True)
+            for fn in sorted(filenames):
+                if fn.endswith(".pyc") or fn == ".DS_Store":
+                    continue
+                src_file = os.path.join(root, fn)
+                if os.path.islink(src_file):
+                    raise ValueError(f"symlink in strategy_helpers refused: {fn}")
+                shutil.copy2(src_file, os.path.join(target_root, fn))
+    init_py = os.path.join(dst_helpers_dir, "__init__.py")
+    if not os.path.exists(init_py):
+        open(init_py, "w", encoding="utf-8").close()
+
+
+def _copy_python_pkg(src_dir: str, dst_dir: str) -> None:
+    os.makedirs(dst_dir, exist_ok=True)
+    for root, dirnames, filenames in os.walk(src_dir):
+        dirnames[:] = [d for d in sorted(dirnames) if d != "__pycache__"]
+        rel_root = os.path.relpath(root, src_dir)
+        target_root = dst_dir if rel_root == "." else os.path.join(dst_dir, rel_root)
+        os.makedirs(target_root, exist_ok=True)
+        for fn in sorted(filenames):
+            if fn.endswith(".py"):
+                src_file = os.path.join(root, fn)
+                if not os.path.islink(src_file):
+                    shutil.copy2(src_file, os.path.join(target_root, fn))
+
+
+def _stage_arm_input(
     *,
     repo_root: str,
     strategy: str,
     helpers: str | None,
-    history_files: list[str],
-    fallback_dir: str,
-    limit: int,
+    turns: list[dict],
+    input_dir: str,
+) -> None:
+    if not os.path.isfile(strategy):
+        raise FileNotFoundError(f"strategy not found: {strategy}")
+    # 拡張子 (.staging 等) に関わらず /input/strategy.py として配置する
+    shutil.copy2(strategy, os.path.join(input_dir, "strategy.py"))
+    shutil.copy2(os.path.abspath(__file__), os.path.join(input_dir, "worker.py"))
+    for mod_file in ("analyze_board.py", "strategy_runner.py"):
+        src = os.path.join(repo_root, mod_file)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(input_dir, mod_file))
+    lib_dir = os.path.join(repo_root, "lib")
+    if os.path.isdir(lib_dir):
+        _copy_python_pkg(lib_dir, os.path.join(input_dir, "lib"))
+    _copy_helpers_only(helpers, os.path.join(input_dir, "strategy_helpers"))
+    with open(os.path.join(input_dir, "turns.json"), "w", encoding="utf-8") as fh:
+        json.dump(turns, fh)
+
+
+def _run_arm_isolated(
+    *,
+    run_isolated,
+    backend: str,
+    python3_path: str,
+    repo_root: str,
+    strategy: str,
+    helpers: str | None,
+    turns: list[dict],
     label: str,
 ) -> tuple[dict | None, str | None]:
-    fd, out_path = tempfile.mkstemp(prefix=f"shadow_gate_{label}_", suffix=".json")
-    os.close(fd)
-    cmd = [
-        sys.executable,
-        os.path.abspath(__file__),
-        "--_eval-arm",
-        "--repo-root",
-        repo_root,
-        "--_eval-strategy",
-        strategy,
-        "--_eval-out",
-        out_path,
-        "--limit",
-        str(limit),
-        "--fallback-dir",
-        fallback_dir,
-    ]
-    if helpers:
-        cmd.extend(["--_eval-helpers", helpers])
-    for path in history_files:
-        cmd.extend(["--history-file", path])
-    env = os.environ.copy()
-    for key, val in ANALYZER_DEFAULTS.items():
-        env.setdefault(key, val)
+    root = None
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=repo_root,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
+        root, input_dir, output_dir = run_isolated._new_staging_dirs(f"shadow_gate_{label}")
+        _stage_arm_input(
+            repo_root=repo_root,
+            strategy=strategy,
+            helpers=helpers,
+            turns=turns,
+            input_dir=input_dir,
         )
-    except Exception as exc:
-        try:
-            os.unlink(out_path)
-        except Exception:
-            pass
-        return None, f"{type(exc).__name__}: {exc}"
-    data = None
-    try:
-        with open(out_path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception:
+        limits = dict(SHADOW_LIMITS)
+        worker_argv = [
+            "/input/worker.py",
+            "--_eval-arm",
+            "--_eval-input",
+            "/input",
+            "--_eval-out",
+            "/output/result.json",
+        ]
+        if backend == "bwrap":
+            argv = run_isolated._build_bwrap_argv(input_dir, output_dir, limits, python3_path, worker_argv)
+        else:
+            newroot = os.path.join(root, "newroot")
+            os.makedirs(newroot, exist_ok=True)
+            script = run_isolated._build_unshare_script(
+                input_dir, output_dir, limits, python3_path, worker_argv, newroot
+            )
+            script_path = os.path.join(root, "unshare_setup.sh")
+            with open(script_path, "w", encoding="utf-8") as fh:
+                fh.write(script)
+            os.chmod(script_path, 0o700)
+            argv = [
+                "unshare", "--mount", "--uts", "--ipc", "--pid", "--net", "--user",
+                "--map-root-user", "--fork", "--mount-proc", "/bin/sh", script_path,
+            ]
+        run_result = run_isolated._run_sandboxed(argv, limits["wall_seconds"])
+        if run_result.timed_out:
+            return None, f"isolated shadow replay timed out ({limits['wall_seconds']}s)"
+        out_path = os.path.join(output_dir, "result.json")
         data = None
+        if os.path.isfile(out_path) and os.path.getsize(out_path) <= limits["max_output_bytes"]:
+            try:
+                with open(out_path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except Exception:
+                data = None
+        if run_result.returncode != 0 or not isinstance(data, dict) or data.get("error"):
+            err = (data or {}).get("error") if isinstance(data, dict) else None
+            if not err:
+                err = (run_result.stderr or run_result.stdout or f"sandbox exited rc={run_result.returncode}").strip()
+            return None, err[-500:]
+        return data, None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
     finally:
-        try:
-            os.unlink(out_path)
-        except Exception:
-            pass
-    if proc.returncode != 0 or not isinstance(data, dict) or data.get("error"):
-        err = (data or {}).get("error") if isinstance(data, dict) else None
-        if not err:
-            err = (proc.stderr or proc.stdout or f"child exited rc={proc.returncode}").strip()
-        return None, err
-    return data, None
+        if root and os.path.isdir(root):
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -359,8 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history-file", action="append", default=[])
     parser.add_argument("history_files", nargs="*")
     parser.add_argument("--_eval-arm", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--_eval-strategy", default=None, help=argparse.SUPPRESS)
-    parser.add_argument("--_eval-helpers", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--_eval-input", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--_eval-out", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
@@ -370,8 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     for key, val in ANALYZER_DEFAULTS.items():
         os.environ.setdefault(key, val)
 
-    repo_root = _resolve_input(_default_repo_root(), args.repo_root)
-    repo_root = os.path.abspath(repo_root)
+    repo_root = os.path.abspath(_resolve_input(_default_repo_root(), args.repo_root))
     root_strategy = _resolve_input(repo_root, args.root_strategy)
     cand_strategy = _resolve_input(repo_root, args.cand_strategy or args.root_strategy)
     root_helpers = _resolve_input(repo_root, args.root_helpers) if args.root_helpers else None
@@ -379,43 +466,16 @@ def main(argv: list[str] | None = None) -> int:
     fallback_dir = args.fallback_dir or "game_history"
     if not os.path.isabs(fallback_dir) and not os.path.isdir(fallback_dir):
         fallback_dir = os.path.join(repo_root, fallback_dir)
+    args.fallback_dir = fallback_dir
     history_files = _collect_history_files(args, repo_root)
 
-    root_data, root_err = _run_child(
-        repo_root=repo_root,
-        strategy=root_strategy,
-        helpers=root_helpers,
-        history_files=history_files,
-        fallback_dir=fallback_dir,
-        limit=args.limit,
-        label="root",
-    )
-    if root_err is not None or root_data is None:
-        print(f"shadow diff gate root 実行例外: {root_err or 'unknown error'}")
-        return 3
+    try:
+        turns = _precompute_turns(repo_root, history_files, args.limit)
+    except Exception as exc:
+        print(f"shadow diff gate 事前解析エラー: {type(exc).__name__}: {exc}")
+        return EXIT_HARNESS_ERROR
 
-    cand_data, cand_err = _run_child(
-        repo_root=repo_root,
-        strategy=cand_strategy,
-        helpers=cand_helpers,
-        history_files=history_files,
-        fallback_dir=fallback_dir,
-        limit=args.limit,
-        label="cand",
-    )
-    if cand_err is not None or cand_data is None:
-        print(f"shadow diff gate candidate 実行例外: {cand_err or 'unknown error'}")
-        return 3
-
-    xs_root = [float(v) for v in (root_data.get("xs") or [])]
-    xs_cand = [float(v) for v in (cand_data.get("xs") or [])]
-    if len(xs_root) != len(xs_cand):
-        print(
-            "shadow diff gate 実行例外: root/candidate の有効ターン数が不一致 "
-            f"(root={len(xs_root)} cand={len(xs_cand)})"
-        )
-        return 3
-    n = len(xs_root)
+    n = len(turns)
     if n < args.min_turns:
         print(
             json.dumps(
@@ -428,7 +488,59 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
-        return 0
+        return EXIT_OK
+
+    # OS 隔離バックエンドが無ければ fail-closed (rc=4) — host 実行へは絶対フォールバックしない
+    run_isolated = _load_run_isolated(repo_root)
+    if run_isolated is None:
+        print("shadow diff gate skipped: isolated runner module unavailable (fail-closed)")
+        return EXIT_HARNESS_ERROR
+    backend, reason = run_isolated.detect_backend()
+    if backend is None:
+        print(f"shadow diff gate skipped: OS isolation backend unavailable ({reason})")
+        return EXIT_HARNESS_ERROR
+    try:
+        python3_path = run_isolated._resolve_python3()
+    except Exception as exc:
+        print(f"shadow diff gate skipped: python3 resolve failed ({exc})")
+        return EXIT_HARNESS_ERROR
+
+    root_data, root_err = _run_arm_isolated(
+        run_isolated=run_isolated,
+        backend=backend,
+        python3_path=python3_path,
+        repo_root=repo_root,
+        strategy=root_strategy,
+        helpers=root_helpers,
+        turns=turns,
+        label="root",
+    )
+    if root_err is not None or root_data is None:
+        print(f"shadow diff gate root 実行例外: {root_err or 'unknown error'}")
+        return EXIT_HARNESS_ERROR
+
+    cand_data, cand_err = _run_arm_isolated(
+        run_isolated=run_isolated,
+        backend=backend,
+        python3_path=python3_path,
+        repo_root=repo_root,
+        strategy=cand_strategy,
+        helpers=cand_helpers,
+        turns=turns,
+        label="cand",
+    )
+    if cand_err is not None or cand_data is None:
+        print(f"shadow diff gate candidate 実行例外: {cand_err or 'unknown error'}")
+        return EXIT_CANDIDATE_ERROR
+
+    xs_root = [float(v) for v in (root_data.get("xs") or [])]
+    xs_cand = [float(v) for v in (cand_data.get("xs") or [])]
+    if len(xs_root) != len(xs_cand) or len(xs_root) != n:
+        print(
+            "shadow diff gate 実行例外: root/candidate の有効ターン数が不一致 "
+            f"(expected={n} root={len(xs_root)} cand={len(xs_cand)})"
+        )
+        return EXIT_HARNESS_ERROR
 
     changed = 0
     for xr, xc in zip(xs_root, xs_cand):
@@ -443,12 +555,12 @@ def main(argv: list[str] | None = None) -> int:
             "strategy_runner.py の deadline safety override や手前の early return に"
             "マスクされない中盤〜終盤の実戦頻出局面で、実際に着手が変わる変更を実装してください。"
         )
-        return 2
+        return EXIT_DIFF_TOO_LOW
     print(
         f"status=ok changed={changed} n={n} ratio={ratio:.6f} "
         f"min_diff_ratio={args.min_diff_ratio}"
     )
-    return 0
+    return EXIT_OK
 
 
 if __name__ == "__main__":
