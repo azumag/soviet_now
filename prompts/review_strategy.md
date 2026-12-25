@@ -58,6 +58,8 @@
 - [ ] bonus / penalty の単調方向が逆ではないか（例: `low placement` や `board compression` を説明しながら、`max_y` や `piece_count` が大きいほど加点する式になっていないか）
 - [ ] `lowest-y` / 低配置を目的にした bonus が定数加点だけになっていないか。定数加点は発火条件の gate にすぎず、候補間の高さ順位を変えないため、低配置強制・高積み回避の実装としては FAIL にすること
 - [ ] 新規 reason / axis の発火証拠があるか（該当 game log の turn 値、または batch summary の該当条件と一致するか）
+- [ ] 実手変化率（shadow replay）ゲート: 実戦履歴で root と着手 x が実際に変わるか（ホスト側ゲート既定 ≥0.5%）。66試合で1〜数回しか発火しない極狭セレクタの条件微調整や、`strategy_runner.py` の deadline safety override / 手前の early return にマスクされて実手が変わらない変更は FAIL にすること
+- [ ] 発火頻度・実手到達性: バッチ内でほぼ発火しない極狭パッチは FAIL にすること。単一テーマに集中しつつ、中盤〜終盤の NO_MERGE ターンの建設的な次手配置、T13/T14 ペアリング・第二系列形成など、実戦の十分なターン数（0.5%〜数%以上）で実際に着手が改善する変更になっているか確認すること
 
 ### E. Hard Constraint — 絶対遵守テーマ（mandatory_themes.txt）
 - [ ] `data/mandatory_themes.txt` の全テーマを遵守する実装になっているか

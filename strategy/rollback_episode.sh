@@ -28,6 +28,92 @@ raise SystemExit(0 if d.get("active") is True else 1)
 PY
 }
 
+_rollback_episode_age_expired() {
+	local file max_age
+	file=$(_rollback_episode_file)
+	[ -f "$file" ] || return 1
+	max_age="${ROLLBACK_EPISODE_MAX_AGE_SEC:-86400}"
+	python3 - "$file" "$max_age" <<'PY' >/dev/null 2>&1
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+try:
+    max_age = int(float(sys.argv[2]))
+except Exception:
+    max_age = 86400
+try:
+    started_at = int(d.get("started_at") or 0)
+except Exception:
+    started_at = 0
+if max_age > 0 and started_at > 0 and (int(time.time()) - started_at) > max_age:
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+_rollback_episode_exhausted_by_budget() {
+	local file max_candidates max_age
+	file=$(_rollback_episode_file)
+	[ -f "$file" ] || return 1
+	max_candidates="${ROLLBACK_EPISODE_MAX_CANDIDATES:-3}"
+	max_age="${ROLLBACK_EPISODE_MAX_AGE_SEC:-86400}"
+	python3 - "$file" "$max_candidates" "$max_age" <<'PY' >/dev/null 2>&1
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+try:
+    max_candidates = int(float(sys.argv[2]))
+except Exception:
+    max_candidates = 3
+try:
+    max_age = int(float(sys.argv[3]))
+except Exception:
+    max_age = 86400
+exhausted = False
+try:
+    started_at = int(d.get("started_at") or 0)
+except Exception:
+    started_at = 0
+if max_age > 0 and started_at > 0 and (int(time.time()) - started_at) > max_age:
+    exhausted = True
+eliminated = d.get("eliminated_hashes") or []
+if max_candidates > 0 and isinstance(eliminated, list) and len(eliminated) >= max_candidates:
+    exhausted = True
+raise SystemExit(0 if exhausted else 1)
+PY
+}
+
+# 期限切れ・予算超過時の共通終端処理。
+# control が変わっていれば abort、apply拒否が記録済みなら anchor と評価窓を保持して
+# apply_blocked、それ以外のみ control を rebaseline して exhausted で閉じる。
+_rollback_episode_close_expired() {
+	local reason="${1:-episode_budget_exhausted}" observed_root="${2:-}" control
+	control=$(_rollback_episode_get control_hash)
+	if [ -z "$observed_root" ]; then
+		observed_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+	fi
+	if [ -n "$control" ] && [ -n "$observed_root" ] && [ "$observed_root" != "$control" ]; then
+		_rollback_episode_close "aborted" "control_root_changed" || true
+		log "[ROLLBACK-EPISODE] control root changed (${control:0:12} -> ${observed_root:0:12}) → episode abort"
+		return 0
+	fi
+	if [ -n "$(_rollback_episode_get last_apply_rejected_hash)" ]; then
+		_rollback_episode_close "apply_blocked" "no_uneliminated_candidate_after_apply_rejection" || true
+		log "[ROLLBACK-EPISODE] apply拒否後の期限切れ → anchorは変更せず運用復旧待ち"
+		return 0
+	fi
+	if [ -n "$control" ] && command -v _rollback_episode_rebaseline_control >/dev/null 2>&1; then
+		_rollback_episode_rebaseline_control "$control" >/dev/null 2>&1 || true
+	fi
+	_rollback_episode_close "exhausted" "$reason" || true
+	log "[ROLLBACK-EPISODE] episode予算超過/期限切れ (${reason}) → control=${control:0:12} を現行anchorとして維持"
+	return 0
+}
+
 _rollback_episode_get() {
 	local file
 	file=$(_rollback_episode_file)
@@ -188,6 +274,7 @@ payload = {
     "lcb": float(lcb),
     "n": int(float(n or 0)),
     "updated_at": int(time.time()),
+    "metrics_version": 2,
     "rollback_episode_terminal": True,
 }
 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -256,6 +343,10 @@ _rollback_episode_prepare_candidate() {
 	if [ -n "$root" ] && [ "$root" != "$control" ]; then
 		_rollback_episode_close "aborted" "control_root_changed"
 		log "[ROLLBACK-EPISODE] control root changed (${control:0:12} -> ${root:0:12}) → episode abort"
+		return 1
+	fi
+	if _rollback_episode_exhausted_by_budget; then
+		_rollback_episode_close_expired "episode_budget_exhausted" "$root"
 		return 1
 	fi
 	# episode内排除はTTLに依存しない。TTL切れで候補選定へ残っていても、

@@ -662,9 +662,33 @@ PY
 		fi
 	else
 		win_hash="$a"
-		if [ -n "$b" ] && ! grep -qx "$b" "$AB_REJECTED_FILE" 2>/dev/null; then
-			echo "$b" >>"$AB_REJECTED_FILE"
-			tail -20 "$AB_REJECTED_FILE" >"$AB_REJECTED_FILE.tmp" 2>/dev/null && mv "$AB_REJECTED_FILE.tmp" "$AB_REJECTED_FILE"
+		if [ -n "$b" ]; then
+			if ! grep -qxF "$b" "$AB_REJECTED_FILE" 2>/dev/null; then
+				mkdir -p "$(dirname "$AB_REJECTED_FILE")" 2>/dev/null || true
+				echo "$b" >>"$AB_REJECTED_FILE"
+				tail -20 "$AB_REJECTED_FILE" >"$AB_REJECTED_FILE.tmp" 2>/dev/null && mv "$AB_REJECTED_FILE.tmp" "$AB_REJECTED_FILE"
+			fi
+			# _prune_expired_rejected_hashes が meta なしの行を legacy とみなして削除しないよう記録する。
+			if [ -n "${REJECTED_HASH_META_FILE:-}" ]; then
+				python3 - "$REJECTED_HASH_META_FILE" "$b" "$reason" <<'PY' 2>/dev/null || true
+import json, os, sys, time
+path, h, reason = sys.argv[1:4]
+try:
+    meta = json.load(open(path, encoding="utf-8"))
+except Exception:
+    meta = {}
+if not isinstance(meta, dict):
+    meta = {}
+entry = meta.get(h) if isinstance(meta.get(h), dict) else {}
+entry.update({"updated_at": int(time.time()), "reason": "ab_rejected", "detail": reason[:300]})
+meta[h] = entry
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(meta, fh, ensure_ascii=False)
+os.replace(tmp, path)
+PY
+			fi
 		fi
 		log "[AB] finish: A 維持 (B=${b:0:12} 棄却) reason=$reason"
 	fi
@@ -848,9 +872,85 @@ _ab_repo_queue_discard_withdrawn() {
 }
 
 # 境界 (play_one_game 冒頭): 候補があれば A/B を開始する。
+_ab_gate_lifecycle_lock_acquire() {
+	local lockpath="${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock" owner
+	mkdir -p "$(dirname "$lockpath")" 2>/dev/null || true
+	if ! ln -s "$$" "$lockpath" 2>/dev/null; then
+		owner=$(readlink "$lockpath" 2>/dev/null || true)
+		case "$owner" in ''|*[!0-9]*) owner="" ;; esac
+		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+			return 1
+		fi
+		rm -f "$lockpath"
+		ln -s "$$" "$lockpath" 2>/dev/null || return 1
+	fi
+	return 0
+}
+
+_ab_gate_lifecycle_lock_release() {
+	rm -f "${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock"
+}
+
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
-	[ -f "$AB_STATE_FILE" ] && return 0
+	# 進行中の rollback episode A/B が有効期限を超過していたら、性能敗北扱いにせず
+	# _ab_gate_after_game / watchdog と同一のライフサイクルロック下で再確認・退役・終端化する。
+	if [ -f "$AB_STATE_FILE" ]; then
+		if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 &&
+			command -v _rollback_episode_active >/dev/null 2>&1 &&
+			command -v _rollback_episode_age_expired >/dev/null 2>&1 &&
+			command -v _rollback_episode_close_expired >/dev/null 2>&1 &&
+			command -v _ab_integrity_retire_stale >/dev/null 2>&1 &&
+			_rollback_episode_state_is_experiment &&
+			_rollback_episode_active &&
+			_rollback_episode_age_expired; then
+			_ab_gate_lifecycle_lock_acquire || return 0
+			if [ -f "$AB_STATE_FILE" ] &&
+				_rollback_episode_state_is_experiment &&
+				_rollback_episode_active &&
+				_rollback_episode_age_expired; then
+				local _rb_active_root _rb_active_ctrl
+				_rb_active_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+				_rb_active_ctrl=$(_rollback_episode_get control_hash)
+				if _ab_integrity_retire_stale "rollback_episode_expired" "$_rb_active_root" "$_rb_active_ctrl"; then
+					if [ -f "$AB_CANDIDATE_DIR/meta.json" ] &&
+						{ [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; }; then
+						mkdir -p "$AB_HISTORY_DIR" || true
+						mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+					fi
+					_rollback_episode_close_expired "episode_age_expired_active_ab" "$_rb_active_root"
+				fi
+			fi
+			_ab_gate_lifecycle_lock_release
+			if [ -f "$AB_STATE_FILE" ]; then
+				return 0
+			fi
+		else
+			return 0
+		fi
+	fi
+	# rollback episode が予算超過（年齢/候補数）または既に非 active のまま待機中の
+	# 古い rollback 候補を抱え続けないよう、候補スロットを退避し active なら共通終端処理で閉じる。
+	if [ -f "$AB_CANDIDATE_DIR/meta.json" ] && [ -f "$AB_CANDIDATE_DIR/strategy.py" ] &&
+		{ [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; }; then
+		if command -v _rollback_episode_active >/dev/null 2>&1 && ! _rollback_episode_active; then
+			local _rb_archive_closed
+			mkdir -p "$AB_HISTORY_DIR" || true
+			_rb_archive_closed="$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)"
+			mv "$AB_CANDIDATE_DIR" "$_rb_archive_closed" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			log "[ROLLBACK-EPISODE] 終了済みepisodeの残留rollback候補を退避"
+		elif command -v _rollback_episode_exhausted_by_budget >/dev/null 2>&1 &&
+			command -v _rollback_episode_close_expired >/dev/null 2>&1 &&
+			_rollback_episode_exhausted_by_budget; then
+			local _rb_root _rb_archive
+			_rb_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+			_rollback_episode_close_expired "episode_budget_exhausted_pending_candidate" "$_rb_root"
+			mkdir -p "$AB_HISTORY_DIR" || true
+			_rb_archive="$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)"
+			mv "$AB_CANDIDATE_DIR" "$_rb_archive" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			log "[ROLLBACK-EPISODE] 待機中の期限切れrollback候補を退避 (${_rb_root:0:12})"
+		fi
+	fi
 	# rollback episode active時は、空いている candidate slotへ次のrollback候補を補充する。
 	# 改善候補が既に入っている場合は上書きせず、通常候補の実験を先に終える。
 	if command -v _rollback_episode_prepare_candidate >/dev/null 2>&1; then
@@ -1035,21 +1135,11 @@ _ab_gate_after_game_body() {
 # symlink lock は作成と owner pid の公開が atomic。lock 保持中の呼び出しは副作用なしで
 # 抜け、stale lock は owner pid が死んでいる時だけ回収する。
 _ab_gate_after_game() {
-	local lockpath owner rc
-	lockpath="${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock"
-	mkdir -p "$(dirname "$lockpath")" 2>/dev/null || true
-	if ! ln -s "$$" "$lockpath" 2>/dev/null; then
-		owner=$(readlink "$lockpath" 2>/dev/null || true)
-		case "$owner" in ''|*[!0-9]*) owner="" ;; esac
-		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-			return 0
-		fi
-		rm -f "$lockpath"
-		ln -s "$$" "$lockpath" 2>/dev/null || return 0
-	fi
+	local rc
+	_ab_gate_lifecycle_lock_acquire || return 0
 	_ab_gate_after_game_body "$@"
 	rc=$?
-	rm -f "$lockpath"
+	_ab_gate_lifecycle_lock_release
 	return "$rc"
 }
 

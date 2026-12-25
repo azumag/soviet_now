@@ -472,13 +472,18 @@ def quantile(values: list[int], p: float) -> float:
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 
+SOVIET_BONUS = 1_000_000_000
+
+
 def composite(scores: list[int]) -> float:
     if not scores:
         return 0.0
-    mean = sum(scores) / len(scores)
-    variance = sum((x - mean) ** 2 for x in scores) / len(scores) if len(scores) > 1 else 0.0
-    lcb = mean - 1.28 * (math.sqrt(variance) / math.sqrt(len(scores)))
-    return 0.55 * quantile(scores, 0.50) + 0.30 * quantile(scores, 0.25) + 0.15 * lcb
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from lib.eval_stats import metrics as _eval_metrics
+
+    m = _eval_metrics(scores)
+    return float(m["comp"]) if m else 0.0
 
 
 def compute_strategy_hash(path: Path) -> str:

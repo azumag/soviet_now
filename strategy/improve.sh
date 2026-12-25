@@ -388,20 +388,19 @@ def metrics(scores):
     vals = []
     for raw in scores or []:
         try:
-            vals.append(float(raw))
+            vals.append(int(float(raw)))
         except Exception:
             pass
     if not vals:
         return None
-    mean = sum(vals) / len(vals)
-    if len(vals) > 1:
-        var = sum((x - mean) ** 2 for x in vals) / len(vals)
-        lcb = mean - 1.28 * (math.sqrt(var) / math.sqrt(len(vals)))
-    else:
-        lcb = mean
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(vals)
     return {
-        "n": len(vals),
-        "comp": 0.55 * quantile(vals, 0.50) + 0.30 * quantile(vals, 0.25) + 0.15 * lcb,
+        "n": m["n"],
+        "comp": m["comp"],
     }
 
 def boolish(value, default=True):
@@ -3054,17 +3053,14 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def metrics(scores):
-    xs = [int(x) for x in scores]
-    if not xs:
+    if not scores:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 def key(m):
     if not m:
@@ -3150,7 +3146,7 @@ _corner_notice_blocks_improvement() {
 
 record_completed_game_for_adaptive_improvement() {
 	local archive_file="$1" score="$2" soviet="$3" russia="${4:-false}"
-	local played_hash="" current_hash=""
+	local played_hash="" current_hash="" root_strategy_hash=""
 	if [ -f "${STRATEGY_FILE}.game_snapshot" ]; then
 		played_hash=$(python3 extract_decide_hash.py "${STRATEGY_FILE}.game_snapshot" 2>/dev/null || echo "")
 	fi
@@ -3160,6 +3156,7 @@ record_completed_game_for_adaptive_improvement() {
 	if [ -f "$STRATEGY_FILE" ]; then
 		current_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "")
 	fi
+	root_strategy_hash="$current_hash"
 
 	# インターリーブ A/B 中は B 腕の試合も正規の試合として、その腕の hash に帳簿を付ける (root と異なる hash でも
 	# 「別戦略の混入」扱いにしない)。
@@ -3182,7 +3179,7 @@ record_completed_game_for_adaptive_improvement() {
 		INSTADEATH_RECORD_RAW="${LAST_RAW_SCORE:-}" \
 		INSTADEATH_RECORD_TURNS="${LAST_TURNS:-}" \
 			update_rolling_scores "$score" "$archive_file"
-		if [ -n "$current_hash" ]; then
+		if [ -n "$current_hash" ] && [ "$current_hash" = "$root_strategy_hash" ]; then
 			INSTADEATH_RECORD_RAW="${LAST_RAW_SCORE:-}" \
 			INSTADEATH_RECORD_TURNS="${LAST_TURNS:-}" \
 				_update_current_strategy_run "$current_hash" "$score" "$archive_file"
@@ -3549,13 +3546,12 @@ def comp(scores):
     xs = [as_int(x) for x in scores]
     if not xs:
         return 0.0
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    return 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return float(m["comp"]) if m else 0.0
 
 def row_comp(row):
     explicit = as_float(row.get("comp", 0.0), 0.0)
@@ -3918,14 +3914,12 @@ def metrics(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "n": m["n"]}
 
 attempt = load(attempt_file, {})
 origin = load(origin_file, {})

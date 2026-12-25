@@ -2032,14 +2032,12 @@ def metrics(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 def boolish(value, default=True):
     if value is None:
@@ -2435,14 +2433,12 @@ def metrics_from_scores(scores):
             pass
     if not xs:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(xs)
+    return {"comp": m["comp"], "p50": m["p50"], "p25": m["p25"], "lcb": m["lcb"], "n": m["n"]}
 
 origin = load(origin_file, {})
 rolling = load(rolling_file, {})
@@ -2607,8 +2603,69 @@ cp "$STRATEGY_FILE" "tmp/revert_strategy.py"
 
 # 改善前のdecide()ハッシュを記録
 HASH_BEFORE=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "")
-HOST_REJECTED_HASHES_FILE="$HOST_ROOT/$REJECTED_HASHES_FILE"
-HOST_REJECTED_HASH_META_FILE="$HOST_ROOT/$REJECTED_HASH_META_FILE"
+_resolve_host_path() {
+	case "$1" in
+	/*) printf '%s\n' "$1" ;;
+	*) printf '%s/%s\n' "$HOST_ROOT" "$1" ;;
+	esac
+}
+HOST_REJECTED_HASHES_FILE=$(_resolve_host_path "$REJECTED_HASHES_FILE")
+HOST_REJECTED_HASH_META_FILE=$(_resolve_host_path "$REJECTED_HASH_META_FILE")
+HOST_AB_REJECTED_FILE=$(_resolve_host_path "${AB_REJECTED_FILE:-${REJECTED_HASHES_FILE:-${TMP_STATE_DIR:-tmp/state}/rejected_hashes.txt}}")
+
+_check_staging_rejected_hash() {
+	local h="$1"
+	[ -n "$h" ] || return 1
+	# A/B 棄却ファイル (メタ無し legacy 行も含む) を、prune を伴う rollback 照合より先に読み取り専用で確認する。
+	if [ -n "${HOST_AB_REJECTED_FILE:-}" ] && [ -f "$HOST_AB_REJECTED_FILE" ] && grep -qxF "$h" "$HOST_AB_REJECTED_FILE" 2>/dev/null; then
+		return 0
+	fi
+	if [ -f "$HOST_REJECTED_HASHES_FILE" ] && REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$h"; then
+		return 0
+	fi
+	return 1
+}
+
+_SHADOW_GATE_MSG=""
+_run_shadow_diff_gate() {
+	local cand_file="$1"
+	_SHADOW_GATE_MSG=""
+	[ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] || return 0
+	[ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ] || return 0
+	local _shadow_hist_args=() _hf _hf_resolved _shadow_root_helpers _shadow_gate_out _rc=0
+	for _hf in $HISTORY_FILES; do
+		_hf_resolved="$_hf"
+		case "$_hf" in
+		/*) ;;
+		*)
+			if [ -f "$HOST_ROOT/$_hf" ]; then
+				_hf_resolved="$HOST_ROOT/$_hf"
+			fi
+			;;
+		esac
+		_shadow_hist_args+=("--history-file" "$_hf_resolved")
+	done
+	_shadow_root_helpers="${SANDBOX_HELPERS_BASELINE_DIR:-$PWD/strategy_helpers}"
+	if _shadow_gate_out=$(python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
+		--repo-root "$HOST_ROOT" \
+		--root-strategy "$PWD/strategy.py" \
+		--root-helpers "$_shadow_root_helpers" \
+		--cand-strategy "$PWD/$cand_file" \
+		--cand-helpers "$PWD/strategy_helpers" \
+		--min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
+		--limit "${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
+		--min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
+		--delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
+		--fallback-dir "$HOST_ROOT/game_history" \
+		"${_shadow_hist_args[@]}" 2>&1); then
+		_rc=0
+	else
+		_rc=$?
+	fi
+	_SHADOW_GATE_MSG=$(printf '%s\n' "$_shadow_gate_out" | grep -v '^[[:space:]]*$' | tail -n 1)
+	[ -n "$_SHADOW_GATE_MSG" ] || _SHADOW_GATE_MSG="shadow diff gate exited rc=$_rc"
+	return "$_rc"
+}
 
 improve_ok=false
 sandbox_ready=false
@@ -2638,20 +2695,28 @@ export ANALYSIS_EVIDENCE_HOST ANALYSIS_EVIDENCE_SHA256
 cp "$ANALYSIS_EVIDENCE_HOST" tmp/analysis_evidence.json || exit 81
 
 # --- プロンプトに埋め込む参照データ（小さくて重要なもの） ---
-python3 - "$IMPROVE_BRIEF_FILE" "$batch_summary_file" "$STRATEGY_ADVICE_FILE" "$CHANGE_LOG_FILE_HOST" "$SCORES" "$NUM_GAMES" "$best_game_path" "$worst_game_path" "$HISTORY_FILES" "$HASH_ARCHIVE_KEEP_TOP" <<'PY'
+python3 - "$IMPROVE_BRIEF_FILE" "$batch_summary_file" "$STRATEGY_ADVICE_FILE" "$CHANGE_LOG_FILE_HOST" "$SCORES" "$NUM_GAMES" "$best_game_path" "$worst_game_path" "$HISTORY_FILES" "$HASH_ARCHIVE_KEEP_TOP" "$HASH_BEFORE" "${ROLLBACK_DOC_MAX_AGE_SEC:-604800}" <<'PY'
 import collections
 import json
 import os
 import re
 import statistics
 import sys
+import time
 
 out_file, batch_file, advice_file, change_log_file, scores_raw, num_games_raw, best_path, worst_path, history_files_raw, keep_top_raw = sys.argv[1:11]
+hash_before = sys.argv[11] if len(sys.argv) > 11 else ""
+rollback_doc_max_age_raw = sys.argv[12] if len(sys.argv) > 12 else "604800"
 
 try:
     keep_top = int(keep_top_raw)
 except Exception:
     keep_top = 50
+
+try:
+    rollback_doc_max_age = float(rollback_doc_max_age_raw)
+except Exception:
+    rollback_doc_max_age = 604800.0
 
 def read_text(path: str) -> str:
     if path and os.path.exists(path):
@@ -2952,6 +3017,22 @@ def extract_markdown_section(text: str, heading: str):
             lines.append(s.strip())
     return lines
 
+def rollback_doc_is_stale(path: str) -> bool:
+    if not path or not os.path.exists(path):
+        return False
+    if rollback_doc_max_age <= 0:
+        return False
+    try:
+        age = time.time() - os.stat(path).st_mtime
+    except Exception:
+        return False
+    if age < rollback_doc_max_age:
+        return False
+    text = read_text(path)
+    if hash_before and hash_before in text:
+        return False
+    return True
+
 scores = []
 for tok in scores_raw.split():
     try:
@@ -2962,8 +3043,10 @@ for tok in scores_raw.split():
 batch = read_text(batch_file)
 advice = read_text(advice_file)
 change_log = read_text(change_log_file)
-rollback_analysis = read_text("tmp/state/last_rollback_analysis.md")
-rollback_postmortem = read_text("tmp/state/last_rollback_postmortem.md")
+rollback_analysis_path = "tmp/state/last_rollback_analysis.md"
+rollback_postmortem_path = "tmp/state/last_rollback_postmortem.md"
+rollback_analysis = "" if rollback_doc_is_stale(rollback_analysis_path) else read_text(rollback_analysis_path)
+rollback_postmortem = "" if rollback_doc_is_stale(rollback_postmortem_path) else read_text(rollback_postmortem_path)
 history_paths = [p for p in history_files_raw.split() if p]
 nation_progress = summarize_nation_progress(history_paths)
 with open(os.environ["ANALYSIS_EVIDENCE_HOST"], encoding="utf-8") as evidence_file:
@@ -2976,17 +3059,16 @@ top_reasons = re.findall(r"^\s{2}([A-Z0-9_]+): .*avg_score_delta=([0-9.\-]+)", b
 high_low = re.search(r"高スコア群の reason 上位5:\n((?:\s+.+\n){1,8})\s+低スコア群の reason 上位5:\n((?:\s+.+\n){1,8})", batch)
 height_line = re.search(r"高スコア群: 序盤avg=([\-0-9.]+), 終盤avg=([\-0-9.]+).*\n\s+低スコア群: 序盤avg=([\-0-9.]+), 終盤avg=([\-0-9.]+)", batch)
 
-change_lines = []
+all_change_lines = []
 for line in change_log.splitlines():
     s = line.strip()
     if not s:
         continue
     if s.startswith("==="):
-        change_lines.append(s)
+        all_change_lines.append(s)
     elif s.startswith("+#") or s.startswith("-#"):
-        change_lines.append(s[2:].strip())
-    if len(change_lines) >= 10:
-        break
+        all_change_lines.append(s[2:].strip())
+change_lines = all_change_lines[-12:]
 
 advice_lines = []
 intake_advice_lines = []
@@ -3066,6 +3148,9 @@ if os.environ.get("IMPROVE_REASON", "normal") == "escape_ai":
 if scores:
     summary_lines.append(
         f"- scores: {' '.join(map(str, scores))}"
+    )
+    summary_lines.append(
+        "- score_scale: eval_score (terminal/type bonus込み。batch_summaryや個別ゲーム行のraw scoreとは別尺度)"
     )
     summary_lines.append(
         f"- min={min(scores)} median={statistics.median(scores):.1f} avg={statistics.mean(scores):.1f} max={max(scores)} n={len(scores)}"
@@ -3332,10 +3417,34 @@ PY
 USER_REVIEW_FILE_HOST="data/user_review.md"
 rm -f "tmp/user_review_checks.json" 2>/dev/null || true
 
+# rollback 分析/ポストモーテムが古い別系統の内容でないか判定する。
+# mtime が ROLLBACK_DOC_MAX_AGE_SEC 以上古く、現行 strategy.py の decide hash を
+# 含まない場合はブリーフ・参照ファイルから除外する。
+_rollback_doc_usable() {
+	local path="$1" max_age="${ROLLBACK_DOC_MAX_AGE_SEC:-604800}" now mtime hash
+	[ -f "$path" ] && [ -s "$path" ] || return 1
+	case "$max_age" in '' | *[!0-9]*) max_age=604800 ;; esac
+	if [ "$max_age" -gt 0 ]; then
+		now=$(date +%s)
+		mtime=$(stat -c %Y "$path" 2>/dev/null || stat -f %m "$path" 2>/dev/null || echo "$now")
+		case "$mtime" in '' | *[!0-9]*) mtime="$now" ;; esac
+		if [ "$((now - mtime))" -ge "$max_age" ]; then
+			hash="${HASH_BEFORE:-}"
+			if [ -z "$hash" ] && [ -f "${STRATEGY_FILE:-strategy.py}" ]; then
+				hash=$(python3 extract_decide_hash.py "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+			fi
+			if [ -z "$hash" ] || ! grep -qF "$hash" "$path" 2>/dev/null; then
+				return 1
+			fi
+		fi
+	fi
+	return 0
+}
+
 improve_ref_files=("$batch_summary_file" "$IMPROVE_BRIEF_FILE" "tmp/analysis_evidence.json")
 [ -f "$STRATEGY_ADVICE_FILE" ] && [ -s "$STRATEGY_ADVICE_FILE" ] && improve_ref_files+=("$STRATEGY_ADVICE_FILE")
-[ -f "$ROLLBACK_POSTMORTEM_FILE" ] && [ -s "$ROLLBACK_POSTMORTEM_FILE" ] && improve_ref_files+=("$ROLLBACK_POSTMORTEM_FILE")
-[ -f "$ROLLBACK_ANALYSIS_FILE" ] && [ -s "$ROLLBACK_ANALYSIS_FILE" ] && improve_ref_files+=("$ROLLBACK_ANALYSIS_FILE")
+_rollback_doc_usable "$ROLLBACK_POSTMORTEM_FILE" && improve_ref_files+=("$ROLLBACK_POSTMORTEM_FILE")
+_rollback_doc_usable "$ROLLBACK_ANALYSIS_FILE" && improve_ref_files+=("$ROLLBACK_ANALYSIS_FILE")
 [ -f "data/mandatory_themes.txt" ] && [ -s "data/mandatory_themes.txt" ] && improve_ref_files+=("data/mandatory_themes.txt")
 [ -f "$USER_REVIEW_FILE_HOST" ] && [ -s "$USER_REVIEW_FILE_HOST" ] && improve_ref_files+=("$USER_REVIEW_FILE_HOST")
 _ab_rejection_immediate=false
@@ -3448,8 +3557,8 @@ manifest_file="tmp/sandbox_files.md"
 	echo "### 必須参照ファイル（固定）"
 	echo '- tmp/improve_brief.md — 今回の改善で最初に読む圧縮サマリ（最重要、終盤8ターンと max_y>=2.0 の要約付き）'
 	[ -f "$STRATEGY_ADVICE_FILE" ] && printf -- '- %s — 視聴者由来の優先改善仮説。存在する場合は improve_brief の次に読む\n' "$STRATEGY_ADVICE_FILE"
-	[ -f "$ROLLBACK_POSTMORTEM_FILE" ] && printf -- '- %s — 直近rollbackのAIポストモーテム。存在する場合は rollback_analysis より先に読む\n' "$ROLLBACK_POSTMORTEM_FILE"
-		[ -f "$ROLLBACK_ANALYSIS_FILE" ] && printf -- '- %s — 直近rollbackの原因分析。存在する場合は change_log の前に読む\n' "$ROLLBACK_ANALYSIS_FILE"
+	_rollback_doc_usable "$ROLLBACK_POSTMORTEM_FILE" && printf -- '- %s — 直近rollbackのAIポストモーテム。存在する場合は rollback_analysis より先に読む\n' "$ROLLBACK_POSTMORTEM_FILE"
+		_rollback_doc_usable "$ROLLBACK_ANALYSIS_FILE" && printf -- '- %s — 直近rollbackの原因分析。存在する場合は change_log の前に読む\n' "$ROLLBACK_ANALYSIS_FILE"
 		[ -f "$USER_REVIEW_FILE_HOST" ] && [ -s "$USER_REVIEW_FILE_HOST" ] && printf -- '- %s — 人間レビュー。指摘事項は最優先。最終的な充足判定は Stage 3 の LLM review verdict で行う\n' "$USER_REVIEW_FILE_HOST"
 		echo '- strategy.py.staging — 変更対象の現行戦略（必ず最初に読む）'
 	echo '- tmp/batch_summary.txt — reason分布/高低比較（必ず読む）'
@@ -3907,11 +4016,27 @@ EOF
 			# 最近リジェクトされたハッシュは強い観測ログに残すが、適用は実ゲーム評価へ進める。
 			# 一方で実質無変更や文言だけの変更は探索を進めず、ここで再試行させる。
 			HASH_STAGING=$(python3 extract_decide_hash.py "$STAGING_FILE" 2>/dev/null || echo "")
-			if [ -n "$HASH_STAGING" ] && [ -f "$HOST_REJECTED_HASHES_FILE" ]; then
-				if REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$HASH_STAGING"; then
-					log "[IMPROVE] ハッシュ反復検出: $HASH_STAGING (過去にリジェクト済み、起動検証OKのため適用は継続)"
-					_improve_note "validation observation: repeated rejected hash $HASH_STAGING; apply continues because runtime smoke passed"
+			_staging_rejected_hash=false
+			if _check_staging_rejected_hash "$HASH_STAGING"; then
+				_staging_rejected_hash=true
+			fi
+			if [ "$_staging_rejected_hash" = true ]; then
+				if [ "${IMPROVE_REJECT_REPEATED_HASH:-1}" = "1" ]; then
+					log "[IMPROVE] ハッシュ反復検出: $HASH_STAGING (棄却済み hash → 差し戻し)"
+					VALIDATE_ERROR="棄却済みの戦略 hash ($HASH_STAGING) が再提案された。棄却済み方針と同一の戦略は再適用できない。別の方針・ロジックへ変更せよ。"
+					_improve_note "validation observation: repeated rejected hash $HASH_STAGING; rejected hash rollback"
+					_improve_note "validation failed (fresh ${fresh_retry}/${IMPROVE_MAX_RETRIES}, continue ${continue_retry}/${IMPROVE_CONTINUE_MAX}): ${VALIDATE_ERROR}"
+					if [ "$continue_retry" -lt "$IMPROVE_CONTINUE_MAX" ]; then
+						continue_retry=$((continue_retry + 1))
+						continue
+					fi
+					_improve_note "continuation budget exhausted for fresh retry ${fresh_retry}/${IMPROVE_MAX_RETRIES}; restart with clean sandbox"
+					fresh_retry=$((fresh_retry + 1))
+					continue_retry=0
+					continue
 				fi
+				log "[IMPROVE] ハッシュ反復検出: $HASH_STAGING (過去にリジェクト済み、起動検証OKのため適用は継続)"
+				_improve_note "validation observation: repeated rejected hash $HASH_STAGING; apply continues because runtime smoke passed"
 			fi
 			if [ -n "$HASH_STAGING" ] && [ "$HASH_STAGING" = "$HASH_BEFORE" ] && [ "$helper_changed" != true ]; then
 				log "[IMPROVE] decide()本体に実質的変更なし (hash=$HASH_STAGING)"
@@ -3971,6 +4096,33 @@ PY2
 			if [ "$staging_changed" = true ] && _strategy_change_introduces_fixed_turn_gate "strategy.py" "$STAGING_FILE"; then
 				log "[IMPROVE] 固定ターンゲートを検出 (起動検証OKのため適用は継続)"
 				_improve_note "validation observation: fixed-turn gate; apply continues because runtime smoke passed"
+			fi
+
+			if [ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] && [ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ]; then
+				if _run_shadow_diff_gate "$STAGING_FILE"; then
+					_shadow_gate_rc=0
+				else
+					_shadow_gate_rc=$?
+				fi
+				if [ "$_shadow_gate_rc" -eq 2 ] || [ "$_shadow_gate_rc" -eq 3 ]; then
+					log "[IMPROVE] shadow diff gate 不合格 (rc=$_shadow_gate_rc): $_SHADOW_GATE_MSG"
+					VALIDATE_ERROR="$_SHADOW_GATE_MSG"
+					_improve_note "validation failed (fresh ${fresh_retry}/${IMPROVE_MAX_RETRIES}, continue ${continue_retry}/${IMPROVE_CONTINUE_MAX}): ${VALIDATE_ERROR}"
+					if [ "$continue_retry" -lt "$IMPROVE_CONTINUE_MAX" ]; then
+						continue_retry=$((continue_retry + 1))
+						continue
+					fi
+					_improve_note "continuation budget exhausted for fresh retry ${fresh_retry}/${IMPROVE_MAX_RETRIES}; restart with clean sandbox"
+					fresh_retry=$((fresh_retry + 1))
+					continue_retry=0
+					continue
+				elif [ "$_shadow_gate_rc" -ne 0 ]; then
+					log "[IMPROVE] shadow diff gate 実行不可 (rc=$_shadow_gate_rc) → 観測のみで継続: $_SHADOW_GATE_MSG"
+					_improve_note "validation observation: shadow diff gate unavailable (rc=$_shadow_gate_rc); apply continues"
+				else
+					log "[IMPROVE] shadow diff gate 通過: $_SHADOW_GATE_MSG"
+					_improve_note "validation observation: shadow diff gate passed: ${_SHADOW_GATE_MSG:0:160}"
+				fi
 			fi
 
 				strategy_diff=""
@@ -4075,13 +4227,18 @@ ${helpers_diff}"
 			if validate_strategy_with_helpers "$STAGING_FILE" "strategy_helpers"; then
 				_review_reverted=false
 				_r_hash=$(python3 extract_decide_hash.py "$STAGING_FILE" 2>/dev/null || echo "")
-				if [ -n "$_r_hash" ] && [ -f "$HOST_REJECTED_HASHES_FILE" ]; then
-					if REJECTED_HASHES_FILE="$HOST_REJECTED_HASHES_FILE" REJECTED_HASH_META_FILE="$HOST_REJECTED_HASH_META_FILE" _is_recently_rejected_for_rollback "$_r_hash"; then
+				if _check_staging_rejected_hash "$_r_hash"; then
+					if [ "${IMPROVE_REJECT_REPEATED_HASH:-1}" = "1" ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: 棄却済み hash ($_r_hash) → スナップショット復元"
+						_improve_note "Stage3: review mutation rejected (repeated rejected hash) → restore snapshot"
+						cp "$_pre_review_snapshot" "$STAGING_FILE"
+						_review_reverted=true
+					else
 						log "[IMPROVE] Stage 3 レビュー修正: ハッシュ反復検出 (起動検証OKのため適用は継続)"
 						_improve_note "Stage3: review mutation observation: repeated rejected hash; apply continues"
 					fi
 				fi
-				if [ -n "$_r_hash" ] && [ "$_r_hash" = "$HASH_BEFORE" ]; then
+				if [ "$_review_reverted" != true ] && [ -n "$_r_hash" ] && [ "$_r_hash" = "$HASH_BEFORE" ]; then
 					log "[IMPROVE] Stage 3 レビュー修正: decide()本体に変更なし → スナップショット復元"
 					_improve_note "Stage3: review mutation rejected (no logic change) → restore snapshot"
 					cp "$_pre_review_snapshot" "$STAGING_FILE"
@@ -4096,6 +4253,22 @@ ${helpers_diff}"
 				if [ "$_review_reverted" != true ] && _strategy_change_introduces_fixed_turn_gate "strategy.py" "$STAGING_FILE"; then
 					log "[IMPROVE] Stage 3 レビュー修正: 固定ターンゲート検出 (起動検証OKのため適用は継続)"
 					_improve_note "Stage3: review mutation observation: fixed-turn gate; apply continues"
+				fi
+				if [ "$_review_reverted" != true ]; then
+					if _run_shadow_diff_gate "$STAGING_FILE"; then
+						_r_shadow_rc=0
+					else
+						_r_shadow_rc=$?
+					fi
+					if [ "$_r_shadow_rc" -eq 2 ] || [ "$_r_shadow_rc" -eq 3 ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: shadow diff gate 不合格 (rc=$_r_shadow_rc) → スナップショット復元: $_SHADOW_GATE_MSG"
+						_improve_note "Stage3: review mutation rejected (shadow diff gate rc=$_r_shadow_rc) → restore snapshot"
+						cp "$_pre_review_snapshot" "$STAGING_FILE"
+						_review_reverted=true
+					elif [ "$_r_shadow_rc" -ne 0 ]; then
+						log "[IMPROVE] Stage 3 レビュー修正: shadow diff gate 実行不可 (rc=$_r_shadow_rc) → 観測のみで継続: $_SHADOW_GATE_MSG"
+						_improve_note "Stage3: review mutation observation: shadow diff gate unavailable (rc=$_r_shadow_rc); apply continues"
+					fi
 				fi
 				if [ "$_review_reverted" != true ]; then
 					log "[IMPROVE] Stage 3 レビュー修正: 起動検証成功"

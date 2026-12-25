@@ -5,6 +5,7 @@
 # 各機能は core/, strategy/, broadcast/, infra/ のモジュールに分割されている。
 
 ELOOP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export ELOOP_LIB_DIR
 cd "$ELOOP_LIB_DIR"
 
 [ -f "$ELOOP_LIB_DIR/.env" ] && set -a && . "$ELOOP_LIB_DIR/.env" && set +a

@@ -43,6 +43,27 @@ _ab_integrity_retire_stale() {
 	reason="${kind}: observed=${observed:-?} expected=${expected:-?}"
 	reg_before=$(_ab_state_get regression_disabled_before)
 	[ -n "$reg_before" ] || reg_before=0
+	local _st_meta a_hash="" b_hash="" games_recorded=0 change_log_target
+	_st_meta=$(python3 - "$AB_STATE_FILE" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    st = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    st = {}
+games = st.get("games_recorded", 0)
+print("%s\t%s\t%s" % (st.get("a_hash", "") or "", st.get("b_hash", "") or "", games if games is not None else 0))
+PY
+)
+	IFS=$'\t' read -r a_hash b_hash games_recorded <<<"$_st_meta"
+	change_log_target="${CHANGE_LOG_FILE_HOST:-${CHANGE_LOG_FILE:-logs/change_log.txt}}"
+	if [ -n "$change_log_target" ]; then
+		mkdir -p "$(dirname "$change_log_target")" 2>/dev/null || true
+		echo "=== $(date '+%Y-%m-%d %H:%M') [A/B STALE-RETIRED: kind=${kind} A=${a_hash:0:12} B=${b_hash:0:12} games=${games_recorded} — 勝敗なしの未決着退役。性能敗北ではないため同方針の再提案可] ===" >>"$change_log_target" 2>/dev/null || true
+		if [ -f "$change_log_target" ] && [ "$(wc -l <"$change_log_target")" -gt 200 ]; then
+			tail -200 "$change_log_target" >"$change_log_target.tmp" 2>/dev/null &&
+				mv "$change_log_target.tmp" "$change_log_target"
+		fi
+	fi
 
 	# state に退役理由を確定してから archive する。A/B の勝敗ではないため winner は付けない。
 	python3 - "$AB_STATE_FILE" "$reason" "$kind" "$observed" "$expected" <<'PY' 2>/dev/null || true

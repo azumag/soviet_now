@@ -17,7 +17,7 @@ fi
 
 _write_rollback_analysis_file() {
 	local current_hash="$1" rollback_hash="$2" regression_result="$3" rollback_note="$4" game_num="${5:-}"
-	python3 - "$ROLLING_SCORES_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$current_hash" "$rollback_hash" "$regression_result" "$rollback_note" "$ROLLBACK_ANALYSIS_FILE" "score_history.txt" "$game_num" "eval_score_history.txt" <<'PY'
+	ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$current_hash" "$rollback_hash" "$regression_result" "$rollback_note" "$ROLLBACK_ANALYSIS_FILE" "score_history.txt" "$game_num" "eval_score_history.txt" <<'PY'
 import json
 import math
 import os
@@ -67,19 +67,13 @@ def quantile(vals, p):
 def metrics(scores):
     if not scores:
         return None
-    xs = [int(x) for x in scores]
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in xs) / n
-        std = math.sqrt(var)
-    else:
-        std = 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "mean": mean, "n": n}
+    if os.environ.get("ELOOP_LIB_DIR"):
+        if os.environ["ELOOP_LIB_DIR"] not in sys.path:
+            sys.path.insert(0, os.environ["ELOOP_LIB_DIR"])
+    elif os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    from lib.eval_stats import metrics as _eval_metrics
+    return _eval_metrics(scores)
 
 def recent_archives(data):
     arcs = (data or {}).get("_recent_archives", []) or []
@@ -999,7 +993,7 @@ _refresh_best_strategy_anchor() {
 	# 第1引数 current_hash は従来どおり ranking 除外用なので、本番の退行判定では
 	# live hash を第1引数へ混ぜない（建国優先の現行戦略を候補から外さない）。
 	local live_hash="${2:-$current_hash}"
-	python3 - "$ROLLING_SCORES_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" "$STRATEGY_HASH_ARCHIVE_DIR" "$REJECTED_HASHES_FILE" \
+	ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" "$STRATEGY_HASH_ARCHIVE_DIR" "$REJECTED_HASHES_FILE" \
 		"${DIVERSITY_PREMIUM_ENABLED:-0}" "${DIVERSITY_PREMIUM_WEIGHT:-300}" "${EXPLORE_GAP_MAX_RATIO:-0.07}" \
 		"${TABU_ENABLED:-0}" "${TABU_SIGNATURES_FILE:-tmp/state/tabu_signatures.jsonl}" "${TABU_DISTANCE_THRESHOLD:-0.15}" \
 		"${BEHAVIOR_SIGNATURES_FILE:-tmp/state/behavior_signatures.json}" "${LAST_ANCHOR_CHANGE_FILE:-tmp/state/last_anchor_change.md}" \
@@ -1179,26 +1173,21 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def metrics(scores):
-    xs = [int(v) for v in scores]
-    if len(xs) < min_games:
+    if os.environ.get("ELOOP_LIB_DIR"):
+        if os.environ["ELOOP_LIB_DIR"] not in sys.path:
+            sys.path.insert(0, os.environ["ELOOP_LIB_DIR"])
+    elif os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores, w_p50=w_p50, w_p25=w_p25, w_lcb=w_lcb, lcb_z=lcb_z, min_games=min_games)
+    if m is None:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in xs) / n
-        std = math.sqrt(var)
-    else:
-        std = 0.0
-    lcb = mean - lcb_z * (std / math.sqrt(n))
-    comp = (w_p50 * p50) + (w_p25 * p25) + (w_lcb * lcb)
     return {
-        "comp": comp,
-        "p50": p50,
-        "p25": p25,
-        "lcb": lcb,
-        "n": n,
+        "comp": m["comp"],
+        "p50": m["p50"],
+        "p25": m["p25"],
+        "lcb": m["lcb"],
+        "n": m["n"],
     }
 
 def _parse_high_type_counts(peak_str):
@@ -1496,6 +1485,7 @@ payload = {
     "best_max_type": int(best_objective.get("best_max_type", 0) or 0),
     "russia_count": int(best_objective.get("russia_count", 0) or 0),
     "soviet_count": int(best_objective.get("soviet_count", 0) or 0),
+    "metrics_version": 2,
     "updated_at": int(time.time()),
 }
 anchor_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -1639,6 +1629,7 @@ payload = {
     "best_max_type": int(current_progress.get("best_max_type", 0) or 0),
     "russia_count": int(current_progress.get("russia_count", 0) or 0),
     "soviet_count": int(current_progress.get("soviet_count", 0) or 0),
+    "metrics_version": 2,
     "updated_at": int(time.time()),
 }
 with open(out_file, "w", encoding="utf-8") as f:
@@ -1669,7 +1660,7 @@ _branch_transition_after_improve() {
 	local base_hash="$1" new_hash="$2"
 	[ -n "$new_hash" ] || return 1
 	_refresh_best_strategy_anchor "" "$new_hash" >/dev/null 2>&1 || true
-	python3 - "$ACTIVE_BRANCH_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$base_hash" "$new_hash" "$(date +%s)" <<'PY' 2>/dev/null
+	ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ACTIVE_BRANCH_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$base_hash" "$new_hash" "$(date +%s)" <<'PY' 2>/dev/null
 import json
 import math
 import os
@@ -1700,31 +1691,17 @@ def metrics_from_run(path, target_hash):
             pass
     if not scores:
         return None
-    xs = sorted(scores)
-    n = len(xs)
-    mean = sum(xs) / n
-    if n == 1:
-        p25 = p50 = float(xs[0])
-        std = 0.0
-    else:
-        def q(p):
-            pos = (n - 1) * p
-            lo = int(pos)
-            hi = min(lo + 1, n - 1)
-            frac = pos - lo
-            return xs[lo] * (1.0 - frac) + xs[hi] * frac
-        p25 = q(0.25)
-        p50 = q(0.50)
-        var = sum((x - mean) ** 2 for x in xs) / n
-        std = math.sqrt(var)
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores)
     return {
-        "comp": round(comp, 4),
-        "p50": round(p50, 4),
-        "p25": round(p25, 4),
-        "lcb": round(lcb, 4),
-        "n": int(n),
+        "comp": round(m["comp"], 4),
+        "p50": round(m["p50"], 4),
+        "p25": round(m["p25"], 4),
+        "lcb": round(m["lcb"], 4),
+        "n": int(m["n"]),
     }
 
 def key(metrics):
@@ -2201,7 +2178,7 @@ _get_rolling_metrics_for_hash() {
 	local target_hash="$1"
 	[ -n "$target_hash" ] || return 1
 	[ -f "$ROLLING_SCORES_FILE" ] || return 1
-	python3 - "$ROLLING_SCORES_FILE" "$target_hash" <<'PY' 2>/dev/null
+	ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$target_hash" <<'PY' 2>/dev/null
 import json
 import math
 import os
@@ -2219,25 +2196,12 @@ if target_hash not in rolling:
 scores = [int(x) for x in rolling[target_hash].get("scores", [])]
 if not scores:
     raise SystemExit(1)
-xs = sorted(scores)
-n = len(xs)
-mean = sum(xs) / n
-if n == 1:
-    p25 = p50 = float(xs[0])
-    std = 0.0
-else:
-    def q(p):
-        pos = (n - 1) * p
-        lo = int(pos)
-        hi = min(lo + 1, n - 1)
-        frac = pos - lo
-        return xs[lo] * (1.0 - frac) + xs[hi] * frac
-    p25 = q(0.25)
-    p50 = q(0.50)
-    var = sum((x - mean) ** 2 for x in xs) / n
-    std = math.sqrt(var)
-lcb = mean - 1.28 * (std / math.sqrt(n))
-comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+_lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+if _lib_dir not in sys.path:
+    sys.path.insert(0, _lib_dir)
+from lib.eval_stats import metrics as _eval_metrics
+_m = _eval_metrics(scores)
+comp, p50, p25, lcb, n = _m["comp"], _m["p50"], _m["p25"], _m["lcb"], _m["n"]
 games_total = int(rolling[target_hash].get("games_total", n) or n)
 print(f"{comp:.2f}|{p50:.1f}|{p25:.1f}|{lcb:.1f}|{n}|{games_total}")
 PY
@@ -2247,7 +2211,7 @@ _get_current_strategy_run_metrics() {
 	local target_hash="$1"
 	[ -n "$target_hash" ] || return 1
 	[ -f "$CURRENT_STRATEGY_RUN_FILE" ] || return 1
-	python3 - "$CURRENT_STRATEGY_RUN_FILE" "$target_hash" <<'PY' 2>/dev/null
+	ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$CURRENT_STRATEGY_RUN_FILE" "$target_hash" <<'PY' 2>/dev/null
 import json
 import math
 import os
@@ -2265,25 +2229,12 @@ if str(run.get("hash", "") or "") != target_hash:
 scores = [int(x) for x in run.get("scores", [])]
 if not scores:
     raise SystemExit(1)
-xs = sorted(scores)
-n = len(xs)
-mean = sum(xs) / n
-if n == 1:
-    p25 = p50 = float(xs[0])
-    std = 0.0
-else:
-    def q(p):
-        pos = (n - 1) * p
-        lo = int(pos)
-        hi = min(lo + 1, n - 1)
-        frac = pos - lo
-        return xs[lo] * (1.0 - frac) + xs[hi] * frac
-    p25 = q(0.25)
-    p50 = q(0.50)
-    var = sum((x - mean) ** 2 for x in xs) / n
-    std = math.sqrt(var)
-lcb = mean - 1.28 * (std / math.sqrt(n))
-comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+_lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+if _lib_dir not in sys.path:
+    sys.path.insert(0, _lib_dir)
+from lib.eval_stats import metrics as _eval_metrics
+_m = _eval_metrics(scores)
+comp, p50, p25, lcb, n = _m["comp"], _m["p50"], _m["p25"], _m["lcb"], _m["n"]
 games_total = int(run.get("games_total", n) or n)
 print(f"{comp:.2f}|{p50:.1f}|{p25:.1f}|{lcb:.1f}|{n}|{games_total}")
 PY
@@ -2460,7 +2411,7 @@ _pick_best_rollback_candidate() {
 
 	local ranked
 	ranked=$(
-		python3 - "$ROLLING_SCORES_FILE" "$current_hash" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$HASH_ARCHIVE_KEEP_TOP" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" \
+		ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$current_hash" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$HASH_ARCHIVE_KEEP_TOP" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" \
 			"${OBJECTIVE_ANCHOR_PRIORITY_ENABLED:-0}" "${OBJECTIVE_ANCHOR_MIN_COMP_RATIO:-0.90}" "${OBJECTIVE_ANCHOR_MAX_COMP_GAP:-1500}" \
 			"${STRATEGY_HASH_ARCHIVE_DIR:-strategy_versions/by_hash}" "${STRATEGY_HASH_PERMANENT_ARCHIVE_DIR:-strategy_versions_archive/by_hash}" \
 			"${OBJECTIVE_FRONTIER_MIN_GAMES:-2}" <<'PY'
@@ -2511,18 +2462,14 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def metrics(scores):
-    n = len(scores)
-    mean = sum(scores) / n
-    p25 = quantile(scores, 0.25)
-    p50 = quantile(scores, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in scores) / n
-        std = math.sqrt(var)
-    else:
-        std = 0.0
-    lcb = mean - lcb_z * (std / math.sqrt(n))
-    composite = w_p50 * p50 + w_p25 * p25 + w_lcb * lcb
-    return composite, p50, p25, lcb, n
+    if not scores:
+        return 0.0, 0.0, 0.0, 0.0, 0
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores, w_p50=w_p50, w_p25=w_p25, w_lcb=w_lcb, lcb_z=lcb_z)
+    return m["comp"], m["p50"], m["p25"], m["lcb"], m["n"]
 
 def _parse_high_type_counts(peak_str):
     counts = {}
@@ -2728,8 +2675,9 @@ _prune_hash_archive_by_ranking() {
 	local current_hash=""
 	current_hash=$(python3 extract_decide_hash.py "$STRATEGY_FILE" 2>/dev/null || echo "")
 	ranked_result=$(
-		python3 - "$ROLLING_SCORES_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$HASH_ARCHIVE_KEEP_TOP" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" <<'PY' 2>/dev/null || true
+		ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$MIN_GAMES_FOR_BEST_ROLLBACK" "$HASH_ARCHIVE_KEEP_TOP" "$RANK_LCB_Z" "$RANK_WEIGHT_P50" "$RANK_WEIGHT_P25" "$RANK_WEIGHT_LCB" "$current_hash" <<'PY' 2>/dev/null || true
 import json
+import os
 import sys
 import math
 
@@ -2756,17 +2704,14 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def composite_score(scores):
-    n = len(scores)
-    mean = sum(scores) / n
-    p25 = quantile(scores, 0.25)
-    p50 = quantile(scores, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in scores) / n
-        std = math.sqrt(var)
-    else:
-        std = 0.0
-    lcb = mean - lcb_z * (std / math.sqrt(n))
-    return w_p50 * p50 + w_p25 * p25 + w_lcb * lcb, p50, p25, n
+    if not scores:
+        return 0.0, 0.0, 0.0, 0
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    from lib.eval_stats import metrics as _eval_metrics
+    m = _eval_metrics(scores, w_p50=w_p50, w_p25=w_p25, w_lcb=w_lcb, lcb_z=lcb_z)
+    return m["comp"], m["p50"], m["p25"], m["n"]
 
 rows = []
 for h, data in rs.items():
@@ -3555,7 +3500,7 @@ check_regression() {
 
 	local result
 	result=$(
-		python3 - "$ROLLING_SCORES_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$ACTIVE_BRANCH_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$strategy_hash" "$MIN_GAMES_BEFORE_REGRESSION" "$STRATEGY_HASH_ARCHIVE_DIR" "$REGRESSION_MIN_COMP_GAP" "$REGRESSION_MIN_P50_GAP" "$REGRESSION_MIN_P25_GAP" "$REGRESSION_MIN_BREACH_COUNT" "$BRANCH_MAX_DEPTH" "$BRANCH_MAX_GAMES" "$BRANCH_PATIENCE" "$BRANCH_HARD_COMP_GAP" "$BRANCH_HARD_P50_GAP" "$BRANCH_HARD_P25_GAP" "$BRANCH_HARD_MIN_BREACH_COUNT" \
+		ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$CURRENT_STRATEGY_RUN_FILE" "$ACTIVE_BRANCH_FILE" "$BEST_STRATEGY_ANCHOR_FILE" "$strategy_hash" "$MIN_GAMES_BEFORE_REGRESSION" "$STRATEGY_HASH_ARCHIVE_DIR" "$REGRESSION_MIN_COMP_GAP" "$REGRESSION_MIN_P50_GAP" "$REGRESSION_MIN_P25_GAP" "$REGRESSION_MIN_BREACH_COUNT" "$BRANCH_MAX_DEPTH" "$BRANCH_MAX_GAMES" "$BRANCH_PATIENCE" "$BRANCH_HARD_COMP_GAP" "$BRANCH_HARD_P50_GAP" "$BRANCH_HARD_P25_GAP" "$BRANCH_HARD_MIN_BREACH_COUNT" \
 			"${STAGNATION_COUNTER_FILE:-tmp/state/stagnation_counter.json}" "${WILDCARD_ORIGIN_FILE:-tmp/state/wildcard_origin.json}" "${WILDCARD_ATTEMPT_STATE_FILE:-tmp/state/wildcard_attempt_state.json}" "${WILDCARD_OUTCOME_FILE:-tmp/state/wildcard_outcomes.jsonl}" \
 			"${ANNEALING_OBSERVE_FILE:-tmp/state/annealing_candidates.jsonl}" "${ANNEALING_OBSERVE_ENABLED:-1}" "${ANNEALING_BASE_TEMP:-1800}" "${ANNEALING_DECAY:-0.85}" \
 			"${EARLY_OBJECTIVE_REGRESSION_ENABLED:-1}" "${EARLY_OBJECTIVE_REGRESSION_MIN_GAMES:-4}" "${EARLY_OBJECTIVE_REGRESSION_MIN_BEST_TYPE:-15}" \
@@ -3990,27 +3935,67 @@ def quantile(vals, p):
     return xs[lo] * (1.0 - frac) + xs[hi] * frac
 
 def metrics(scores):
-    xs = [int(v) for v in scores]
-    if not xs:
+    if not scores:
         return None
-    n = len(xs)
-    mean = sum(xs) / n
-    p25 = quantile(xs, 0.25)
-    p50 = quantile(xs, 0.50)
-    if n > 1:
-        var = sum((x - mean) ** 2 for x in xs) / n
-        std = math.sqrt(var)
-    else:
-        std = 0.0
-    lcb = mean - 1.28 * (std / math.sqrt(n))
-    comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
-    return {
-        "comp": comp,
-        "p50": p50,
-        "p25": p25,
-        "lcb": lcb,
-        "n": n,
-    }
+    _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    try:
+        from lib.eval_stats import metrics as _eval_metrics
+        m = _eval_metrics(scores)
+        return {
+            "comp": m["comp"],
+            "p50": m["p50"],
+            "p25": m["p25"],
+            "lcb": m["lcb"],
+            "n": m["n"],
+        }
+    except ImportError:
+        xs = [int(v) for v in scores]
+        n = len(xs)
+        sb = 1_000_000_000
+        if any(x >= sb for x in xs):
+            base_xs = [x - sb * (x // sb) if x >= sb else x for x in xs]
+            p25 = quantile(base_xs, 0.25)
+            p50 = quantile(base_xs, 0.50)
+            k = 1.28 / math.sqrt(n)
+            fixed = [float(x) for x in xs if x < sb]
+            caps = sorted(float(x - sb * (x // sb)) for x in xs if x >= sb)
+            def _lcb(arr):
+                m_ = sum(arr) / n
+                return m_ - k * math.sqrt(sum((v - m_) ** 2 for v in arr) / n)
+            lcb = _lcb(fixed + caps)
+            if n > 1:
+                start = 0 if fixed else 1
+                for split in range(start, len(caps) + 1):
+                    pf = fixed + caps[:split]
+                    mf = len(caps) - split
+                    if mf == 0:
+                        val = _lcb(pf)
+                    else:
+                        r = len(pf)
+                        mu_r = sum(pf) / r
+                        var_r = sum((v - mu_r) ** 2 for v in pf) / r
+                        denom = k * k * r - mf
+                        if denom > 0:
+                            t = mu_r + math.sqrt(n * var_r / denom)
+                            if split > 0 and t < caps[split - 1]:
+                                continue
+                            t = max(0.0, min(t, caps[split]))
+                            val = _lcb(pf + [t] * mf)
+                        else:
+                            val = _lcb(pf + [caps[split]] * mf)
+                    if val > lcb:
+                        lcb = val
+            comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+        else:
+            mean = sum(xs) / n
+            p25 = quantile(xs, 0.25)
+            p50 = quantile(xs, 0.50)
+            std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
+            lcb = mean - 1.28 * (std / math.sqrt(n))
+            comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+        return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
 
 def key(metrics_dict):
     if not metrics_dict:
@@ -4272,6 +4257,37 @@ anchor = {
     "lcb": float(anchor_payload.get("lcb", 0.0) or 0.0),
     "n": int(anchor_payload.get("n", 0) or 0),
 }
+# 旧式の建国ボーナス崩壊/膨張で壊れた anchor のみ、保護対象外かつ同一標本窓と証明できる場合に自己修復する。
+if not anchor_payload.get("rollback_episode_terminal") and int(anchor_payload.get("metrics_version", 1) or 1) < 2:
+    _anchor_entry = rolling.get(anchor_hash, {}) if isinstance(rolling.get(anchor_hash, {}), dict) else {}
+    _anchor_scores = []
+    for _ax in (_anchor_entry.get("scores", []) or []):
+        try:
+            _anchor_scores.append(int(_ax))
+        except Exception:
+            pass
+    if (
+        _anchor_scores
+        and len(_anchor_scores) == anchor["n"]
+        and any(_ax >= 1_000_000_000 for _ax in _anchor_scores)
+    ):
+        _ax_sorted = sorted(_anchor_scores)
+        _an = len(_ax_sorted)
+        _am = sum(_ax_sorted) / _an
+        _ap25 = quantile(_ax_sorted, 0.25)
+        _ap50 = quantile(_ax_sorted, 0.50)
+        _astd = math.sqrt(sum((_x - _am) ** 2 for _x in _ax_sorted) / _an) if _an > 1 else 0.0
+        _old_comp = 0.55 * _ap50 + 0.30 * _ap25 + 0.15 * (_am - 1.28 * (_astd / math.sqrt(_an)))
+        if abs(_old_comp - anchor["comp"]) <= 1.0:
+            _anchor_recomputed = metrics(_anchor_scores)
+            if _anchor_recomputed:
+                anchor = {
+                    "comp": float(_anchor_recomputed["comp"]),
+                    "p50": float(_anchor_recomputed["p50"]),
+                    "p25": float(_anchor_recomputed["p25"]),
+                    "lcb": float(_anchor_recomputed["lcb"]),
+                    "n": int(_anchor_recomputed["n"]),
+                }
 
 # --- Phase 2: statistical-significance gate verdict (soren-stat-gate-design.md A/C-1) ---
 # In shadow mode this is purely observational; the legacy verdict below still
@@ -5171,7 +5187,7 @@ PY
 		if [ "${TABU_ENABLED:-0}" = "1" ]; then
 			_record_tabu_signature "$strategy_hash" >/dev/null 2>&1 || true
 		fi
-		python3 - "$ROLLING_SCORES_FILE" "$REJECTED_HASH_META_FILE" "$strategy_hash" <<'PY' 2>/dev/null
+		ELOOP_LIB_DIR="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" python3 - "$ROLLING_SCORES_FILE" "$REJECTED_HASH_META_FILE" "$strategy_hash" <<'PY' 2>/dev/null
 import json
 import math
 import os
@@ -5189,25 +5205,13 @@ if target_hash not in rolling:
 scores = [int(x) for x in rolling[target_hash].get("scores", [])]
 if not scores:
     raise SystemExit(0)
-xs = sorted(scores)
-n = len(xs)
-mean = sum(xs) / n
-if n == 1:
-    p25 = p50 = float(xs[0])
-    std = 0.0
-else:
-    def q(p):
-        pos = (n - 1) * p
-        lo = int(pos)
-        hi = min(lo + 1, n - 1)
-        frac = pos - lo
-        return xs[lo] * (1.0 - frac) + xs[hi] * frac
-    p25 = q(0.25)
-    p50 = q(0.50)
-    var = sum((x - mean) ** 2 for x in xs) / n
-    std = math.sqrt(var)
-lcb = mean - 1.28 * (std / math.sqrt(n))
-comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+_lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
+if _lib_dir not in sys.path:
+    sys.path.insert(0, _lib_dir)
+from lib.eval_stats import metrics as _eval_metrics
+_m = _eval_metrics(scores)
+comp = _m["comp"]
+n = _m["n"]
 try:
     meta = json.load(open(meta_file))
 except Exception:
