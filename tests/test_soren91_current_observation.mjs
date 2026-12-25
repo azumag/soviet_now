@@ -165,6 +165,33 @@ test('an escape-armed unstable boundary reaches the bounded post-drop advance pa
   assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
 }));
 
+test('an escape-armed boundary uses queue advance evidence at the fast floor', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(observation([null, 2, 3], 0, { pieces: board([[2, 0, -4]]) }), cal, 1000);
+  assert.equal(markDropSent(cal, 1500, { allowUnstable: true }), true);
+  const missed = gateObservation(observation([null, 3, 4], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.4]]) }), cal, 2700);
+  assertBlocked(missed, 'unknown-current');
+  const advanced = gateObservation(observation([2, 3, 4], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.0]]) }), cal, 3900);
+  assert.equal(advanced.state, 'MOVE');
+  assert.equal(advanced.perception.reason, 'stable-slow-advance-postdrop');
+}));
+
+test('an escape-armed boundary still waits when queue evidence conflicts at the fast floor', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(observation([null, 2, 3], 0, { pieces: board([[2, 0, -4]]) }), cal, 1000);
+  assert.equal(markDropSent(cal, 1500, { allowUnstable: true }), true);
+  const missed = gateObservation(observation([null, 3, 4], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.4]]) }), cal, 2700);
+  assertBlocked(missed, 'unknown-current');
+  const conflicting = gateObservation(observation([4, 5, 6], 1,
+    { pieces: board([[2, 0, -4], [1, 1, -3.0]]) }), cal, 3900);
+  assert.equal(conflicting.state, 'DROP');
+  assert.equal(conflicting.perception.ready, false);
+  assert.notEqual(conflicting.perception.reason, 'stable-slow-advance-postdrop');
+}));
+
 test('the post-drop window is bounded so an expired boundary cannot reopen the path', () => withRemoteCadence(() => {
   const saved = process.env.SOREN91_POSTDROP_WINDOW_MS;
   process.env.SOREN91_POSTDROP_WINDOW_MS = '1500';
