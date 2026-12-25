@@ -142,7 +142,8 @@ class TestSovietBonusMetrics(unittest.TestCase):
             self.assertIn("from lib.eval_stats import metrics", text, rel)
         reg = (ROOT / "strategy/regression.sh").read_text(encoding="utf-8")
         self.assertIn('not anchor_payload.get("rollback_episode_terminal")', reg)
-        self.assertIn('anchor["comp"] < 0', reg)
+        self.assertIn('anchor_payload.get("metrics_version", 1)', reg)
+        self.assertIn("abs(_old_comp - anchor[\"comp\"]) <= 1.0", reg)
         self.assertIn("len(_anchor_scores) == anchor[\"n\"]", reg)
         self.assertIn("_anchor_recomputed = metrics(_anchor_scores)", reg)
 

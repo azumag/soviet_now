@@ -274,6 +274,7 @@ payload = {
     "lcb": float(lcb),
     "n": int(float(n or 0)),
     "updated_at": int(time.time()),
+    "metrics_version": 2,
     "rollback_episode_terminal": True,
 }
 os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

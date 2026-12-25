@@ -922,7 +922,9 @@ _ab_gate_before_game() {
 				fi
 			fi
 			_ab_gate_lifecycle_lock_release
-			[ -f "$AB_STATE_FILE" ] && return 0
+			if [ -f "$AB_STATE_FILE" ]; then
+				return 0
+			fi
 		else
 			return 0
 		fi

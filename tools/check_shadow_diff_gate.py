@@ -241,8 +241,8 @@ def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> l
 
     total = len(all_rows)
     for bucket in range(limit):
-        start = int(bucket * total / limit)
-        end = int((bucket + 1) * total / limit)
+        start = (bucket * total) // limit
+        end = ((bucket + 1) * total) // limit
         if end <= start:
             end = min(total, start + 1)
         for idx in range(start, end):

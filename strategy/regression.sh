@@ -1485,6 +1485,7 @@ payload = {
     "best_max_type": int(best_objective.get("best_max_type", 0) or 0),
     "russia_count": int(best_objective.get("russia_count", 0) or 0),
     "soviet_count": int(best_objective.get("soviet_count", 0) or 0),
+    "metrics_version": 2,
     "updated_at": int(time.time()),
 }
 anchor_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -1628,6 +1629,7 @@ payload = {
     "best_max_type": int(current_progress.get("best_max_type", 0) or 0),
     "russia_count": int(current_progress.get("russia_count", 0) or 0),
     "soviet_count": int(current_progress.get("soviet_count", 0) or 0),
+    "metrics_version": 2,
     "updated_at": int(time.time()),
 }
 with open(out_file, "w", encoding="utf-8") as f:
@@ -4255,8 +4257,8 @@ anchor = {
     "lcb": float(anchor_payload.get("lcb", 0.0) or 0.0),
     "n": int(anchor_payload.get("n", 0) or 0),
 }
-# 旧式の建国ボーナス崩壊で負に壊れた anchor のみ、同一標本数かつ保護対象外なら自己修復する。
-if not anchor_payload.get("rollback_episode_terminal") and anchor["comp"] < 0:
+# 旧式の建国ボーナス崩壊/膨張で壊れた anchor のみ、保護対象外かつ同一標本窓と証明できる場合に自己修復する。
+if not anchor_payload.get("rollback_episode_terminal") and int(anchor_payload.get("metrics_version", 1) or 1) < 2:
     _anchor_entry = rolling.get(anchor_hash, {}) if isinstance(rolling.get(anchor_hash, {}), dict) else {}
     _anchor_scores = []
     for _ax in (_anchor_entry.get("scores", []) or []):
@@ -4269,15 +4271,23 @@ if not anchor_payload.get("rollback_episode_terminal") and anchor["comp"] < 0:
         and len(_anchor_scores) == anchor["n"]
         and any(_ax >= 1_000_000_000 for _ax in _anchor_scores)
     ):
-        _anchor_recomputed = metrics(_anchor_scores)
-        if _anchor_recomputed:
-            anchor = {
-                "comp": float(_anchor_recomputed["comp"]),
-                "p50": float(_anchor_recomputed["p50"]),
-                "p25": float(_anchor_recomputed["p25"]),
-                "lcb": float(_anchor_recomputed["lcb"]),
-                "n": int(_anchor_recomputed["n"]),
-            }
+        _ax_sorted = sorted(_anchor_scores)
+        _an = len(_ax_sorted)
+        _am = sum(_ax_sorted) / _an
+        _ap25 = quantile(_ax_sorted, 0.25)
+        _ap50 = quantile(_ax_sorted, 0.50)
+        _astd = math.sqrt(sum((_x - _am) ** 2 for _x in _ax_sorted) / _an) if _an > 1 else 0.0
+        _old_comp = 0.55 * _ap50 + 0.30 * _ap25 + 0.15 * (_am - 1.28 * (_astd / math.sqrt(_an)))
+        if abs(_old_comp - anchor["comp"]) <= 1.0:
+            _anchor_recomputed = metrics(_anchor_scores)
+            if _anchor_recomputed:
+                anchor = {
+                    "comp": float(_anchor_recomputed["comp"]),
+                    "p50": float(_anchor_recomputed["p50"]),
+                    "p25": float(_anchor_recomputed["p25"]),
+                    "lcb": float(_anchor_recomputed["lcb"]),
+                    "n": int(_anchor_recomputed["n"]),
+                }
 
 # --- Phase 2: statistical-significance gate verdict (soren-stat-gate-design.md A/C-1) ---
 # In shadow mode this is purely observational; the legacy verdict below still
