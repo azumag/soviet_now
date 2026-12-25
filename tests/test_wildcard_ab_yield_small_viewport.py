@@ -720,9 +720,16 @@ class TestYieldKeepsImproving(unittest.TestCase):
         traps = traps[: traps.index("\n_improve_progress() {")]
         section = text[text.index("_wildcard_yield_fallback_to_normal() {"):]
         section = section[: section.index("\n# archive_restart は Codex/AI")]
+        improve = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        persist = improve[improve.index("_persist_improve_lock_reason() {"):]
+        persist = persist[: persist.index("\n}\n") + 3]
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "tmp" / "state").mkdir(parents=True)
+            lock = root / "tmp" / "improve.lock"
+            lock.write_text(json.dumps({"improve_reason": "wildcard", "count": 3}), encoding="utf-8")
+            attempts = root / "tmp" / "state" / "wildcard_attempt_state.json"
+            attempts.write_text(json.dumps({"consecutive_wildcards": 1}), encoding="utf-8")
             (root / "strategy.py").write_text("X = 1\n", encoding="utf-8")
             (root / "extract_decide_hash.py").write_text("print('abc')\n", encoding="utf-8")
             (root / "wildcard_parallel.py").write_text(
@@ -731,7 +738,7 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 "open('calls.txt', 'a').write(' '.join(a[1:2]) + '\\n')\n"
                 "if '--result-file' in a:\n"
                 "    json.dump({'ok': False, 'reason': %r}, open(a[a.index('--result-file') + 1], 'w'))\n"
-                "    sys.exit(1)\n" % parallel_reason,
+                "    sys.exit(2)\n" % parallel_reason,
                 encoding="utf-8",
             )
             script = "\n".join([
@@ -744,6 +751,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 "broadcast_yield_active() { return %d; }" % yield_rc,
                 "STRATEGY_FILE=strategy.py TMP_STATE_DIR=tmp/state TMP_DEBUG_DIR=tmp",
                 "IMPROVE_REASON=wildcard WILDCARD_PARALLEL_HEARTBEAT_SEC=1",
+                "IMPROVE_LOCK_FILE=tmp/improve.lock",
+                persist,
                 traps,
                 section,
                 "false",
@@ -755,6 +764,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 ["bash", "-c", script], cwd=root, env=env,
                 capture_output=True, text=True, timeout=60,
             )
+            self.lock_data = json.loads(lock.read_text(encoding="utf-8"))
+            self.attempts = json.loads(attempts.read_text(encoding="utf-8"))
             calls = root / "calls.txt"
             return proc, calls.read_text(encoding="utf-8") if calls.exists() else ""
 
@@ -766,6 +777,10 @@ class TestYieldKeepsImproving(unittest.TestCase):
         self.assertIn("_improve_handle_signal INT", proc.stdout, detail)
         self.assertIn("_improve_handle_signal TERM", proc.stdout, detail)
         self.assertIn("AI_CLEANUP", proc.stdout, detail)
+        # lock に wildcard が残ると、回収処理が通常改善の終了処理を飛ばす。
+        self.assertEqual(self.lock_data, {"improve_reason": "normal", "count": 3})
+        # 評価が済んでいない試行は連続回数に数えない。
+        self.assertEqual(self.attempts["consecutive_wildcards"], 1)
 
     def test_yield_before_start_continues_with_normal_improvement(self):
         proc, calls = self._run_wildcard_section(yield_rc=0, parallel_reason="unused")
@@ -782,6 +797,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
         proc, _ = self._run_wildcard_section(yield_rc=1, parallel_reason="no_candidate")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertNotIn("CONTINUED", proc.stdout)
+        self.assertEqual(self.lock_data["improve_reason"], "wildcard")
+        self.assertEqual(self.attempts["consecutive_wildcards"], 2)
 
 
 class TestRejectionStreakTrigger(unittest.TestCase):

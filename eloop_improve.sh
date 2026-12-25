@@ -1208,7 +1208,28 @@ _wildcard_yield_fallback_to_normal() {
 	log "[WILDCARD] broadcast yield (${detail}) → wildcard を止めて通常AI改善へ続行"
 	IMPROVE_REASON="normal"
 	export IMPROVE_REASON
+	# state だけ normal にすると、回収処理が lock の wildcard を正として復元し
+	# 通常改善の終了処理を飛ばす。以後は最初から通常改善だったジョブとして扱う。
+	_persist_improve_lock_reason "normal"
 	_improve_progress "normal" "10" "$detail"
+}
+
+# yield で中断した試行は評価が済んでいないので、連続 WILDCARD 回数に数えない。
+_wildcard_forget_interrupted_attempt() {
+	python3 - "${WILDCARD_ATTEMPT_STATE_FILE:-tmp/state/wildcard_attempt_state.json}" <<'PY' 2>/dev/null || true
+import json
+import os
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+data["consecutive_wildcards"] = max(0, int(data.get("consecutive_wildcards", 0) or 0) - 1)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+os.replace(tmp, path)
+PY
 }
 
 # F: wildcard モードの場合は AI を介さずパラメータ摂動で staging を作る
@@ -1571,6 +1592,7 @@ PY
 				elif [ "${wildcard_parallel_fail_reason:-}" = "broadcast_yield" ]; then
 					wildcard_parallel_cleanup_sessions
 					wildcard_parallel_restore_once
+					_wildcard_forget_interrupted_attempt
 					_wildcard_yield_fallback_to_normal "wildcard_stopped_yield"
 					continue
 				else
