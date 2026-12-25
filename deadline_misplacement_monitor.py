@@ -311,6 +311,13 @@ def evaluate_transition(prev: dict[str, Any], curr: dict[str, Any]) -> dict[str,
         "piece_count": prev.get("piece_count"),
         "decision_x": round(decision_x, 3),
         "decision_reason": prev.get("decision_reason", ""),
+        # Boolean derivations safe for public projection: whether the runtime
+        # deadline enforcement fired on this decision, and whether the decision
+        # carried any reasoning at all.  The raw reason string is generated text
+        # and must stay out of projections, but these two bits answer the core
+        # forensic question (docich#7420): did enforcement fire, or was it
+        # bypassed/overridden?
+        "decision_had_safety_override": "RUNTIME_DEADLINE_SAFETY_OVERRIDE" in str(prev.get("decision_reason") or ""),
         # docich#7420 切り分け用: 投下判断時の盤面静止状態を事件に相関させる。
         # 終盤の deadline 接触では FAST_DROP_DEADLINE_CONTACT が静止待ちを
         # スキップする経路があり、動いている盤面への投下は配置予測を大きく
