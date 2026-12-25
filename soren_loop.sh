@@ -1065,7 +1065,7 @@ print('pause_detail=' + shlex.quote(str(data.get('detail') or '')))
 		! { command -v _soren91_stop_in_progress >/dev/null 2>&1 && _soren91_stop_in_progress; }; then
 		rm -f "$_post_improve_marker" 2>/dev/null || true
 		log "[CYCLE] 改善完了→次改善前にメインゲームを1回実行 (代打無限化防止)"
-	elif [ -f "$IMPROVE_LOCK_FILE" ] && [ ! -f "$TMP_STATE_DIR/rate_limit_backoff" ] && [ ! -f "$TMP_STATE_DIR/peak_hour_defer" ] && ! _improve_keep_main_game_running; then
+	elif [ -f "$IMPROVE_LOCK_FILE" ] && [ ! -f "$TMP_STATE_DIR/rate_limit_backoff" ] && [ ! -f "$TMP_STATE_DIR/peak_hour_defer" ] && ! _improve_keep_main_game_running && ! _improve_ab_pending; then
 		log_pause_throttled "improve_lock_wait" "[PAUSE] 改善ロック待ち: ゲームプレイ一時停止"
 		_run_improve_runtime_monitor
 		sleep "$_SOREN_IMPROVE_PAUSE_SEC"
@@ -1453,7 +1453,9 @@ json.dump(d,open(f,'w'))
 		sleep 2
 		continue
 	fi
-	if ! _improve_keep_main_game_running && [ -f "$IMPROVE_LOCK_FILE" ] && [ ! -f "$TMP_STATE_DIR/rate_limit_backoff" ] && [ ! -f "$TMP_STATE_DIR/peak_hour_defer" ]; then
+	# A/B 保留中は改善側 (trigger_adaptive_improvement) が A/B の決着を待つ。ここで
+	# ゲームも止めると A/B が進まず、孤立ロック回収 (既定600秒) まで相互待ちになる。
+	if ! _improve_keep_main_game_running && [ -f "$IMPROVE_LOCK_FILE" ] && [ ! -f "$TMP_STATE_DIR/rate_limit_backoff" ] && [ ! -f "$TMP_STATE_DIR/peak_hour_defer" ] && ! _improve_ab_pending; then
 		log_pause_throttled "cycle_improve_lock_wait" "[CYCLE] 改善ロック待ち → 次ゲーム準備を保留"
 		DEFER_NEXT_GAME_PREP=1
 		sleep 2
