@@ -404,6 +404,9 @@ def _yield_stop_if_headed(env: dict[str, str]) -> bool:
         return False
     if _signal_or_deadline_stop_now():
         return False
+    # 一度 yield で止めた試行は、その後 yield が解除されても再開しない。
+    if _YIELD_STOP_EVENT.is_set():
+        return True
     if not _broadcast_yield_active(env):
         return False
     _YIELD_STOP_EVENT.set()

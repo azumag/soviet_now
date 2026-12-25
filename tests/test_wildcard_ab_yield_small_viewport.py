@@ -210,6 +210,15 @@ class TestYieldStop(unittest.TestCase):
             self.assertTrue(wp._yield_stop_if_headed(headed_env))
             self.assertTrue(wp._YIELD_STOP_EVENT.is_set())
 
+    def test_yield_stop_is_sticky_after_yield_ends(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._write_yield_state(td, active=False)
+            headed_env = {"BROADCAST_YIELD_STATE_FILE": str(state), "SOREN_CHROME_HEADLESS": "0"}
+            self.assertFalse(wp._yield_stop_if_headed(headed_env))
+            wp._YIELD_STOP_EVENT.set()
+            self.assertTrue(wp._yield_stop_if_headed(headed_env))
+            self.assertFalse(wp._yield_stop_if_headed({**headed_env, "SOREN_CHROME_HEADLESS": "1"}))
+
     def test_headed_yield_blocks_prelaunch_and_bridge_launch(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -391,7 +400,7 @@ class TestYieldStop(unittest.TestCase):
             )
             self.assertIsNone(result["winner"])
             self.assertEqual(result["reason"], "broadcast_yield")
-            self.assertEqual(payload["reason"], "broadcast_yield")
+            self.assertEqual(payload["phase"], "broadcast_yield")
             self.assertNotEqual(result["reason"], "infra_failed")
             self.assertEqual(rc, 2)
 

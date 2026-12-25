@@ -723,7 +723,7 @@ try:
 except Exception:
     ended_at = 0.0
 if ended_at > 0 and phase in {
-    "restored", "cleanup_stale", "no_candidate", "infra_failed",
+    "restored", "cleanup_stale", "no_candidate", "infra_failed", "broadcast_yield",
     "failed", "winner_selected", "winner", "won", "finished",
 } and os.environ.get("WP_PROC_ALIVE") != "1":
     raise SystemExit(1)
