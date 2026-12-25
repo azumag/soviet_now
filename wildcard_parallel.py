@@ -3504,23 +3504,14 @@ def evaluate_real(
         and env.get("SOREN_CHROME_FORCE_PLAYWRIGHT_LAUNCH") != "1"
     )
     if should_prelaunch:
-        try:
-            prelaunch_ok = prelaunch_candidate_chrome(
-                chrome_app_path,
-                chrome_executable_path,
-                candidate.profile_dir,
-                candidate.cdp_port,
-                chrome_fallback_app_path_list,
-                chrome_fallback_executable_path_list,
-            )
-        except Exception as err:
-            try:
-                cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
-            except Exception:
-                pass
-            candidate.status = "failed"
-            candidate.error = str(err)
-            return candidate
+        prelaunch_ok = prelaunch_candidate_chrome(
+            chrome_app_path,
+            chrome_executable_path,
+            candidate.profile_dir,
+            candidate.cdp_port,
+            chrome_fallback_app_path_list,
+            chrome_fallback_executable_path_list,
+        )
         if prelaunch_ok:
             env["SOREN_CHROME_ATTACH_ONLY"] = "1"
     bridge: subprocess.Popen | None = existing_bridge
