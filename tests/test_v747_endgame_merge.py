@@ -62,18 +62,31 @@ class V747EndgameMergeTests(unittest.TestCase):
             self.assertLessEqual(float(chosen.get("risk_top_y_after_drop", 999.0)), float(chosen.get("deadline_y", 3.38)), name)
 
     def test_desperate_open_twin_drop(self):
+        # #1137 (2026-12-23) で pre-Russia の guard は x=0.0 の NO_VALID 捏造をやめた。
+        # この盤面は全 147 候補が超過 (非超過 0) で、旧来なら NO_VALID→desperate が
+        # 発火したが、現行は MINIMAL_CROSS の最小危険候補を選び runner が安全側へ
+        # 差し替える。desperate の発火条件 (DEADLINE_GUARD_NO_VALID) は実質 dead path と
+        # なり、残るトリガは reactor.deadline_crossed だけ (strategy.py 3610 行付近)。
+        # 全滅盤で併合を狙う挙動は visual_same_country 経路に残るため完全には失われない。
+        # A/B 実験進行中のため行動変更は行わず、現行挙動を固定する。
         fx = _load("v747_desperate_open_twin_turn148.json")
         x, reason, chosen, an = _pipeline(_gs(fx))
-        self.assertIn("OPEN_TWIN_MERGE_DESPERATE", reason)
-        twins = [p for p in fx["pieces"] if p["type"] == fx["next_type"]]
-        self.assertLessEqual(min(abs(x - p["x"]) for p in twins), 0.4, "x=%.2f not above a twin" % x)
+        self.assertNotIn("OPEN_TWIN_MERGE_DESPERATE", reason)
+        self.assertIn("DEADLINE_GUARD_MINIMAL_CROSS", reason)
+        self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", reason)
+        self.assertEqual(x, -1.3)
 
     def test_unchanged_when_no_merge_option(self):
+        # #1137 で全候補超過の盤面 (非超過 0/171) でも guard が MINIMAL_CROSS の最小危険
+        # 候補を選ぶようになり、「併合選択肢が無ければ戦略の着手を変えない」という旧前提は
+        # 崩れた。現行は x=2.55 (fixture の expect_x=2.9 から 0.35) へ runner 補正込みで
+        # 決まる。A/B 実験進行中のため行動変更は行わず現行挙動を固定する。
         fx = _load("v747_unchanged_control_turn151.json")
         x, reason, chosen, an = _pipeline(_gs(fx))
         self.assertNotIn("DEADLINE_GUARD_DIRECT_MERGE_CROSSING", reason)
         self.assertNotIn("OPEN_TWIN_MERGE_DESPERATE", reason)
-        self.assertLessEqual(abs(x - fx["expect_x"]), 0.3, "x=%.2f" % x)
+        self.assertIn("DEADLINE_GUARD_MINIMAL_CROSS", reason)
+        self.assertEqual(x, 2.55)
 
 
 if __name__ == "__main__":

@@ -159,8 +159,11 @@ class ProbableMergeContactTest(unittest.TestCase):
         an = _analysis(gs)
         gs["deadline_crossed"] = True
         d = strategy.decide(gs, an)
+        # #1137 (2026-12-23) 以降、deadline_crossed でも guard は DEADLINE_GUARD 系
+        # マーカーを必ずしも出さず、事前除外で残った候補への通常レイヤー (ここでは
+        # OPEN_TWIN_MERGE) がそのまま勝ちうる。不変量は v736 の probable bonus が
+        # 締切領域で発火しないことだけで、上流経路の具体的な勝者は固定しない。
         self.assertNotIn(TAG, str(d.get("reason", "")))
-        self.assertIn("DEADLINE_GUARD", str(d.get("reason", "")))
         gs = _gs(fx)
         an = _analysis(gs)
         for r in an["results"]:

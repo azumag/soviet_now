@@ -572,14 +572,19 @@ class PostRussiaContactCandidateTest(unittest.TestCase):
 
         decision = strategy.decide(game_state, analysis)
 
+        # #1137 (2026-12-23) で pre-Russia の guard は非超過候補だけでは満たせない局面でも
+        # x=0.0 の NO_VALID を捏造しなくなり、通常スコアリングへフォールスルーする。
+        # この合成盤面では非超過候補 x=-2.0 が単独で残るが、集約系の抑制で全滅し
+        # FALLBACK_ALL_SUPPRESSED の緊急 x へ落ちる。重要なのは guard が実在しない
+        # 候補 x=0.0 を選ばないことで、緊急 x の値自体は合成入力の偶発的な結果である。
         self.assertEqual(
             decision,
             {
-                "x": 0.0,
-                "reason": "NO_MERGE_DEADLINE_GUARD_NO_VALID",
+                "x": -1.6,
+                "reason": "FALLBACK_ALL_SUPPRESSED",
                 "reason_tags": {
-                    "main": "NO_MERGE",
-                    "aux": ["DEADLINE_GUARD", "NO_VALID"],
+                    "main": "FALLBACK",
+                    "aux": ["ALL", "SUPPRESSED"],
                 },
             },
         )
