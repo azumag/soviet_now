@@ -723,7 +723,7 @@ try:
 except Exception:
     ended_at = 0.0
 if ended_at > 0 and phase in {
-    "restored", "cleanup_stale", "no_candidate", "infra_failed",
+    "restored", "cleanup_stale", "no_candidate", "infra_failed", "broadcast_yield",
     "failed", "winner_selected", "winner", "won", "finished",
 } and os.environ.get("WP_PROC_ALIVE") != "1":
     raise SystemExit(1)
@@ -1003,6 +1003,34 @@ PY
 
 _clear_improve_retry_batch() {
 	rm -f "${IMPROVE_RETRY_BATCH_FILE:-$TMP_STATE_DIR/improve_retry_batch.json}" 2>/dev/null || true
+}
+
+# 今回の改善バッチが A/B 棄却直後の即時改善かを返す (0=true, 1=false)。
+# lock が読める場合はそれを正とし、無い/壊れている場合だけ再試行用 snapshot を見る。
+_improve_batch_is_post_ab_rejection_immediate() {
+	local lock_file="${IMPROVE_LOCK_FILE:-tmp/improve.lock}"
+	local retry_file="${IMPROVE_RETRY_BATCH_FILE:-${TMP_STATE_DIR:-tmp/state}/improve_retry_batch.json}"
+	python3 - "$lock_file" "$retry_file" <<'PY' 2>/dev/null
+import json
+import sys
+
+lock_file, retry_file = sys.argv[1:3]
+
+def read_flag(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get("post_ab_rejection_immediate") is True
+
+flag = read_flag(lock_file)
+if flag is None:
+    flag = read_flag(retry_file)
+raise SystemExit(0 if flag is True else 1)
+PY
 }
 
 _schedule_improve_retry_backoff() {
@@ -2398,8 +2426,24 @@ def arm_metrics(rows):
 rolling = load_json(rolling_file)
 entry = rolling.get(win_hash) if isinstance(rolling.get(win_hash), dict) else {}
 ab_rows = load_rows(ab_games_file)
-arm_a = [r for r in ab_rows if str(r.get("arm") or "").upper() == "A"]
-arm_b = [r for r in ab_rows if str(r.get("arm") or "").upper() == "B"]
+def is_tainted(row):
+    value = row.get("tainted")
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+def resolve_archive(archive):
+    archive = str(archive or "").strip()
+    if not archive:
+        return ""
+    return archive if "/" in archive else os.path.join("game_history", archive)
+
+arm_a_all = [r for r in ab_rows if str(r.get("arm") or "").upper() == "A"]
+arm_b_all = [r for r in ab_rows if str(r.get("arm") or "").upper() == "B"]
+# tainted 行は腕の取り違えの可能性があるため集計・worst・batch から外す。
+arm_a = [r for r in arm_a_all if not is_tainted(r)]
+arm_b = [r for r in arm_b_all if not is_tainted(r)]
+rejected_b_hash = next((str(r.get("hash")) for r in arm_b_all if r.get("hash")), "-")
 
 # Keep the rejected arm visible as negative evidence even when the batch
 # itself stays A-only (mixing arms would corrupt A's batch summary).
@@ -2409,10 +2453,7 @@ b_worst = sorted(
 )[:5]
 refs = []
 for row in b_worst:
-    archive = str(row.get("archive") or "")
-    if not archive:
-        continue
-    path = archive if "/" in archive else os.path.join("game_history", archive)
+    path = resolve_archive(row.get("archive"))
     if os.path.isfile(path) and path not in refs:
         refs.append(path)
 
@@ -2423,7 +2464,7 @@ lines = [
     "",
     f"- rejected_at: {time.strftime('%Y-%m-%d %H:%M:%S')}",
     f"- kept_strategy(A): {win_hash}",
-    f"- rejected_strategy(B): {ab_rows[0].get('hash', '-') if ab_rows else '-'}",
+    f"- rejected_strategy(B): {rejected_b_hash}",
     f"- A games: {metrics_a['n']} / B games: {metrics_b['n']}",
     "",
     "## 腕別メトリクス",
@@ -2439,11 +2480,11 @@ for label, m in (("A (kept)", metrics_a), ("B (rejected)", metrics_b)):
 lines += ["", "## B 腕の worst 5 試合（負の証拠）", ""]
 if b_worst:
     for row in b_worst:
-        archive = str(row.get("archive") or "-")
+        archive = resolve_archive(row.get("archive")) or "-"
         lines.append(
             f"- score={fmt(num(row.get('score')), 0)} eval={fmt(num(row.get('eval')), 0)} "
             f"turns={fmt(num(row.get('turns')), 0)} max_type={row.get('max_type', '-')} "
-            f"archive=game_history/{archive}"
+            f"archive={archive}"
         )
 else:
     lines.append("- (B arm games unavailable)")
@@ -2462,25 +2503,62 @@ with open(refs_file, "w", encoding="utf-8") as fh:
 # Build the immediate batch from A's rolling history + A-arm A/B archives.
 files = []
 seen = set()
-def add_file(path):
-    path = str(path or "")
-    if not path or path in seen or not os.path.isfile(path):
-        return
-    seen.add(path)
-    files.append(path)
+scores_by_path = {}
 
-for rel in entry.get("_recent_archives", []) or []:
-    if isinstance(rel, str):
-        add_file(rel)
+def score_text(value):
+    n = num(value)
+    if n is None:
+        return None
+    return str(int(n)) if float(n).is_integer() else str(n)
+
+def add_file(path, score=None):
+    path = str(path or "")
+    if not path or not os.path.isfile(path):
+        return
+    if path not in seen:
+        seen.add(path)
+        files.append(path)
+    text = score_text(score)
+    if text is not None and path not in scores_by_path:
+        scores_by_path[path] = text
+
+rolling_archives = [str(x) for x in (entry.get("_recent_archives", []) or []) if isinstance(x, str)]
+rolling_scores = entry.get("scores") if isinstance(entry.get("scores"), list) else []
+# regression.sh と同じく _recent_archives と scores は末尾 k 件どうしが対応する。
+k = min(len(rolling_archives), len(rolling_scores))
+rolling_score_map = {}
+if k > 0:
+    for rel, score in zip(rolling_archives[-k:], rolling_scores[-k:]):
+        rolling_score_map[rel] = score
+# A 行の eval は試合ごとの実測なので、位置で推定した rolling の対応より優先する。
+# 両者が食い違えば rolling 側の位置がずれている (archive 無しの試合や merge 時の
+# dedup で起き得る) ので、その対応表は使わない。
+direct_scores = {}
 for row in arm_a:
-    archive = str(row.get("archive") or "")
+    archive = resolve_archive(row.get("archive"))
+    if archive and num(row.get("eval")) is not None:
+        direct_scores[archive] = num(row.get("eval"))
+if any(rel in direct_scores and num(score) != direct_scores[rel]
+       for rel, score in rolling_score_map.items()):
+    rolling_score_map = {}
+for rel in rolling_archives:
+    add_file(rel, direct_scores.get(rel, rolling_score_map.get(rel)))
+for row in arm_a:
+    archive = resolve_archive(row.get("archive"))
     if archive:
-        add_file(archive if "/" in archive else os.path.join("game_history", archive))
+        add_file(archive, row.get("eval"))
 if len(files) < 12:
     acc = load_json(accumulated_file)
-    for path in acc.get("files", []) or []:
-        if isinstance(path, str):
-            add_file(path)
+    # 別 hash の accumulated は今回の A の証拠ではないので使わない。
+    if str(acc.get("hash") or "") == win_hash:
+        acc_files = [path for path in (acc.get("files", []) or []) if isinstance(path, str)]
+        acc_scores = str(acc.get("scores") or "").split()
+        acc_score_map = {}
+        if len(acc_files) == len(acc_scores):
+            for path, score in zip(acc_files, acc_scores):
+                acc_score_map[path] = score
+        for path in acc_files:
+            add_file(path, acc_score_map.get(path))
 max_files = int(os.environ.get("AB_REJECTION_IMMEDIATE_MAX_FILES", "100") or 100)
 if len(files) > max_files:
     files = files[-max_files:]
@@ -2488,11 +2566,13 @@ if len(files) > max_files:
 if not files:
     raise SystemExit(3)
 
-scores = entry.get("scores") if isinstance(entry.get("scores"), list) else []
-aligned_scores = scores[-len(files):] if scores else []
+if all(path in scores_by_path for path in files):
+    scores_value = " ".join(scores_by_path[path] for path in files)
+else:
+    scores_value = ""
 payload = {
     "files": files,
-    "scores": " ".join(str(x) for x in aligned_scores),
+    "scores": scores_value,
     "soviet": int(entry.get("soviet_count", 0) or 0) > 0,
     "soviet_count": int(entry.get("soviet_count", 0) or 0),
     "russia_count": int(entry.get("russia_count", 0) or 0),

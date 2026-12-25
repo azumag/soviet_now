@@ -1,0 +1,33 @@
+name: Wildcard parallel yield regression
+on:
+  pull_request:
+    paths:
+      - 'wildcard_parallel.py'
+      - 'eloop_improve.sh'
+      - 'strategy/improve.sh'
+      - 'show_status.sh'
+      - 'tools/ab_rejection_streak.py'
+      - 'tests/test_wildcard_ab_yield_small_viewport.py'
+      - '.github/workflows/wildcard-parallel.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'wildcard_parallel.py'
+      - 'eloop_improve.sh'
+      - 'strategy/improve.sh'
+      - 'show_status.sh'
+      - 'tools/ab_rejection_streak.py'
+      - 'tests/test_wildcard_ab_yield_small_viewport.py'
+      - '.github/workflows/wildcard-parallel.yml'
+permissions:
+  contents: read
+jobs:
+  wildcard-parallel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest tests.test_wildcard_ab_yield_small_viewport
+      - run: bash -n eloop_improve.sh strategy/improve.sh show_status.sh

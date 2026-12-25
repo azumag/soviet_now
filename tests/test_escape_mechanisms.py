@@ -2098,8 +2098,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn("--cleanup-sessions", improve)
         self.assertIn('"wildcard_parallel" not in profile_dir', parallel)
         self.assertIn('"ps", "-Ao", "pid=,command=", "-ww"', parallel)
-        self.assertIn("cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)\n            bridge = None", parallel)
-        self.assertIn("cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)", parallel)
+        self.assertIn("_cleanup_candidate_runtime(bridge, candidate.profile_dir, candidate.cdp_port)\n            bridge = None", parallel)
 
     def test_wildcard_parallel_status_records_ports_for_cleanup(self):
         import argparse

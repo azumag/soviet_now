@@ -107,6 +107,8 @@ echo '{"count":48,"hash":"A"}' > "$ACCUMULATED_GAMES_FILE"
 cp "$ACCUMULATED_GAMES_FILE" "$IMPROVE_LOCK_FILE"
 _clear_accumulated_data() { rm -f "$ACCUMULATED_GAMES_FILE"; }
 mkdir -p "$AB_CANDIDATE_DIR"; echo queued > "$AB_CANDIDATE_DIR/keep"
+echo old-report > tmp/state/last_ab_rejection_report.md
+echo old-refs > tmp/state/ab_rejection_refs.txt
 python3 - "$A" "$B" <<'PY'
 import json,sys,random
 a,b=sys.argv[1:3]; rng=random.Random(1); rows=[]; idx=0
@@ -122,6 +124,7 @@ _ab_gate_after_game
 printf '%s' "$LOGS" | grep -q "verdict=REJECT_HARM" && ok || ng "verdict logged ($(printf '%s' "$LOGS" | grep AB-GATE | tail -2))"
 printf '%s' "$LOGS" | grep -q "harm_ucb(z=2.3263)" && ok || ng "calibrated harm bound must be logged"
 [ ! -f tmp/state/ab_state.json ] && ok || ng "finish A removed state"
+[ ! -e tmp/state/last_ab_rejection_report.md ] && [ ! -e tmp/state/ab_rejection_refs.txt ] && ok || ng "finish A must drop stale rejection report/refs"
 grep -qx "$B" tmp/state/rejected_hashes.txt && ok || ng "B rejected recorded"
 grep -q "^REGRESSION_DISABLED=0" .env && grep -q "^SOREN_AB_ALT_STRATEGY=$" .env && ok || ng "toggles restored: $(grep -E '^(REGRESSION|SOREN_AB_ALT)' .env | tr '\n' ' ')"
 ls tmp/history/ab_*_games.jsonl >/dev/null 2>&1 && ls tmp/history/ab_*_state.json >/dev/null 2>&1 && ok || ng "history files"
@@ -189,8 +192,11 @@ _ab_finish B "missing apply helpers" >/dev/null 2>&1 && ng "missing apply helper
 [ "$(python3 extract_decide_hash.py strategy.py)" = "$A" ] && ok || ng "missing apply helpers must keep root A"
 # restore the real runtime apply helpers for the successful-adopt case
 source "$ROOT/core/strategy_runtime.sh"
+echo old-report > tmp/state/last_ab_rejection_report.md
+echo old-refs > tmp/state/ab_rejection_refs.txt
 _ab_finish B "test adopt" >/dev/null 2>&1 && ok || ng "finish B rc"
 [ ! -e "$IMPROVE_LOCK_FILE" ] && [ ! -e tmp/state/improve_retry_batch.json ] && ok || ng "B verdict must retire old A locks"
+[ ! -e tmp/state/last_ab_rejection_report.md ] && [ ! -e tmp/state/ab_rejection_refs.txt ] && ok || ng "finish B must drop stale rejection report/refs"
 find tmp/history -name '*batch*' | grep -q . && ok || ng "B verdict must archive old metadata"
 [ "$(python3 extract_decide_hash.py strategy.py)" = "$C" ] && ok || ng "root adopted C"
 [ "$(python3 extract_decide_hash.py tmp/revert_strategy.py)" = "$A" ] && ok || ng "revert = previous root"

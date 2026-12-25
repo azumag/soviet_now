@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'eloop_lib.sh'
+      - 'eloop_improve.sh'
       - 'monitor_improve_runtime.sh'
       - 'strategy/ai.sh'
       - 'tests/test_improve_retry_reliability.py'
@@ -40,6 +41,7 @@ on:
     branches: [main]
     paths:
       - 'eloop_lib.sh'
+      - 'eloop_improve.sh'
       - 'monitor_improve_runtime.sh'
       - 'strategy/ai.sh'
       - 'tests/test_improve_retry_reliability.py'
