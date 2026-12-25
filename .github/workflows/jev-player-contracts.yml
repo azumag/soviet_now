@@ -111,7 +111,8 @@ jobs:
             tests.test_jev_player_candidates \
             tests.test_jev_player_evidence \
             tests.test_jev_runner \
-            tests.test_jev_legacy_golden
+            tests.test_jev_legacy_golden \
+            tests.test_jev_deadline_safety
 
       - name: Run game lifecycle shell regression
         run: bash tests/test_game_lifecycle.sh

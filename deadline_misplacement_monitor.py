@@ -29,6 +29,9 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_HISTORY = ROOT / "game_history" / "latest.jsonl"
+# soviet_now#1159: JEV experiment games record their turns in a sibling file;
+# their deadline incidents are otherwise invisible to this monitor.
+JEV_HISTORY = ROOT / "game_history" / "jev_latest.jsonl"
 DEFAULT_LOG = ROOT / "logs" / "deadline_misplacement_monitor.jsonl"
 DEFAULT_HEARTBEAT = ROOT / "tmp" / "state" / "deadline_monitor_heartbeat.json"
 DEFAULT_PID = ROOT / "tmp" / "state" / "deadline_monitor.pid"
@@ -437,7 +440,7 @@ def _parse_lines(lines: list[str]) -> list[dict[str, Any]]:
     return records
 
 
-def run_once(history: Path, log_path: Path, tail_lines: int = 300) -> tuple[int, int]:
+def _scan_once_file(history: Path, log_path: Path, tail_lines: int) -> tuple[int, int]:
     if not history.exists():
         return 0, 0
     lines = history.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -451,53 +454,76 @@ def run_once(history: Path, log_path: Path, tail_lines: int = 300) -> tuple[int,
     return checked, written
 
 
+def run_once(history: Path, log_path: Path, tail_lines: int = 300) -> tuple[int, int]:
+    checked = written = 0
+    for path in _scan_targets(history):
+        c, w = _scan_once_file(path, log_path, tail_lines)
+        checked += c
+        written += w
+    return checked, written
+
+
+def _scan_targets(history: Path) -> list[Path]:
+    targets = [history]
+    if history == DEFAULT_HISTORY and JEV_HISTORY not in targets:
+        targets.append(JEV_HISTORY)
+    return targets
+
+
 def run_daemon(history: Path, log_path: Path, heartbeat: Path, poll_sec: float, bootstrap_lines: int) -> None:
     DEFAULT_PID.parent.mkdir(parents=True, exist_ok=True)
     DEFAULT_PID.write_text(f"{os.getpid()}\n", encoding="utf-8")
-    offset = 0
-    inode = None
-    last_record = None
+    histories = _scan_targets(history)
+    states = {path: {"offset": 0, "inode": None, "last_record": None} for path in histories}
     try:
-        if history.exists():
-            lines = history.read_text(encoding="utf-8", errors="ignore").splitlines()
-            if bootstrap_lines > 0:
-                lines = lines[-bootstrap_lines:]
-            checked, written, last_record = process_records(
-                _parse_lines(lines),
-                log_path,
-                event_extra={"history": str(history)},
-            )
-            offset = history.stat().st_size
-            inode = history.stat().st_ino
-        else:
-            checked = written = 0
+        checked = written = 0
+        for path in histories:
+            state = states[path]
+            if path.exists():
+                lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if bootstrap_lines > 0:
+                    lines = lines[-bootstrap_lines:]
+                c, w, state["last_record"] = process_records(
+                    _parse_lines(lines),
+                    log_path,
+                    event_extra={"history": str(path)},
+                )
+                checked += c
+                written += w
+                state["offset"] = path.stat().st_size
+                state["inode"] = path.stat().st_ino
         write_heartbeat(heartbeat, status="running", history=history, log_path=log_path, extra={"bootstrap_checked": checked, "bootstrap_written": written})
         while True:
             if (ROOT / "tmp" / "stop").exists():
                 break
-            if not history.exists():
+            any_present = False
+            for path in histories:
+                if not path.exists():
+                    continue
+                any_present = True
+                state = states[path]
+                stat = path.stat()
+                if state["inode"] != stat.st_ino or stat.st_size < state["offset"]:
+                    state["inode"] = stat.st_ino
+                    state["offset"] = 0
+                    state["last_record"] = None
+                with path.open("r", encoding="utf-8", errors="ignore") as f:
+                    f.seek(state["offset"])
+                    chunk = f.read()
+                    state["offset"] = f.tell()
+                if chunk:
+                    checked, written, state["last_record"] = process_records(
+                        _parse_lines(chunk.splitlines()),
+                        log_path,
+                        state["last_record"],
+                        event_extra={"history": str(path)},
+                    )
+                    write_heartbeat(heartbeat, status="running", history=history, log_path=log_path, extra={"last_checked": checked, "last_written": written})
+            if not any_present:
                 write_heartbeat(heartbeat, status="waiting_history", history=history, log_path=log_path)
                 time.sleep(poll_sec)
                 continue
-            stat = history.stat()
-            if inode != stat.st_ino or stat.st_size < offset:
-                inode = stat.st_ino
-                offset = 0
-                last_record = None
-            with history.open("r", encoding="utf-8", errors="ignore") as f:
-                f.seek(offset)
-                chunk = f.read()
-                offset = f.tell()
-            if chunk:
-                checked, written, last_record = process_records(
-                    _parse_lines(chunk.splitlines()),
-                    log_path,
-                    last_record,
-                    event_extra={"history": str(history)},
-                )
-                write_heartbeat(heartbeat, status="running", history=history, log_path=log_path, extra={"last_checked": checked, "last_written": written})
-            else:
-                write_heartbeat(heartbeat, status="running", history=history, log_path=log_path)
+            write_heartbeat(heartbeat, status="running", history=history, log_path=log_path)
             time.sleep(poll_sec)
     finally:
         try:
