@@ -256,13 +256,16 @@ export function holdEscapeObservationReason(reason, { frameHealthy = false, loss
   return frameHealthy && !lossOverlay ? reason : 'uncalibrated';
 }
 
-export function markDropSent(calibration, now = Date.now()) {
+export function markDropSent(calibration, now = Date.now(), { allowUnstable = false } = {}) {
   if (!calibration || typeof calibration !== 'object') return false;
   const previous = observations.get(calibration);
   // The sent drop consumes the current piece, so its temporal identity must
   // not be carried into the next piece.
   if (previous) delete previous.temporalCurrent;
-  if (!previous || previous.stableFrames < 2
+  const boundaryReady = allowUnstable
+    ? previous?.frameValid === true
+    : previous?.stableFrames >= 2;
+  if (!previous || !boundaryReady
       || !Number.isFinite(now) || now < previous.at) {
     pendingDrops.delete(calibration);
     pendingHolds.delete(calibration);
