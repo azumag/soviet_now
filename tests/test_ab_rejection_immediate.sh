@@ -209,6 +209,30 @@ assert d["files"] == ["game_history/r1.jsonl", "game_history/acc2.jsonl"], d["fi
 assert d["scores"] == "", d["scores"]
 PY
 
+# 5b) rolling の位置対応が A 行の実測 eval と食い違えば、その対応表を使わない
+mkdir -p "$WORK/case5b/tmp/state" "$WORK/case5b/game_history"
+cd "$WORK/case5b"
+printf '{"ok":true}\n' > game_history/r1.jsonl
+printf '{"ok":true}\n' > game_history/r2.jsonl
+python3 - <<'PY'
+import json
+entry = {
+    "hash": "333333333333",
+    "scores": [111, 222],
+    "_recent_archives": ["game_history/r1.jsonl", "game_history/r2.jsonl"],
+}
+json.dump({"333333333333": entry}, open("tmp/state/rolling_scores.json", "w"))
+with open("tmp/state/ab_games.jsonl", "w") as fh:
+    fh.write(json.dumps({"arm": "A", "hash": "333333333333", "score": 1, "eval": 999, "archive": "r2.jsonl"}) + "\n")
+PY
+_queue_post_ab_rejection_improvement "333333333333" && ok || ng "case5b helper rc"
+python3 - <<'PY' && ok || ng "case5b shifted rolling scores must be dropped"
+import json
+d = json.load(open("tmp/improve.lock"))
+assert d["files"] == ["game_history/r1.jsonl", "game_history/r2.jsonl"], d["files"]
+assert d["scores"] == "", d["scores"]
+PY
+
 # 6) post_ab_rejection_immediate 判定: lock 優先、無い/壊れている場合だけ retry を見る
 mkdir -p "$WORK/flag/tmp/state"
 cd "$WORK/flag"

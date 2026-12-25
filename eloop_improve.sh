@@ -1552,7 +1552,7 @@ PY
 					wildcard_parallel_restore_once
 					wildcard_parallel_fallback_direct=1
 				else
-					_improve_progress "wildcard_no_candidate" "100" "parallel_no_candidate"
+					_improve_progress "wildcard_no_candidate" "100" "parallel_${wildcard_parallel_fail_reason:-no_candidate}"
 					wildcard_parallel_cleanup_sessions
 					wildcard_parallel_restore_once
 					exit 1
@@ -3365,11 +3365,9 @@ if [ "$_ab_rejection_immediate" = true ]; then
 		while IFS= read -r _ab_ref; do
 			[ -n "$_ab_ref" ] || continue
 			[ -f "$_ab_ref" ] || continue
+			# refs は生成側 (_queue_post_ab_rejection_improvement) で重複除去済み。
 			sandbox_ref_files+=("$_ab_ref")
-			case " ${_ab_rejection_ref_files[*]-} " in
-				*" $_ab_ref "*) ;;
-				*) _ab_rejection_ref_files+=("$_ab_ref") ;;
-			esac
+			_ab_rejection_ref_files+=("$_ab_ref")
 		done <"$_ab_rejection_refs"
 	fi
 fi

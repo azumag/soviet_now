@@ -2530,8 +2530,19 @@ rolling_score_map = {}
 if k > 0:
     for rel, score in zip(rolling_archives[-k:], rolling_scores[-k:]):
         rolling_score_map[rel] = score
+# A 行の eval は試合ごとの実測なので、位置で推定した rolling の対応より優先する。
+# 両者が食い違えば rolling 側の位置がずれている (archive 無しの試合や merge 時の
+# dedup で起き得る) ので、その対応表は使わない。
+direct_scores = {}
+for row in arm_a:
+    archive = resolve_archive(row.get("archive"))
+    if archive and num(row.get("eval")) is not None:
+        direct_scores[archive] = num(row.get("eval"))
+if any(rel in direct_scores and num(score) != direct_scores[rel]
+       for rel, score in rolling_score_map.items()):
+    rolling_score_map = {}
 for rel in rolling_archives:
-    add_file(rel, rolling_score_map.get(rel))
+    add_file(rel, direct_scores.get(rel, rolling_score_map.get(rel)))
 for row in arm_a:
     archive = resolve_archive(row.get("archive"))
     if archive:

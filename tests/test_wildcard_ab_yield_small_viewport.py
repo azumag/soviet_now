@@ -521,6 +521,58 @@ class TestYieldStop(unittest.TestCase):
             stop_process.assert_called_with(bridge)
             cleanup_profile.assert_called()
 
+    def test_slot_is_released_even_when_cleanup_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = self._args()
+            candidate = wp.CandidateResult(
+                job_id="candidate", index=0, workdir=root / "candidate",
+                strategy_path=root / "candidate" / "strategy.py", status="pending",
+            )
+            done = wp.CandidateResult(
+                job_id="candidate", index=0, workdir=root / "candidate",
+                strategy_path=root / "candidate" / "strategy.py", status="failed", error="x",
+            )
+            coordinator = wp.CullCoordinator(
+                args, root / "status.json", root / "overlay.html", root / "session", [],
+            )
+            wp._init_display_slot_queue(1)
+            with mock.patch.object(wp, "evaluate_real", return_value=done), \
+                mock.patch.object(wp, "stop_process", side_effect=RuntimeError("stop boom")), \
+                mock.patch.object(wp, "cleanup_chrome_profile_processes") as cleanup:
+                wp.evaluate_slot(0, candidate, args, root / "session", coordinator)
+            cleanup.assert_called_once()
+            self.assertEqual(wp._acquire_display_slot(), 0)
+
+    def test_main_loop_is_released_after_broadcast_yield_phase(self):
+        improve = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        body = improve[improve.index("_wildcard_parallel_active() {"):]
+        body = body[:body.index("\nPY\n}\n") + len("\nPY\n}\n")]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 直前まで slot が動いていた状態。終端と認識されなければ active が続く。
+            history = root / "session" / "slot-1" / "game_history"
+            history.mkdir(parents=True)
+            (history / "latest.jsonl").write_text("{}\n", encoding="utf-8")
+            status = root / "status.json"
+
+            def active(phase):
+                now = time.time()
+                status.write_text(json.dumps({
+                    "phase": phase, "started_at": now - 60, "ended_at": now,
+                    "session_dir": str(root / "session"),
+                }), encoding="utf-8")
+                script = f"pgrep() {{ return 1; }}\n{body}\n_wildcard_parallel_active"
+                return subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "TMP_STATE_DIR": td,
+                         "WILDCARD_PARALLEL_STATUS_FILE": str(status)},
+                    capture_output=True, timeout=30,
+                ).returncode == 0
+
+            self.assertTrue(active("unknown_phase"))
+            self.assertFalse(active("broadcast_yield"))
+
     def test_serve_port_fallback_not_main_proxy_port(self):
         parallel = (REPO / "wildcard_parallel.py").read_text(encoding="utf-8")
         self.assertNotIn("18080", parallel)

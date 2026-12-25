@@ -386,7 +386,10 @@ def _yield_only_stop_now() -> bool:
 
 
 def _stop_now() -> bool:
-    """True when a signal asked us to stop, the deadline passed, or yield stopped us."""
+    """True when a signal asked us to stop, the deadline passed, or yield stopped us.
+
+    WILDCARD_PARALLEL_HEADLESS は全候補共通なので、yield 停止は試行全体を止める。
+    """
     return _signal_or_deadline_stop_now() or _YIELD_STOP_EVENT.is_set()
 
 
@@ -3329,6 +3332,18 @@ def stop_process(proc: subprocess.Popen | None) -> None:
             pass
 
 
+def _cleanup_candidate_runtime(bridge, profile_dir: str, cdp_port: int) -> None:
+    """bridge と Chrome を独立に後始末する。片方の失敗でもう片方を飛ばさない。"""
+    try:
+        stop_process(bridge)
+    except Exception:
+        pass
+    try:
+        cleanup_chrome_profile_processes(profile_dir, cdp_port)
+    except Exception:
+        pass
+
+
 def evaluate_real(
     candidate: CandidateResult,
     args: argparse.Namespace,
@@ -3541,8 +3556,7 @@ def evaluate_real(
         except Exception as err:
             candidate.error = str(err)
             candidate.game_results.append({"error": str(err), "game_index": 0})
-            stop_process(bridge)
-            cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
+            _cleanup_candidate_runtime(bridge, candidate.profile_dir, candidate.cdp_port)
             bridge = None
             if slot_runtime is not None:
                 slot_runtime["bridge"] = None
@@ -3756,11 +3770,7 @@ def evaluate_real(
             if not candidate.error:
                 candidate.error = "no successful games"
     except Exception as err:
-        try:
-            stop_process(bridge)  # type: ignore[name-defined]
-            cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
-        except Exception:
-            pass
+        _cleanup_candidate_runtime(bridge, candidate.profile_dir, candidate.cdp_port)
         if slot_runtime is not None:
             slot_runtime["bridge"] = None
         candidate.status = "failed"
@@ -4297,15 +4307,15 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
             candidate = run_perturb(args, index, session_dir, generation)
             coordinator.record(candidate)
     finally:
-        bridge = slot_runtime.get("bridge")
-        stop_process(bridge)
-        workdir = slot_runtime.get("workdir")
-        if workdir is not None:
-            cleanup_chrome_profile_processes(
-                str((Path(workdir) / "tmp" / "chromium_profile").resolve()),
+        # 空きを待つ他 worker が止まらないよう、後始末が失敗してもスロットは必ず返す。
+        try:
+            _cleanup_candidate_runtime(
+                slot_runtime.get("bridge"),
+                str((Path(slot_runtime["workdir"]) / "tmp" / "chromium_profile").resolve()),
                 _int(getattr(args, "cdp_base_port", 19000), 19000) + index,
             )
-        _release_display_slot(display_slot)
+        finally:
+            _release_display_slot(display_slot)
 
 
 def main() -> int:
