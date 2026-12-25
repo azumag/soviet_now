@@ -15,7 +15,6 @@ Usage: python3 strategy_runner.py
 import hashlib
 import importlib
 import importlib.util
-import io
 import json
 import math
 import os
@@ -897,7 +896,7 @@ def _piece_snapshot_rows(pieces):
     ]
 
 
-def record_turn(history_f, turn, game_state, decision, analysis, russia_created=False, soviet_created=False, strategy_hash=None, score_delta=0):
+def record_turn(history_f, turn, game_state, decision, analysis, russia_created=False, soviet_created=False, strategy_hash=None, score_delta=0, player_policy=None):
     """1ターン分の履歴をJSONLに記録"""
     pieces = game_state.get("pieces", [])
     score = game_state.get("score", 0)
@@ -1018,6 +1017,8 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "state_snapshot": {"pieces": piece_snapshot},
     }
 
+    if player_policy:
+        record["player_policy"] = player_policy
     if isinstance(decision.get("merge_opportunity_trace"), dict):
         record["merge_opportunity_trace"] = decision["merge_opportunity_trace"]
     if isinstance(decision.get("contact_shot_trace"), dict):
@@ -3842,10 +3843,12 @@ def run_game():
     except FileNotFoundError:
         pass
 
-    # JEV experiments never open/truncate the normal game_history stream.  A
-    # memory sink keeps the legacy record function callable in tests while the
-    # experiment ledger remains the only durable JEV record.
-    history_sink = open(HISTORY_FILE, "w", encoding="utf-8") if player_policy == POLICY_EXISTING else io.StringIO()
+    # JEV experiments never open/truncate the normal game_history stream
+    # (soviet_now#1159): they write the same record shape to a sibling file so
+    # the deadline monitor can detect their incidents without contaminating
+    # existing-policy measurement consumers.
+    history_path = HISTORY_FILE if player_policy == POLICY_EXISTING else os.path.join(HISTORY_DIR, "jev_latest.jsonl")
+    history_sink = open(history_path, "w", encoding="utf-8")
     with history_sink as history_f:
         while True:
             # stop-file チェック
@@ -4014,6 +4017,15 @@ def run_game():
                 # Dispatch and history must reflect the post-finalizer decision.
                 drop_x = float(decision["x"])
             else:
+                # soviet_now#1159: JEV dispatches previously bypassed the
+                # deadline safety net entirely, so a candidate's raw
+                # misjudgment could kill the broadcast game unobserved.  Keep
+                # the raw x for the experiment ledger and route the actual
+                # dispatch through the same enforcement as the legacy path.
+                # The legacy finalizer/merge policy stays existing-only: it is
+                # part of the incumbent strategy's behavior, not a safety net.
+                decision["jev_raw_x"] = round(float(decision["x"]), 3)
+                decision = enforce_deadline_safety(decision, analysis, gs, strategy)
                 drop_x = float(decision["x"])
             drop_x = max(GAME_X_MIN, min(GAME_X_MAX, drop_x))
             decision["x"] = drop_x
@@ -4026,20 +4038,22 @@ def run_game():
             # score_delta を計算 (前ターンとの差分) — record_turn の前に計算
             delta = score - prev_score
 
-            # JEV decisions belong to the experiment ledger, not normal
-            # strategy history/best-score bookkeeping.
-            if player_policy == POLICY_EXISTING:
-                record_turn(
-                    history_f,
-                    turn,
-                    gs,
-                    decision,
-                    analysis,
-                    russia_created=russia_created,
-                    soviet_created=soviet_created,
-                    strategy_hash=strategy_hash,
-                    score_delta=delta,
-                )
+            # JEV games are recorded too (soviet_now#1159): the deadline
+            # monitor scans their sibling history so experiment incidents are
+            # detectable.  The player_policy marker lets measurement consumers
+            # keep policies apart.
+            record_turn(
+                history_f,
+                turn,
+                gs,
+                decision,
+                analysis,
+                russia_created=russia_created,
+                soviet_created=soviet_created,
+                strategy_hash=strategy_hash,
+                score_delta=delta,
+                player_policy=player_policy,
+            )
 
             if delta > 0:
                 print(f"  +{delta} → {score}", flush=True)
