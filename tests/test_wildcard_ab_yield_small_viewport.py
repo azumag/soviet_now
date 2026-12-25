@@ -711,6 +711,114 @@ class TestYieldGuard(unittest.TestCase):
             self.assertEqual(self._guard(state), "allowed")
 
 
+class TestYieldKeepsImproving(unittest.TestCase):
+    """yield は WILDCARD だけを止め、同じジョブで通常改善へ続ける。"""
+
+    def _run_wildcard_section(self, *, yield_rc, parallel_reason):
+        text = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
+        traps = text[text.index("_improve_install_default_traps() {"):]
+        traps = traps[: traps.index("\n_improve_progress() {")]
+        section = text[text.index("_wildcard_yield_fallback_to_normal() {"):]
+        section = section[: section.index("\n# archive_restart は Codex/AI")]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "tmp" / "state").mkdir(parents=True)
+            (root / "strategy.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "extract_decide_hash.py").write_text("print('abc')\n", encoding="utf-8")
+            (root / "wildcard_parallel.py").write_text(
+                "import json, sys\n"
+                "a = sys.argv\n"
+                "open('calls.txt', 'a').write(' '.join(a[1:2]) + '\\n')\n"
+                "if '--result-file' in a:\n"
+                "    json.dump({'ok': False, 'reason': %r}, open(a[a.index('--result-file') + 1], 'w'))\n"
+                "    sys.exit(1)\n" % parallel_reason,
+                encoding="utf-8",
+            )
+            script = "\n".join([
+                "log() { echo \"LOG $*\"; }",
+                "_improve_progress() { echo \"PROGRESS $*\"; }",
+                "_improve_note() { :; }",
+                "_improve_keep_main_game_running() { return 1; }",
+                "_improve_cleanup_active_ai() { echo AI_CLEANUP; }",
+                "_improve_handle_signal() { exit 143; }",
+                "broadcast_yield_active() { return %d; }" % yield_rc,
+                "STRATEGY_FILE=strategy.py TMP_STATE_DIR=tmp/state TMP_DEBUG_DIR=tmp",
+                "IMPROVE_REASON=wildcard WILDCARD_PARALLEL_HEARTBEAT_SEC=1",
+                traps,
+                section,
+                "false",
+                "echo \"CONTINUED reason=$IMPROVE_REASON\"",
+                "trap -p INT TERM",
+            ])
+            env = {k: v for k, v in os.environ.items() if not k.startswith("WILDCARD_")}
+            proc = subprocess.run(
+                ["bash", "-c", script], cwd=root, env=env,
+                capture_output=True, text=True, timeout=60,
+            )
+            calls = root / "calls.txt"
+            return proc, calls.read_text(encoding="utf-8") if calls.exists() else ""
+
+    def _assert_continued(self, proc):
+        detail = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 0, detail)
+        # 直前の false で終了しない = errexit が残っていない。
+        self.assertIn("CONTINUED reason=normal", proc.stdout, detail)
+        self.assertIn("_improve_handle_signal INT", proc.stdout, detail)
+        self.assertIn("_improve_handle_signal TERM", proc.stdout, detail)
+        self.assertIn("AI_CLEANUP", proc.stdout, detail)
+
+    def test_yield_before_start_continues_with_normal_improvement(self):
+        proc, calls = self._run_wildcard_section(yield_rc=0, parallel_reason="unused")
+        self._assert_continued(proc)
+        self.assertEqual(calls, "")
+
+    def test_yield_during_trial_continues_with_normal_improvement(self):
+        proc, calls = self._run_wildcard_section(yield_rc=1, parallel_reason="broadcast_yield")
+        self._assert_continued(proc)
+        self.assertIn("--cleanup-sessions", calls)
+        self.assertIn("--cleanup-stale", calls)
+
+    def test_other_trial_failure_still_ends_the_job(self):
+        proc, _ = self._run_wildcard_section(yield_rc=1, parallel_reason="no_candidate")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("CONTINUED", proc.stdout)
+
+
+class TestRejectionStreakTrigger(unittest.TestCase):
+    def _reason(self, *, streak, russia_progress="0", recovery="0"):
+        text = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        block = text[text.index("	# A/B で候補 B が連続不採用"):]
+        block = block[: block.index('	if [ "$russia_recovery_mode" = "1" ] && {')]
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "streak.json"
+            state.write_text(json.dumps({"streak": streak}), encoding="utf-8")
+            script = "\n".join([
+                "log() { :; }", "_improve_flow_notify() { :; }",
+                "run() {", block, "echo \"$improve_reason\"", "}", "run",
+            ])
+            env = {
+                **os.environ, "ELOOP_LIB_DIR": str(REPO), "AB_REJECTION_STREAK_FILE": str(state),
+                "AB_REJECTION_TRIGGER_STREAK": "3", "WILDCARD_ENABLED": "1",
+                "improve_reason": "normal", "russia_recovery_mode": recovery,
+                "current_russia_progress": russia_progress,
+            }
+            proc = subprocess.run(
+                ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+    def test_streak_fires_even_with_russia_progress(self):
+        self.assertEqual(self._reason(streak=3, russia_progress="1"), "wildcard")
+        self.assertEqual(self._reason(streak=7, russia_progress="1"), "wildcard")
+
+    def test_streak_below_threshold_stays_normal(self):
+        self.assertEqual(self._reason(streak=2, russia_progress="1"), "normal")
+
+    def test_russia_recovery_keeps_its_own_routing(self):
+        self.assertEqual(self._reason(streak=7, recovery="1"), "normal")
+
+
 class TestStaticWiring(unittest.TestCase):
     def test_improve_trigger_and_yield_guard_wired(self):
         improve = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")

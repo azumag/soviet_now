@@ -3838,7 +3838,7 @@ PY
 	current_russia_progress="${current_russia_progress%%:*}"
 	case "$current_russia_progress" in 1) ;; *) current_russia_progress=0 ;; esac
 	if [ "$current_russia_progress" = "1" ] && { [ "$improve_reason" = "normal" ] || [ "$improve_reason" = "post_regression" ]; }; then
-		log "[WILDCARD] current strategy has Russia progress (${current_russia_progress_reason:-unknown}) → mechanical wildcard suppressed"
+		log "[WILDCARD] current strategy has Russia progress (${current_russia_progress_reason:-unknown}) → mechanical wildcard suppressed (A/B連続棄却トリガは対象外)"
 	fi
 	# 粛清カスケード中は毎サイクル post_regression で起動するため、ゲートを
 	# normal 限定にすると WILDCARD(脱出弾)に構造的に永遠に入れない。
@@ -4071,7 +4071,10 @@ PY
 	fi
 	# A/B で候補 B が連続不採用 (既定 3 回) なら WILDCARD へ投入する。
 	# stagnation / regression トリガが既に improve_reason を変えた場合は重複しない。
-	if { [ "$improve_reason" = "normal" ] || [ "$improve_reason" = "post_regression" ]; } && [ "${WILDCARD_ENABLED:-0}" = "1" ] && [ "$russia_recovery_mode" != "1" ] && [ "$current_russia_progress" != "1" ]; then
+	# 停滞・回帰起点と違い、現行戦略のロシア実績 (current_russia_progress) では
+	# 抑止しない。候補 B が続けて負けている事実は現行戦略が強いほど起きるため、
+	# 実績で抑止すると連続棄却トリガがほぼ発火しなくなる。
+	if { [ "$improve_reason" = "normal" ] || [ "$improve_reason" = "post_regression" ]; } && [ "${WILDCARD_ENABLED:-0}" = "1" ] && [ "$russia_recovery_mode" != "1" ]; then
 		local _ab_reject_streak _improve_root_dir
 		_improve_root_dir="${ELOOP_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 		_ab_reject_streak=$(python3 "$_improve_root_dir/tools/ab_rejection_streak.py" get --file "${AB_REJECTION_STREAK_FILE:-tmp/state/ab_rejection_streak.json}" 2>/dev/null || echo 0)

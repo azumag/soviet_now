@@ -162,9 +162,12 @@ _improve_handle_signal() {
 	exit "$rc"
 }
 
-trap '_improve_cleanup_active_ai' EXIT
-trap '_improve_handle_signal INT' INT
-trap '_improve_handle_signal TERM' TERM
+_improve_install_default_traps() {
+	trap '_improve_cleanup_active_ai' EXIT
+	trap '_improve_handle_signal INT' INT
+	trap '_improve_handle_signal TERM' TERM
+}
+_improve_install_default_traps
 
 _improve_progress() {
 	local phase="$1" progress="$2" detail="$3"
@@ -1195,12 +1198,26 @@ NUM_GAMES=${#GAME_NUMS_LIST[@]}
 # --- Phase C: 分析 & 戦略改善 ---
 _improve_progress "summary" "5" "building_batch_summary"
 
+# 配信 yield は WILDCARD だけを止め、改善そのものは止めない。同じジョブのまま
+# 通常AI改善へ切り替える。WILDCARD 区間は errexit を有効にし、終了時に既定の
+# trap を外すため、通常改善が前提とする状態 (errexit 無効・AI後始末 trap) へ戻す。
+_wildcard_yield_fallback_to_normal() {
+	local detail="$1"
+	set +e
+	_improve_install_default_traps
+	log "[WILDCARD] broadcast yield (${detail}) → wildcard を止めて通常AI改善へ続行"
+	IMPROVE_REASON="normal"
+	export IMPROVE_REASON
+	_improve_progress "normal" "10" "$detail"
+}
+
 # F: wildcard モードの場合は AI を介さずパラメータ摂動で staging を作る
-if [ "${IMPROVE_REASON:-normal}" = "wildcard" ]; then
+# 完了・失敗の経路はすべて exit するため繰り返さない。yield で通常改善へ
+# 切り替えたときだけ、continue で条件を再評価してこの区間を抜ける。
+while [ "${IMPROVE_REASON:-normal}" = "wildcard" ]; do
 	if command -v broadcast_yield_active >/dev/null 2>&1 && broadcast_yield_active; then
-		log "[WILDCARD] broadcast yield active → wildcard を作動させない"
-		_improve_progress "wildcard_skipped_yield" "100" "yield_active"
-		exit 0
+		_wildcard_yield_fallback_to_normal "wildcard_skipped_yield"
+		continue
 	fi
 	log "[WILDCARD] AI 改善をスキップして wildcard_perturb を実行"
 	wildcard_adapt_json=$(python3 - \
@@ -1551,6 +1568,11 @@ PY
 					wildcard_parallel_cleanup_sessions
 					wildcard_parallel_restore_once
 					wildcard_parallel_fallback_direct=1
+				elif [ "${wildcard_parallel_fail_reason:-}" = "broadcast_yield" ]; then
+					wildcard_parallel_cleanup_sessions
+					wildcard_parallel_restore_once
+					_wildcard_yield_fallback_to_normal "wildcard_stopped_yield"
+					continue
 				else
 					_improve_progress "wildcard_no_candidate" "100" "parallel_${wildcard_parallel_fail_reason:-no_candidate}"
 					wildcard_parallel_cleanup_sessions
@@ -1906,7 +1928,7 @@ except Exception:
 	_improve_progress "done" "100" "wildcard_complete"
 	log "[WILDCARD] cycle complete: ${HASH_BEFORE} → ${HASH_AFTER}"
 	exit 0
-fi
+done
 
 # archive_restart は Codex/AI が strategy.py 本文を編集せず、既存評価済み
 # アーカイブから near-anchor かつ目的進捗のある別 basin を再投入する。
