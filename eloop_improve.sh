@@ -1592,7 +1592,8 @@ PY
 				elif [ "${wildcard_parallel_fail_reason:-}" = "broadcast_yield" ]; then
 					wildcard_parallel_cleanup_sessions
 					wildcard_parallel_restore_once
-					_wildcard_forget_interrupted_attempt
+					# 加算が書き込めていたとき (JSON が返る) だけ戻す。
+					[ -z "$wildcard_adapt_json" ] || _wildcard_forget_interrupted_attempt
 					_wildcard_yield_fallback_to_normal "wildcard_stopped_yield"
 					continue
 				else
