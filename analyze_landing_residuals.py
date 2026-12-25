@@ -156,6 +156,16 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
         if pred is None or decision_x is None or not next_type:
             skipped["missing_prediction"] = skipped.get("missing_prediction", 0) + 1
             continue
+        # The after-record's own settle flag describes how long the board was
+        # awaited before *that* turn's drop.  When it fast-dropped, its snapshot
+        # is a mid-motion board: the piece we want to measure can still be
+        # falling or rolling, and its height then is not the landing height.
+        # Counting it would inject a positive bias into exactly the endgame
+        # crowded samples the decomposition is meant to characterize.
+        after_settle = after.get("settle") if isinstance(after.get("settle"), dict) else {}
+        if after_settle.get("fast_drop"):
+            skipped["observation_in_motion"] = skipped.get("observation_in_motion", 0) + 1
+            continue
         piece, status = _detect_added_piece(
             _pieces(decision), _pieces(after), _num(decision_x), next_type,
         )
@@ -294,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     overall = result["overall"]
-    for key in ("collider", "bbox", "risk_collider"):
+    for key in ("center", "collider", "bbox", "risk_collider"):
         s = overall[key]
         if s.get("n"):
             print(
@@ -302,11 +312,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"p90={s['p90']} p99={s['p99']} max={s['max']}"
             )
     if result["by_type"]:
-        print("by type (collider residual):")
+        print("by type (center residual):")
         for t, entry in result["by_type"].items():
-            s = entry["collider"]
+            s = entry.get("center") or entry["collider"]
             if s.get("n"):
                 print(f"  type {t}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
+    for label, key in (("fast_drop", "by_fast_drop"), ("crowding", "by_crowding"), ("lane", "by_lane")):
+        groups = result.get(key) or {}
+        if groups:
+            print(f"by {label} (center residual):")
+            for name, entry in sorted(groups.items()):
+                s = entry["center"]
+                if s.get("n"):
+                    print(f"  {name}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
     if result["skipped"]:
         print("skipped:", ", ".join(f"{k}={v}" for k, v in sorted(result["skipped"].items())))
     return 0

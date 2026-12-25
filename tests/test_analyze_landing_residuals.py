@@ -164,3 +164,15 @@ def test_decomposition_bins_fast_drop_crowding_and_lane():
     lane = result["by_lane"]
     assert lane["edge"]["center"]["median"] == -0.5  # |2.8| >= 2.5
     assert lane["center"]["center"]["median"] == 0.0
+
+
+def test_mid_motion_observation_is_skipped():
+    # The after-record fast-dropped: its snapshot may catch the piece still
+    # falling, so the pair must not enter the residual distribution.
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=2.0)
+    added = _piece(10, 1, 0.5, 1.5, r=0.25)
+    after = _record(2, [added])
+    after["settle"] = {"fast_drop": True}
+    result = alr.measure([decision, after])
+    assert result["overall"]["center"]["n"] == 0
+    assert result["skipped"].get("observation_in_motion") == 1
