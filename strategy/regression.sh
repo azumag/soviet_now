@@ -3938,15 +3938,62 @@ def metrics(scores):
     _lib_dir = os.environ.get("ELOOP_LIB_DIR") or os.getcwd()
     if _lib_dir not in sys.path:
         sys.path.insert(0, _lib_dir)
-    from lib.eval_stats import metrics as _eval_metrics
-    m = _eval_metrics(scores)
-    return {
-        "comp": m["comp"],
-        "p50": m["p50"],
-        "p25": m["p25"],
-        "lcb": m["lcb"],
-        "n": m["n"],
-    }
+    try:
+        from lib.eval_stats import metrics as _eval_metrics
+        m = _eval_metrics(scores)
+        return {
+            "comp": m["comp"],
+            "p50": m["p50"],
+            "p25": m["p25"],
+            "lcb": m["lcb"],
+            "n": m["n"],
+        }
+    except ImportError:
+        xs = [int(v) for v in scores]
+        n = len(xs)
+        sb = 1_000_000_000
+        if any(x >= sb for x in xs):
+            base_xs = [x - sb * (x // sb) if x >= sb else x for x in xs]
+            p25 = quantile(base_xs, 0.25)
+            p50 = quantile(base_xs, 0.50)
+            k = 1.28 / math.sqrt(n)
+            fixed = [float(x) for x in xs if x < sb]
+            caps = sorted(float(x - sb * (x // sb)) for x in xs if x >= sb)
+            def _lcb(arr):
+                m_ = sum(arr) / n
+                return m_ - k * math.sqrt(sum((v - m_) ** 2 for v in arr) / n)
+            lcb = _lcb(fixed + caps)
+            if n > 1:
+                start = 0 if fixed else 1
+                for split in range(start, len(caps) + 1):
+                    pf = fixed + caps[:split]
+                    mf = len(caps) - split
+                    if mf == 0:
+                        val = _lcb(pf)
+                    else:
+                        r = len(pf)
+                        mu_r = sum(pf) / r
+                        var_r = sum((v - mu_r) ** 2 for v in pf) / r
+                        denom = k * k * r - mf
+                        if denom > 0:
+                            t = mu_r + math.sqrt(n * var_r / denom)
+                            if split > 0 and t < caps[split - 1]:
+                                continue
+                            t = max(0.0, min(t, caps[split]))
+                            val = _lcb(pf + [t] * mf)
+                        else:
+                            val = _lcb(pf + [caps[split]] * mf)
+                    if val > lcb:
+                        lcb = val
+            comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+        else:
+            mean = sum(xs) / n
+            p25 = quantile(xs, 0.25)
+            p50 = quantile(xs, 0.50)
+            std = math.sqrt(sum((x - mean) ** 2 for x in xs) / n) if n > 1 else 0.0
+            lcb = mean - 1.28 * (std / math.sqrt(n))
+            comp = 0.55 * p50 + 0.30 * p25 + 0.15 * lcb
+        return {"comp": comp, "p50": p50, "p25": p25, "lcb": lcb, "n": n}
 
 def key(metrics_dict):
     if not metrics_dict:
