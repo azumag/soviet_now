@@ -398,13 +398,16 @@ class PreRussiaChainCoverAvoidanceTest(unittest.TestCase):
             copy.deepcopy(analysis),
             copy.deepcopy(game_state),
         )
-        # HEAD: the scorer picks the low-risk right-wall lane (risk 1.108 < the
-        # guarded open lane's 1.176), so the cover-avoidance hook's "materially
-        # better alternative" condition is not met and it does not override.
-        self.assertEqual(final_decision["x"], 3.0)
+        # soviet_now#1153 (2026-12-26): analyze_board の着地評価に壁クランプが
+        # 入り、type10 (horiz 0.888) は x=3.0 に静止できず x=2.612 で評価される。
+        # 壁レーンの risk は 1.108 から 1.519 へ補正され、開けたレーン x=1.6
+        # (risk 1.176) が「materially better alternative」の条件を満たすように
+        # なった。cover-avoidance hook は本来の意図どおり発火し、開けたレーンへ
+        # 誘導する。x=0/x=1.6 の risk 値自体 (壁と無関係) は不変で上で固定済み。
+        self.assertEqual(final_decision["x"], 1.6)
         self.assertEqual(
             final_decision["reason"],
-            "LAST_EXPOSED_COVER_AVOID_ANCHOR_LANE_SEED_CONTACT_HIGH_LAYER_RUSSIA_PHASE_BOARD_COMPRESSION",
+            "PRE_RUSSIA_CHAIN_COVER_AVOID",
         )
 
 

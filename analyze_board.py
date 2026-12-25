@@ -742,6 +742,15 @@ def get_deadline_landing_y(drop_x, drop_r, pieces, deadline_radii, drop_type=0):
     drop_info = (deadline_radii or {}).get(drop_type, {})
     drop_horiz = drop_info.get("horiz", drop_r * COLLISION_POLY_FACTOR)
     drop_bottom = drop_info.get("bottom", drop_r)
+    # soviet_now#1153 / docich#7420: 幅のあるピースは壁際の投下 x には物理的に
+    # 静止できず、壁から横向き半幅分だけ内側へ押し戻される。投下 x の真上で
+    # 評価すると壁レーンの着地高を系統的に過小評価し、スコアリングが危険な
+    # 壁レーンを安全と誤認して選好するため、静止可能な中心 x へクランプして
+    # 評価する (縦向きへの回転過大評価は edge_vertical_top_y 側が担う)。
+    _wall_lo = WALL_LEFT + drop_horiz
+    _wall_hi = WALL_RIGHT - drop_horiz
+    if _wall_lo <= _wall_hi:
+        drop_x = min(max(drop_x, _wall_lo), _wall_hi)
     landing_y = FLOOR_Y + drop_bottom
     _arc = landing_arc_mode() in (1, 3)
     for p in pieces:
