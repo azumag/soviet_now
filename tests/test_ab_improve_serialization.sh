@@ -46,3 +46,21 @@ _improve_spawn_state_blocks_start() { return 1; }
 _ab_start_from_bundle ignored
 [ -e reached_ab_start ] || { echo 'FAIL: AB did not resume after worker'; exit 1; }
 echo 'PASS: AB/pending defer, lock retained, resume, post-mutex recheck'
+
+# The daemon defers the lock while A/B is pending, so the main loop must keep
+# playing: pausing on that same lock would starve the A/B it is waiting for.
+_improve_keep_main_game_running() { return 1; }
+rm -f "$AB_STATE_FILE"
+touch "$IMPROVE_LOCK_FILE"
+for key in improve_lock_wait cycle_improve_lock_wait; do
+    cond=$(grep -B1 "log_pause_throttled \"$key\"" "$ROOT/soren_loop.sh" | head -1 | sed -E 's/^[[:space:]]*(el)?if //; s/; then$//')
+    [ -n "$cond" ] || { echo "FAIL: $key condition not found"; exit 1; }
+    eval "$cond" || { echo "FAIL: $key must pause without A/B"; exit 1; }
+    touch "$AB_STATE_FILE"
+    if eval "$cond"; then echo "FAIL: $key deadlocks an active A/B"; exit 1; fi
+    rm "$AB_STATE_FILE"
+    mkdir "$AB_CANDIDATE_DIR"
+    if eval "$cond"; then echo "FAIL: $key deadlocks a pending candidate"; exit 1; fi
+    rmdir "$AB_CANDIDATE_DIR"
+done
+echo 'PASS: improve lock pauses gameplay only when no A/B is pending'
