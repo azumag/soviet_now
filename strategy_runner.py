@@ -1570,6 +1570,21 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                 abs(float(item[1].get("x", 0.0) or 0.0)),
             ),
         )
+        # docich#7420 (turn102): when the candidate is analyzer-clean, a
+        # deadline-certified escape target must clear the deadline *by a
+        # margin*.  The circle model cannot represent multi-point support or
+        # roll-off into pockets, so its error on dense boards dwarfs a
+        # knife-edge margin: turn102 certified the lethal wall lane x=-2.92
+        # at geom 3.371 (0.009 below the deadline) over the genuinely safe
+        # x=3.00, and the piece died exactly as the analyzer predicted.
+        # Legitimate rescues certify lanes with real headroom (turn68: 2.55),
+        # and least-bad improvement swaps (both sides over the deadline) are
+        # unaffected because they are not certifications.
+        if (
+            not candidate.get("crosses_deadline", False)
+            and deadline_y - GEOMETRY_HEADROOM_Y < best_geom_top <= deadline_y
+        ):
+            return None
         deadline_escape = (
             candidate_geom_top > deadline_y
             and best_geom_top <= deadline_y
