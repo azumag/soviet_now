@@ -9,7 +9,14 @@ the two reconstructs the real landing without any new runtime instrumentation,
 so the geometry model's systematic error can be measured instead of guessed
 (soviet_now#1073 analysis thread, docich#7420).
 
-Two residuals are reported per drop:
+The primary residual is ``center`` — actual top recomputed with the analyzer's
+own prefab top radius minus the prediction, which cancels the radius model
+entirely and isolates the landing-center error a calibration can correct.
+Decompositions by fast_drop (settle skip), crowding (piece count) and lane
+(edge vs center) test the mid-motion and wall hypotheses with fixed numeric
+shapes only.
+
+Two legacy residuals are also reported per drop:
 
 * ``collider`` — actual top computed with the Unity prefab collider radius
   (``TYPE_RADII``).  This is the quantity the analyzer's geometry model
@@ -39,6 +46,7 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
+from analyze_board import UNITY_PREFAB_DEADLINE_RADII
 from deadline_misplacement_monitor import TYPE_RADII
 
 DEFAULT_HISTORY = Path(__file__).resolve().parent / "game_history" / "latest.jsonl"
@@ -148,6 +156,16 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
         if pred is None or decision_x is None or not next_type:
             skipped["missing_prediction"] = skipped.get("missing_prediction", 0) + 1
             continue
+        # The after-record's own settle flag describes how long the board was
+        # awaited before *that* turn's drop.  When it fast-dropped, its snapshot
+        # is a mid-motion board: the piece we want to measure can still be
+        # falling or rolling, and its height then is not the landing height.
+        # Counting it would inject a positive bias into exactly the endgame
+        # crowded samples the decomposition is meant to characterize.
+        after_settle = after.get("settle") if isinstance(after.get("settle"), dict) else {}
+        if after_settle.get("fast_drop"):
+            skipped["observation_in_motion"] = skipped.get("observation_in_motion", 0) + 1
+            continue
         piece, status = _detect_added_piece(
             _pieces(decision), _pieces(after), _num(decision_x), next_type,
         )
@@ -159,11 +177,25 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
         y = _num(piece.get("y"))
         predicted = _num(pred)
         risk_predicted = decision.get("decision_risk_top_y_after_drop")
+        # Center-basis residual: the analyzer predicts top as (landing center
+        # ly + prefab top radius), so comparing actual top with a *different*
+        # radius (TYPE_RADII collider) injects a per-type constant artifact.
+        # Using the analyzer's own prefab top radius for the actual side
+        # cancels the radius model entirely and isolates the center error,
+        # which is the quantity a calibration can actually correct.
+        prefab_top = UNITY_PREFAB_DEADLINE_RADII.get(ptype, {}).get("top", collider_r)
+        settle = decision.get("settle") if isinstance(decision.get("settle"), dict) else {}
+        piece_count = len(_pieces(decision))
         samples.append({
             "turn": decision.get("turn"),
             "type": ptype,
             "decision_x": _num(decision_x),
             "predicted_top": predicted,
+            "residual_center": round(y + prefab_top - predicted, 4),
+            "fast_drop": bool(settle.get("fast_drop")),
+            "settle_known": bool(settle),
+            "piece_count": piece_count,
+            "edge_lane": abs(_num(decision_x)) >= 2.5,
             "residual_collider": round(y + collider_r - predicted, 4),
             "residual_bbox": round(y + _num(piece.get("r"), collider_r) - predicted, 4),
             "residual_risk_collider": (
@@ -193,12 +225,45 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
     for t in types:
         subset = [s for s in samples if s["type"] == t]
         by_type[str(t)] = {
+            "center": stats([s["residual_center"] for s in subset]),
             "collider": stats([s["residual_collider"] for s in subset]),
             "bbox": stats([s["residual_bbox"] for s in subset]),
         }
 
+    def subset_stats(subset: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "center": stats([s["residual_center"] for s in subset]),
+            "collider": stats([s["residual_collider"] for s in subset]),
+        }
+
+    def crowd_bin(count: int) -> str:
+        if count < 15:
+            return "sparse"
+        if count < 30:
+            return "mid"
+        return "crowded"
+
+    by_fast_drop: dict[str, Any] = {}
+    for key, pred_fn in (("true", True), ("false", False)):
+        subset = [s for s in samples if s["settle_known"] and s["fast_drop"] == pred_fn]
+        if subset:
+            by_fast_drop[key] = subset_stats(subset)
+
+    by_crowding: dict[str, Any] = {}
+    for label in ("sparse", "mid", "crowded"):
+        subset = [s for s in samples if crowd_bin(s["piece_count"]) == label]
+        if subset:
+            by_crowding[label] = subset_stats(subset)
+
+    by_lane: dict[str, Any] = {}
+    for label, flag in (("edge", True), ("center", False)):
+        subset = [s for s in samples if s["edge_lane"] == flag]
+        if subset:
+            by_lane[label] = subset_stats(subset)
+
     return {
         "overall": {
+            "center": stats([s["residual_center"] for s in samples]),
             "collider": stats([s["residual_collider"] for s in samples]),
             "bbox": stats([s["residual_bbox"] for s in samples]),
             "risk_collider": stats([
@@ -207,6 +272,9 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
             ]),
         },
         "by_type": by_type,
+        "by_fast_drop": by_fast_drop,
+        "by_crowding": by_crowding,
+        "by_lane": by_lane,
         "skipped": skipped,
         "pairs": len(samples) + sum(skipped.values()),
         "noise_notes": [
@@ -236,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     overall = result["overall"]
-    for key in ("collider", "bbox", "risk_collider"):
+    for key in ("center", "collider", "bbox", "risk_collider"):
         s = overall[key]
         if s.get("n"):
             print(
@@ -244,11 +312,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"p90={s['p90']} p99={s['p99']} max={s['max']}"
             )
     if result["by_type"]:
-        print("by type (collider residual):")
+        print("by type (center residual):")
         for t, entry in result["by_type"].items():
-            s = entry["collider"]
+            s = entry.get("center") or entry["collider"]
             if s.get("n"):
                 print(f"  type {t}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
+    for label, key in (("fast_drop", "by_fast_drop"), ("crowding", "by_crowding"), ("lane", "by_lane")):
+        groups = result.get(key) or {}
+        if groups:
+            print(f"by {label} (center residual):")
+            for name, entry in sorted(groups.items()):
+                s = entry["center"]
+                if s.get("n"):
+                    print(f"  {name}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
     if result["skipped"]:
         print("skipped:", ", ".join(f"{k}={v}" for k, v in sorted(result["skipped"].items())))
     return 0
