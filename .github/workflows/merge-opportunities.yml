@@ -49,6 +49,7 @@ on:
       - 'tests/test_deadline_misplacement_monitor.py'
       - 'tests/test_deadline_crowded_endgame_turn102.py'
       - 'tests/test_motion_risk.py'
+      - 'tests/test_geometry_escape_crossing_guard.py'
       - 'tests/fixtures/deadline_crowded_endgame_turn102_20261225.json'
       - 'tests/test_deadline_incident_fixtures.py'
       - 'tests/fixtures/deadline_incident_*.json'
@@ -129,6 +130,7 @@ on:
       - 'tests/test_deadline_misplacement_monitor.py'
       - 'tests/test_deadline_crowded_endgame_turn102.py'
       - 'tests/test_motion_risk.py'
+      - 'tests/test_geometry_escape_crossing_guard.py'
       - 'tests/fixtures/deadline_crowded_endgame_turn102_20261225.json'
       - 'tests/test_deadline_incident_fixtures.py'
       - 'tests/fixtures/deadline_incident_*.json'
@@ -188,7 +190,7 @@ jobs:
           # これまでどの workflow でも実行されていなかったため同じ job で守る。
           tests.test_deadline_geometry_escape tests.test_edge_occlusion_deadline
           tests.test_geometry_headroom_margin tests.test_deadline_misplacement_monitor
-          tests.test_deadline_crowded_endgame_turn102 tests.test_deadline_incident_fixtures tests.test_motion_risk
+          tests.test_deadline_crowded_endgame_turn102 tests.test_deadline_incident_fixtures tests.test_motion_risk tests.test_geometry_escape_crossing_guard
           tests.test_low_drop_high_lane_cover
           tests.test_strategy_semantic_lint tests.test_v763_weight_constant
           tests.test_reason_tags tests.test_reason_tags_shadow tests.test_reason_tags_runner
