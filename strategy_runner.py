@@ -1085,6 +1085,43 @@ GEOMETRY_HEADROOM_Y = 0.10
 # 上側分岐を採るのが保守的推定として正しい。
 GEOMETRY_GRAZE_MARGIN_X = 0.30
 
+# docich#7420 (turn64 再発): 幾何モデルはピースが投下 x の真上に静止できると
+# 仮定するが、壁 (|x|=3.5) には幅のあるピースが物理的に入れない領域がある。
+# type11 (horiz=1.390) を x=-3.0 に落とすと、どの向きでも中心は壁から
+# min(horiz, 縦半幅)=0.981 以上離れなければ壁にめり込むため、実際には
+# x≧-2.519 へ押し戻されて静止する。内側へずれるほど隣の高いピースの円弧に
+# 乗りやすく、実着地はモデルより系統的に高くなる。turn64 はまさに
+# x=-3.0 への type11 で再発した。向き (横/縦) ごとに壁クランプした x で評価し、
+# 保守的に高い方を採用する。
+GEOMETRY_WALL_LEFT = -3.5
+GEOMETRY_WALL_RIGHT = 3.5
+
+def _geometry_wall_half_widths(next_type):
+    """type ごとのポリゴン半幅 (横向き horiz / 縦向き max(top,bottom)) を返す。
+
+    analyze_board.Unity prefab 由来のコライダー頂点テーブルを使う。
+    古い analyze_board や未知 type では空リスト (壁クランプなし=従来動作)。
+    """
+    if not next_type:
+        return []
+    try:
+        from analyze_board import UNITY_PREFAB_DEADLINE_RADII
+    except Exception:
+        return []
+    info = UNITY_PREFAB_DEADLINE_RADII.get(int(next_type))
+    if not info:
+        return []
+    try:
+        horiz = float(info.get("horiz", 0.0) or 0.0)
+        vert = max(
+            float(info.get("top", 0.0) or 0.0),
+            float(info.get("bottom", 0.0) or 0.0),
+        )
+    except (TypeError, ValueError):
+        return []
+    return sorted({h for h in (horiz, vert) if h > 0})
+
+
 def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module=None):
     """送信直前の最終安全弁: deadline越えと余白消費を差し替える。"""
     results = analysis.get("results", []) if isinstance(analysis, dict) else []
@@ -1145,6 +1182,27 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         next_r_from_state = 0.0
     geometry_next_r = next_r_from_state if next_r_from_state > 0 else geometry_radii.get(next_type, 0.5)
 
+    geometry_wall_halves = _geometry_wall_half_widths(next_type)
+
+    def _geometry_oriented_xs(x_val):
+        """投下 x を向きごとの壁クランプに通した静止可能な中心 x の集合を返す。
+
+        幅のあるピースは壁際の投下 x には物理的に静止できず、壁から半幅分だけ
+        内側へ押し戻される。向き (横/縦) で半幅が違うため両方を評価する。
+        テーブルが無ければクランプなし (従来どおり投下 x のみ)。
+        """
+        if not geometry_wall_halves:
+            return [x_val]
+        xs = set()
+        for half in geometry_wall_halves:
+            lo = GEOMETRY_WALL_LEFT + half
+            hi = GEOMETRY_WALL_RIGHT - half
+            if lo > hi:
+                xs.add(0.0)
+                continue
+            xs.add(min(max(x_val, lo), hi))
+        return sorted(xs)
+
     def geometry_top_at_x(x):
         if not geometry_pieces or geometry_next_r <= 0:
             return None
@@ -1155,27 +1213,31 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         x_key = round(x_val, 3)
         if x_key in geometry_top_cache:
             return geometry_top_cache[x_key]
-        landing_y = geometry_floor_y + geometry_next_r
-        for p in geometry_pieces:
-            pr = _geom_num(p.get("r"), 0.0)
-            if pr <= 0:
-                pr = geometry_radii.get(int(p.get("type", 0) or 0), 0.5)
-            px = _geom_num(p.get("x"))
-            py = _geom_num(p.get("y"), geometry_floor_y)
-            dx = abs(x_val - px)
-            contact = geometry_next_r + pr
-            if dx < contact:
-                dx_eff = dx
-            elif dx < contact + GEOMETRY_GRAZE_MARGIN_X:
-                # かすめ接触: 実際にはエッジに当たって上へ転がる分岐がありうる。
-                # マージン分だけ内側に落ちた場合の静止高を保守的な上限として使う。
-                dx_eff = dx - GEOMETRY_GRAZE_MARGIN_X
-            else:
-                continue
-            y = py + math.sqrt(max(contact * contact - dx_eff * dx_eff, 0.0))
-            if y > landing_y:
-                landing_y = y
-        top_y = landing_y + geometry_next_r
+        top_y = None
+        for x_eff in _geometry_oriented_xs(x_val):
+            landing_y = geometry_floor_y + geometry_next_r
+            for p in geometry_pieces:
+                pr = _geom_num(p.get("r"), 0.0)
+                if pr <= 0:
+                    pr = geometry_radii.get(int(p.get("type", 0) or 0), 0.5)
+                px = _geom_num(p.get("x"))
+                py = _geom_num(p.get("y"), geometry_floor_y)
+                dx = abs(x_eff - px)
+                contact = geometry_next_r + pr
+                if dx < contact:
+                    dx_eff = dx
+                elif dx < contact + GEOMETRY_GRAZE_MARGIN_X:
+                    # かすめ接触: 実際にはエッジに当たって上へ転がる分岐がありうる。
+                    # マージン分だけ内側に落ちた場合の静止高を保守的な上限として使う。
+                    dx_eff = dx - GEOMETRY_GRAZE_MARGIN_X
+                else:
+                    continue
+                y = py + math.sqrt(max(contact * contact - dx_eff * dx_eff, 0.0))
+                if y > landing_y:
+                    landing_y = y
+            oriented_top = landing_y + geometry_next_r
+            if top_y is None or oriented_top > top_y:
+                top_y = oriented_top
         geometry_top_cache[x_key] = top_y
         return top_y
 

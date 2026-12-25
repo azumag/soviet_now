@@ -10,20 +10,28 @@ import strategy_runner as sr  # noqa: E402
 
 
 def _board():
-    # type11 radius .982 and synthetic tiny supports reproduce the independent
-    # geometry estimates from turn68: x=-2.65 -> top 3.563, x=-3.0 -> top 3.335.
-    r = 0.982
+    # Synthetic supports reproduce the independent geometry estimates from
+    # turn68: x=-2.65 -> top 3.563 (over), x=-3.0 -> clear floor landing.
+    # docich#7420 (turn64): the drop type is 5, not 11 — the wall-clamp geometry
+    # correction makes every drop x in [-3.0, -2.519] physically identical for a
+    # type11 (it cannot rest closer to the wall than its half-width in any
+    # orientation), so a type11 cannot produce distinct per-lane geometry here.
+    # type5 (horiz 0.477 / vert 0.371) is wall-clamp-inert at lanes >= -3.0, so
+    # this board exercises the escape mechanics without the wall correction.
+    # The single tower sits in the razor window x=-2.1: strict contact from
+    # lane -2.65 (dx 0.55) but beyond the graze band from lane -3.0 (dx 0.9),
+    # so the escape lane is genuinely clear under the post-graze model.
+    r = 0.558
     pr = 0.001
     contact = r + pr
-    own_dx = 0.45
+    own_dx = 0.55
     own_vertical = (contact * contact - own_dx * own_dx) ** 0.5
     return {
         "state": "MOVE",
         "pieces": [
-            {"x": -3.45, "y": 3.335 - own_vertical - r, "r": pr, "type": 1},
-            {"x": -2.2, "y": 3.563 - own_vertical - r, "r": pr, "type": 1},
+            {"x": -2.1, "y": 3.563 - own_vertical - r, "r": pr, "type": 1},
         ],
-        "next": {"type": 11, "r": r},
+        "next": {"type": 5, "r": r},
         "nextNext": {"type": 5, "r": 0.414},
     }
 
@@ -37,7 +45,7 @@ def _candidate(x, top, crossing):
         "deadline_y": 3.38,
         "risk_top_y_after_drop": top,
         "top_y_after_drop": top,
-        "landing_y": top - 0.982,
+        "landing_y": top - 0.558,
     }
 
 
@@ -121,6 +129,48 @@ class DeadlineGeometryEscapeTests(unittest.TestCase):
     def test_safe_candidate_boundary_escape_ignores_quarter_y_gate(self):
         out = sr.enforce_deadline_safety(_decision(), _analysis(False), _board())
         self.assertAlmostEqual(float(out["x"]), -3.0, places=3)
+        self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
+
+
+    def test_wall_clamp_keeps_wide_piece_out_of_wall_lane(self):
+        # docich#7420 turn64 recurrence: type11 dropped at x=-3.0 cannot physically
+        # rest there — even fully vertical its half-width (0.981) pushes its center
+        # to x >= -2.519, and horizontal rest needs x >= -2.11.  The naive model
+        # evaluated contacts at the drop x and saw the wall lane as an empty
+        # floor landing, funneling endgame escapes into the deadliest lane.
+        # With the clamp the wall lane inherits the tall inner stack's arc and
+        # the escape must pick the genuinely clear inner lane instead.
+        # (Narrow-piece inertness is covered by the rest of this suite: every
+        # pre-correction case uses type5/6/8 lanes and passes unchanged.)
+        board = {
+            "state": "MOVE",
+            "pieces": [
+                {"id": 1, "type": 11, "x": -1.8, "y": 1.5, "r": 1.0},
+            ],
+            "next": {"type": 11, "r": 1.591},
+            "nextNext": {"type": 5, "r": 0.414},
+        }
+
+        def candidate(x):
+            return {
+                "x": x,
+                "merge_grade": "NO",
+                "crosses_deadline": True,
+                "merge_result_crosses_deadline": False,
+                "deadline_y": 3.38,
+                "risk_top_y_after_drop": 5.0,
+                "top_y_after_drop": 5.0,
+                "landing_y": 4.0,
+            }
+
+        analysis = {
+            "results": [candidate(-3.0), candidate(1.5)],
+            "deadline": {"top_edge_y": 3.0, "deadline_crossed": False, "danger_piece_count": 0},
+            "reactor": {"reactive_pairs": []},
+        }
+        out = sr.enforce_deadline_safety(
+            {"x": -3.0, "reason": "T11_DEADLINE"}, analysis, board)
+        self.assertAlmostEqual(float(out["x"]), 1.5, places=3)
         self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", str(out.get("reason", "")))
 
 
