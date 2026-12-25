@@ -153,7 +153,11 @@ class TestSovietBonusMetrics(unittest.TestCase):
     def test_wildcard_parallel_composite(self):
         spec = importlib.util.spec_from_file_location("wildcard_parallel_under_test", ROOT / "wildcard_parallel.py")
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        sys.modules[spec.name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.modules.pop(spec.name, None)
         for scores in self.NO_SOVIET_SAMPLES:
             ref_comp, _ = _ref_comp(scores)
             self.assertEqual(mod.composite(list(scores)), ref_comp)

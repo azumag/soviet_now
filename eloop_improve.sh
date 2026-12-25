@@ -3376,7 +3376,7 @@ _rollback_doc_usable() {
 	case "$max_age" in '' | *[!0-9]*) max_age=604800 ;; esac
 	if [ "$max_age" -gt 0 ]; then
 		now=$(date +%s)
-		mtime=$(stat -f %m "$path" 2>/dev/null || stat -c %Y "$path" 2>/dev/null || echo "$now")
+		mtime=$(stat -c %Y "$path" 2>/dev/null || stat -f %m "$path" 2>/dev/null || echo "$now")
 		case "$mtime" in '' | *[!0-9]*) mtime="$now" ;; esac
 		if [ "$((now - mtime))" -ge "$max_age" ]; then
 			hash="${HASH_BEFORE:-}"
