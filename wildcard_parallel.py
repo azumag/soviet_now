@@ -1354,6 +1354,9 @@ def build_parallel_result(
         "winner": winner.public() if winner else None,
         "candidates": [c.public() for c in candidates],
     }
+    if reason == "broadcast_yield":
+        # 終了時刻が無いと、直前の slot 更新が新鮮な間は本線の停止が続く。
+        payload["ended_at"] = int(time.time())
     result = {
         "ok": winner is not None,
         "reason": reason,
@@ -3754,8 +3757,7 @@ def evaluate_real(
             if candidate.status == "culled":
                 break
         if not reuse_slot_runtime:
-            stop_process(bridge)
-            cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
+            _cleanup_candidate_runtime(bridge, candidate.profile_dir, candidate.cdp_port)
         if candidate.status == "culled":
             return candidate
         if yield_stopped:

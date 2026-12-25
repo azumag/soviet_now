@@ -401,6 +401,7 @@ class TestYieldStop(unittest.TestCase):
             self.assertIsNone(result["winner"])
             self.assertEqual(result["reason"], "broadcast_yield")
             self.assertEqual(payload["phase"], "broadcast_yield")
+            self.assertGreater(payload["ended_at"], 0)
             self.assertNotEqual(result["reason"], "infra_failed")
             self.assertEqual(rc, 2)
 
@@ -520,6 +521,18 @@ class TestYieldStop(unittest.TestCase):
             self.assertIn("runner boom", result.error)
             stop_process.assert_called_with(bridge)
             cleanup_profile.assert_called()
+
+    def test_candidate_cleanup_stops_bridge_and_chrome_independently(self):
+        bridge = object()
+        for failing in (None, "stop_process", "cleanup_chrome_profile_processes"):
+            with self.subTest(failing=failing), \
+                mock.patch.object(wp, "stop_process") as stop, \
+                mock.patch.object(wp, "cleanup_chrome_profile_processes") as chrome:
+                if failing:
+                    getattr(wp, failing).side_effect = RuntimeError("boom")
+                wp._cleanup_candidate_runtime(bridge, "/profile", 19001)
+                stop.assert_called_once_with(bridge)
+                chrome.assert_called_once_with("/profile", 19001)
 
     def test_slot_is_released_even_when_cleanup_raises(self):
         with tempfile.TemporaryDirectory() as td:
