@@ -124,8 +124,8 @@ confirmation clock を selection からやり直します。この採用は厳�
 でない非依存ファイルも止まります（#1018 の実例）。`lib/radio_`・`lib/comment_`・
 `lib/news_` 等の prefix は自動で非依存になります（`AB_INDEPENDENT_PATH_PREFIXES`）。
 非依存にするときは、そのヘルパーが読み込むファイルも一緒に投影されることを確かめて
-ください（`lib/weather_audio_consumer.py` は `lib/outbound_queue_state.py` を import 時に
-読みます）。
+ください（`lib/weather_audio_consumer.py` はdocich正本への委譲shimで、実行時に
+docich側 `src/docich/weather_audio_consumer.py` と `src/docich/outbound_queue_state.py` を読みます）。
 
 ## AI ループ
 

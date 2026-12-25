@@ -370,6 +370,16 @@ class WeatherConsumerDelegationTests(unittest.TestCase):
                 "def _acquire_enqueue_lock(queue):\n    return 'docich-state-lock'\n"
                 "def _release_enqueue_lock(handle):\n    return None\n",
             )
+            write_docich_python(
+                docich, "weather_audio_consumer.py",
+                "import importlib.util\n"
+                "from pathlib import Path\n"
+                "p=Path(__file__).with_name('outbound_queue_state.py')\n"
+                "s=importlib.util.spec_from_file_location('fake_state', p)\n"
+                "m=importlib.util.module_from_spec(s)\n"
+                "s.loader.exec_module(m)\n"
+                "_OUTBOUND_QUEUE_STATE=m\n",
+            )
             script = "\n".join([
                 "import importlib.util",
                 "from pathlib import Path",
@@ -381,6 +391,32 @@ class WeatherConsumerDelegationTests(unittest.TestCase):
             ])
             result = run_python(script, controlled_env(DOCICH_ROOT=docich))
             self.assertEqual((result.returncode, result.stdout.strip()), (0, "docich-state-lock"), result.stderr)
+
+    def test_weather_audio_consumer_cli_execs_docich_and_preserves_its_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            for code in (0, 75):
+                with self.subTest(code=code):
+                    write_docich_python(
+                        docich, "weather_audio_consumer.py",
+                        f"import sys\nprint('weather-cli', *sys.argv[1:])\nsys.exit({code})\n",
+                    )
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "lib" / "weather_audio_consumer.py"), "quiescence"],
+                        text=True, capture_output=True, timeout=10, env=controlled_env(DOCICH_ROOT=docich),
+                    )
+                    self.assertEqual((result.returncode, result.stdout.strip()), (code, "weather-cli quiescence"), result.stderr)
+
+    def test_weather_audio_consumer_fails_closed_without_docich(self):
+        env = controlled_env(DOCICH_ROOT="")
+        imported = run_python(import_shim_script("weather_audio_consumer.py", "None"), env)
+        self.assertNotEqual(imported.returncode, 0)
+        self.assertIn("local implementation removed", imported.stderr)
+        cli = subprocess.run(
+            [sys.executable, str(ROOT / "lib" / "weather_audio_consumer.py"), "quiescence"],
+            text=True, capture_output=True, timeout=10, env=env,
+        )
+        self.assertEqual((cli.returncode, cli.stdout), (78, ""))
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 # Weather-corner shared audio consumer
 
-This adds a weather-specific adapter to the existing Soren comment queue. It
-does not connect or activate the docich weather producer. A caller must pass a
-request that already contains one literal line from the approved narration.
-The consumer does not fetch JMA data or generate, predict, extend, or rewrite
-forecast text.
+`lib/weather_audio_consumer.py` is a fail-closed delegation shim. The canonical
+implementation is `src/docich/weather_audio_consumer.py` in docich (ADR 0006).
+This repository keeps the path so the existing comment queue, audio worker, and
+owned-player call sites can continue to use the same CLI. It does not connect or
+activate the docich weather producer. A caller must pass a request that already
+contains one literal line from the approved narration. The consumer does not
+fetch JMA data or generate, predict, extend, or rewrite forecast text.
 
 ## Entry points
 
@@ -81,16 +83,10 @@ the digest binds a payload but is not a signature or proof of its source.
 
 ## Offline verification
 
-`tests/test_weather_audio_consumer.py` uses temporary queue and GameSwitch
-fixtures plus a dummy subprocess that only writes a sentinel file. It exercises
-stable-key retries and conflicts, enqueue/play-start/runtime-loss fences,
-bounded lock contention and owned-group termination, durable completion
-receipts, interrupted recovery, and the actual prerendered shell path for
-two-chunk success, second-chunk failure, and zero-exit early truncation without
-calling TTS or emitting audio. A three-party regression holds the exclusive
-GameSwitch lock while an enqueue or check contender owns the receipt ledger,
-then verifies that a long-running owned player stops within the termination
-bound before the exclusive lock is released.
-A gated long-lived dummy player also proves that an `interrupted` receipt can
-precede process termination, and that the separate quiescence acknowledgement
-appears only after the consumer has stopped and waited for its owned player.
+The canonical consumer's full queue, GameSwitch, process-group, receipt, and
+playback-boundary regressions live in docich `tests/test_weather_audio_consumer.py`.
+This repository keeps only delegation coverage: `tests/test_docich_delegation.py`
+uses controlled fake docich helpers for import/CLI/fail-closed behavior, and
+`tests/test_weather_audio_delegation.py` smoke-tests one real canonical
+`quiescence` call when a docich checkout is available. Neither test calls TTS or
+emits audio.
