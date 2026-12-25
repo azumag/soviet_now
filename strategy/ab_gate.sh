@@ -872,10 +872,29 @@ _ab_repo_queue_discard_withdrawn() {
 }
 
 # 境界 (play_one_game 冒頭): 候補があれば A/B を開始する。
+_ab_gate_lifecycle_lock_acquire() {
+	local lockpath="${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock" owner
+	mkdir -p "$(dirname "$lockpath")" 2>/dev/null || true
+	if ! ln -s "$$" "$lockpath" 2>/dev/null; then
+		owner=$(readlink "$lockpath" 2>/dev/null || true)
+		case "$owner" in ''|*[!0-9]*) owner="" ;; esac
+		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+			return 1
+		fi
+		rm -f "$lockpath"
+		ln -s "$$" "$lockpath" 2>/dev/null || return 1
+	fi
+	return 0
+}
+
+_ab_gate_lifecycle_lock_release() {
+	rm -f "${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock"
+}
+
 _ab_gate_before_game() {
 	_ab_gate_enabled || return 0
 	# 進行中の rollback episode A/B が有効期限を超過していたら、性能敗北扱いにせず
-	# 実験設定復元・証跡退避のうえ episode を共通終端処理で閉じる。
+	# _ab_gate_after_game / watchdog と同一のライフサイクルロック下で再確認・退役・終端化する。
 	if [ -f "$AB_STATE_FILE" ]; then
 		if command -v _rollback_episode_state_is_experiment >/dev/null 2>&1 &&
 			command -v _rollback_episode_active >/dev/null 2>&1 &&
@@ -885,16 +904,25 @@ _ab_gate_before_game() {
 			_rollback_episode_state_is_experiment &&
 			_rollback_episode_active &&
 			_rollback_episode_age_expired; then
-			local _rb_active_root _rb_active_ctrl
-			_rb_active_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
-			_rb_active_ctrl=$(_rollback_episode_get control_hash)
-			_ab_integrity_retire_stale "rollback_episode_expired" "$_rb_active_root" "$_rb_active_ctrl" || return 0
-			if [ -f "$AB_CANDIDATE_DIR/meta.json" ] &&
-				{ [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; }; then
-				mkdir -p "$AB_HISTORY_DIR" || true
-				mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			_ab_gate_lifecycle_lock_acquire || return 0
+			if [ -f "$AB_STATE_FILE" ] &&
+				_rollback_episode_state_is_experiment &&
+				_rollback_episode_active &&
+				_rollback_episode_age_expired; then
+				local _rb_active_root _rb_active_ctrl
+				_rb_active_root=$(_ab_hash "${STRATEGY_FILE:-strategy.py}" 2>/dev/null || echo "")
+				_rb_active_ctrl=$(_rollback_episode_get control_hash)
+				if _ab_integrity_retire_stale "rollback_episode_expired" "$_rb_active_root" "$_rb_active_ctrl"; then
+					if [ -f "$AB_CANDIDATE_DIR/meta.json" ] &&
+						{ [ "$(_ab_meta_get rollback_episode)" = "True" ] || [ "$(_ab_meta_get rollback_episode)" = "true" ]; }; then
+						mkdir -p "$AB_HISTORY_DIR" || true
+						mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_expired_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+					fi
+					_rollback_episode_close_expired "episode_age_expired_active_ab" "$_rb_active_root"
+				fi
 			fi
-			_rollback_episode_close_expired "episode_age_expired_active_ab" "$_rb_active_root"
+			_ab_gate_lifecycle_lock_release
+			[ -f "$AB_STATE_FILE" ] && return 0
 		else
 			return 0
 		fi
@@ -1105,21 +1133,11 @@ _ab_gate_after_game_body() {
 # symlink lock は作成と owner pid の公開が atomic。lock 保持中の呼び出しは副作用なしで
 # 抜け、stale lock は owner pid が死んでいる時だけ回収する。
 _ab_gate_after_game() {
-	local lockpath owner rc
-	lockpath="${TMP_STATE_DIR:-tmp/state}/.ab_gate_after_game.lock"
-	mkdir -p "$(dirname "$lockpath")" 2>/dev/null || true
-	if ! ln -s "$$" "$lockpath" 2>/dev/null; then
-		owner=$(readlink "$lockpath" 2>/dev/null || true)
-		case "$owner" in ''|*[!0-9]*) owner="" ;; esac
-		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-			return 0
-		fi
-		rm -f "$lockpath"
-		ln -s "$$" "$lockpath" 2>/dev/null || return 0
-	fi
+	local rc
+	_ab_gate_lifecycle_lock_acquire || return 0
 	_ab_gate_after_game_body "$@"
 	rc=$?
-	rm -f "$lockpath"
+	_ab_gate_lifecycle_lock_release
 	return "$rc"
 }
 

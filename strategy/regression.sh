@@ -4255,24 +4255,29 @@ anchor = {
     "lcb": float(anchor_payload.get("lcb", 0.0) or 0.0),
     "n": int(anchor_payload.get("n", 0) or 0),
 }
-# 旧式の建国ボーナス崩壊で保存された anchor を同一尺度へ自己修復する。
-_anchor_entry = rolling.get(anchor_hash, {}) if isinstance(rolling.get(anchor_hash, {}), dict) else {}
-_anchor_scores = []
-for _ax in (_anchor_entry.get("scores", []) or []):
-    try:
-        _anchor_scores.append(int(_ax))
-    except Exception:
-        pass
-if _anchor_scores and any(_ax >= 1_000_000_000 for _ax in _anchor_scores):
-    _anchor_recomputed = metrics(_anchor_scores)
-    if _anchor_recomputed:
-        anchor = {
-            "comp": float(_anchor_recomputed["comp"]),
-            "p50": float(_anchor_recomputed["p50"]),
-            "p25": float(_anchor_recomputed["p25"]),
-            "lcb": float(_anchor_recomputed["lcb"]),
-            "n": int(_anchor_recomputed["n"]),
-        }
+# 旧式の建国ボーナス崩壊で負に壊れた anchor のみ、同一標本数かつ保護対象外なら自己修復する。
+if not anchor_payload.get("rollback_episode_terminal") and anchor["comp"] < 0:
+    _anchor_entry = rolling.get(anchor_hash, {}) if isinstance(rolling.get(anchor_hash, {}), dict) else {}
+    _anchor_scores = []
+    for _ax in (_anchor_entry.get("scores", []) or []):
+        try:
+            _anchor_scores.append(int(_ax))
+        except Exception:
+            pass
+    if (
+        _anchor_scores
+        and len(_anchor_scores) == anchor["n"]
+        and any(_ax >= 1_000_000_000 for _ax in _anchor_scores)
+    ):
+        _anchor_recomputed = metrics(_anchor_scores)
+        if _anchor_recomputed:
+            anchor = {
+                "comp": float(_anchor_recomputed["comp"]),
+                "p50": float(_anchor_recomputed["p50"]),
+                "p25": float(_anchor_recomputed["p25"]),
+                "lcb": float(_anchor_recomputed["lcb"]),
+                "n": int(_anchor_recomputed["n"]),
+            }
 
 # --- Phase 2: statistical-significance gate verdict (soren-stat-gate-design.md A/C-1) ---
 # In shadow mode this is purely observational; the legacy verdict below still

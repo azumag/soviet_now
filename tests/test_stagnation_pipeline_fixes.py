@@ -141,6 +141,9 @@ class TestSovietBonusMetrics(unittest.TestCase):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("from lib.eval_stats import metrics", text, rel)
         reg = (ROOT / "strategy/regression.sh").read_text(encoding="utf-8")
+        self.assertIn('not anchor_payload.get("rollback_episode_terminal")', reg)
+        self.assertIn('anchor["comp"] < 0', reg)
+        self.assertIn("len(_anchor_scores) == anchor[\"n\"]", reg)
         self.assertIn("_anchor_recomputed = metrics(_anchor_scores)", reg)
 
     def test_embedded_metrics_are_bit_identical_without_soviet_bonus(self):
@@ -408,6 +411,20 @@ class TestShadowDiffGate(unittest.TestCase):
         self.assertEqual(len(sampled), 4)
         scores = [r["score"] for r in sampled]
         self.assertTrue(any(s < 100 for s in scores) and any(s >= 100 for s in scores), scores)
+        # _precompute_turns も上限超過時に履歴後半を脱落させない
+        turns = mod._precompute_turns(str(self.repo), [str(h1), str(h2)], 4)
+        self.assertEqual(len(turns), 4)
+        t_scores = [t["gs"]["score"] for t in turns]
+        self.assertTrue(any(s < 100 for s in t_scores) and any(s >= 100 for s in t_scores), t_scores)
+
+    def test_read_isolated_result_json_refuses_symlink(self):
+        mod = self._load_tool()
+        secret = self.tmp / "secret.json"
+        secret.write_text('{"n": 1, "xs": [0.0]}', encoding="utf-8")
+        link = self.tmp / "result.json"
+        link.symlink_to(secret)
+        self.assertIsNone(mod._read_isolated_result_json(str(link), 1024))
+        self.assertEqual(mod._read_isolated_result_json(str(secret), 1024), {"n": 1, "xs": [0.0]})
 
     def test_exit_codes_for_diff_cand_error_and_root_error(self):
         mod = self._load_tool()
@@ -1073,6 +1090,29 @@ assert st["terminal_reason"] == "episode_age_expired_active_ab", st
 if os.path.exists("tmp/state/rejected_hashes.txt"):
     assert sys.argv[1] not in open("tmp/state/rejected_hashes.txt").read()
 PY
+
+# 4) .ab_gate_after_game.lock が生存 PID に保持されている間は期限切れ退役しない
+cp candidate.py "$AB_ALT_FILE"
+: > "$AB_GAMES_FILE"
+python3 - "$AB_STATE_FILE" "$A" "$B" <<'PY'
+import json, sys
+json.dump({
+    "a_hash": sys.argv[2], "b_hash": sys.argv[3], "rollback_episode": True,
+    "regression_disabled_before": "0", "games_recorded": 5,
+}, open(sys.argv[1], "w"))
+PY
+python3 - "$ROLLBACK_EPISODE_STATE_FILE" "$A" <<'PY'
+import json, sys, time
+json.dump({
+    "active": True, "phase": "selecting", "control_hash": sys.argv[2],
+    "started_at": int(time.time()) - 90000,
+    "eliminated_hashes": [], "tested_hashes": ["cand"],
+}, open(sys.argv[1], "w"))
+PY
+ln -s "$$" "$TMP_STATE_DIR/.ab_gate_after_game.lock"
+_ab_gate_before_game
+rm -f "$TMP_STATE_DIR/.ab_gate_after_game.lock"
+[ -f "$AB_STATE_FILE" ] || exit 31
 exit 0
 '''
             result = subprocess.run(

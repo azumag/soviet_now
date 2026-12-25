@@ -34,6 +34,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import traceback
@@ -183,8 +184,42 @@ def _sample_rows_evenly(history_files: list[str], limit: int) -> list[dict]:
     return [raw_rows[min(len(raw_rows) - 1, int(i * step))] for i in range(limit)]
 
 
+def _parse_turn(row: dict, shapes: dict, type_radii: dict, sr) -> dict | None:
+    ntype = row.get("next_type")
+    pieces = (row.get("state_snapshot") or {}).get("pieces") or []
+    if not ntype or not pieces:
+        return None
+    try:
+        types = {str(p["type"]) for p in pieces} | {str(ntype)}
+        nn = row.get("next_next_type") or 5
+        gs = {
+            "state": "MOVE",
+            "score": row.get("score", 0),
+            "pieceCount": row.get("piece_count", len(pieces)),
+            "piece_count": row.get("piece_count", len(pieces)),
+            "makeSorenCount": 0,
+            "record": 0,
+            "deadline_crossed": bool(row.get("deadline_crossed")),
+            "deadline_y": row.get("deadline_y", 3.32),
+            "pieces": [dict(p) for p in pieces],
+            "shapes": {k: v for k, v in shapes.items() if k in types},
+            "next": {"type": ntype, "r": type_radii.get(ntype, 0.5), "x": 0},
+            "nextNext": {"type": nn, "r": type_radii.get(nn, 0.5)},
+        }
+        analysis = sr.build_analysis(gs)
+    except Exception:
+        return None
+    if not isinstance(analysis, dict) or not analysis.get("results"):
+        return None
+    return {"gs": gs, "analysis": analysis}
+
+
 def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> list[dict]:
-    """ホスト側で信頼済み analyze_board/strategy_runner のみを用いて 1 回だけ解析する。"""
+    """ホスト側で信頼済み analyze_board/strategy_runner のみを用いて 1 回だけ解析する。
+
+    limit > 0 かつ全履歴行数が limit を超える場合は、履歴全体を limit 個の区間へ分割し、
+    各区間の先頭から順に解析成功した 1 ターンを採る（後半の履歴が脱落しないようにする）。
+    """
     for key, val in ANALYZER_DEFAULTS.items():
         os.environ.setdefault(key, val)
     if repo_root not in sys.path:
@@ -195,40 +230,26 @@ def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> l
     sr.log = lambda *a, **k: None
     shapes = _load_shapes(repo_root)
     type_radii = getattr(ab, "TYPE_RADII", {}) or {}
-    # 解析失敗行に備え、候補行をやや多めに拾って均等サンプリング後 limit で打ち切る
-    pool_limit = max(limit * 2, limit) if limit > 0 else 0
-    rows = _sample_rows_evenly(history_files, pool_limit)
+    all_rows = _sample_rows_evenly(history_files, 0)
     turns: list[dict] = []
-    for row in rows:
-        ntype = row.get("next_type")
-        pieces = (row.get("state_snapshot") or {}).get("pieces") or []
-        if not ntype or not pieces:
-            continue
-        try:
-            types = {str(p["type"]) for p in pieces} | {str(ntype)}
-            nn = row.get("next_next_type") or 5
-            gs = {
-                "state": "MOVE",
-                "score": row.get("score", 0),
-                "pieceCount": row.get("piece_count", len(pieces)),
-                "piece_count": row.get("piece_count", len(pieces)),
-                "makeSorenCount": 0,
-                "record": 0,
-                "deadline_crossed": bool(row.get("deadline_crossed")),
-                "deadline_y": row.get("deadline_y", 3.32),
-                "pieces": [dict(p) for p in pieces],
-                "shapes": {k: v for k, v in shapes.items() if k in types},
-                "next": {"type": ntype, "r": type_radii.get(ntype, 0.5), "x": 0},
-                "nextNext": {"type": nn, "r": type_radii.get(nn, 0.5)},
-            }
-            analysis = sr.build_analysis(gs)
-        except Exception:
-            continue
-        if not isinstance(analysis, dict) or not analysis.get("results"):
-            continue
-        turns.append({"gs": gs, "analysis": analysis})
-        if limit > 0 and len(turns) >= limit:
-            break
+    if limit <= 0 or len(all_rows) <= limit:
+        for row in all_rows:
+            item = _parse_turn(row, shapes, type_radii, sr)
+            if item is not None:
+                turns.append(item)
+        return turns
+
+    total = len(all_rows)
+    for bucket in range(limit):
+        start = int(bucket * total / limit)
+        end = int((bucket + 1) * total / limit)
+        if end <= start:
+            end = min(total, start + 1)
+        for idx in range(start, end):
+            item = _parse_turn(all_rows[idx], shapes, type_radii, sr)
+            if item is not None:
+                turns.append(item)
+                break
     return turns
 
 
@@ -363,6 +384,38 @@ def _stage_arm_input(
         json.dump(turns, fh)
 
 
+def _read_isolated_result_json(out_path: str, max_bytes: int) -> dict | None:
+    """シンボリックリンクを追跡せず通常ファイルのみを上限付きで読み込む。"""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(out_path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+            chunks.append(chunk)
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _run_arm_isolated(
     *,
     run_isolated,
@@ -413,13 +466,7 @@ def _run_arm_isolated(
         if run_result.timed_out:
             return None, f"isolated shadow replay timed out ({limits['wall_seconds']}s)"
         out_path = os.path.join(output_dir, "result.json")
-        data = None
-        if os.path.isfile(out_path) and os.path.getsize(out_path) <= limits["max_output_bytes"]:
-            try:
-                with open(out_path, encoding="utf-8") as fh:
-                    data = json.load(fh)
-            except Exception:
-                data = None
+        data = _read_isolated_result_json(out_path, limits["max_output_bytes"])
         if run_result.returncode != 0 or not isinstance(data, dict) or data.get("error"):
             err = (data or {}).get("error") if isinstance(data, dict) else None
             if not err:
