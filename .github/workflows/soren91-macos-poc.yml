@@ -68,7 +68,6 @@ jobs:
           node --check tools/soren91_renderer_priority.mjs
           node --check tools/soren91_offscreen_verify.mjs
           node --check tools/soren91_macos_audio.mjs
-      - name: Run broadcast host-mode contract test
       - name: Run macOS session contract tests
         run: |
           node --test tests/test_soren91_macos_session.mjs
