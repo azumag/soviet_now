@@ -726,6 +726,12 @@ PY
 	if command -v _rollback_episode_after_finish >/dev/null 2>&1; then
 		_rollback_episode_after_finish "$winner" "$a" "$b" "$reason" || true
 	fi
+	# 前回の棄却レポート/参照を次サイクルへ持ち越さない。勝者に関わらず
+	# 今回の終了時点で消し、A 棄却ならこの直後に新規作成する。
+	local ab_rejection_report ab_rejection_refs
+	ab_rejection_report="${AB_REJECTION_REPORT_FILE:-${TMP_STATE_DIR:-tmp/state}/last_ab_rejection_report.md}"
+	ab_rejection_refs="${AB_REJECTION_REFS_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_rejection_refs.txt}"
+	rm -f "$ab_rejection_report" "$ab_rejection_refs"
 	# B 棄却時は通常の蓄積満了 (100試合等) を待たず次の改善へ入る。
 	# A の rolling 履歴と A 腕の A/B 試合をバッチにし、B 腕の結果は棄却レポートに残す。
 	if [ "$winner" = "A" ] && [ "$rollback_apply_failure" != "1" ] && [ -n "$b" ]; then

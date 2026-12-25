@@ -1486,6 +1486,7 @@ PY
 			--lingering-slot-max-culls "${WILDCARD_PARALLEL_LINGERING_SLOT_MAX_CULLS:-0}" \
 			"$wildcard_main_loop_arg" \
 			--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
+			--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}" \
 			--status-file "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" \
 			--html-file "${WILDCARD_PARALLEL_HTML_FILE:-tmp/state/wildcard_parallel_overlay.html}" \
 			--result-file "$wildcard_parallel_result_file" 2>&1)
@@ -3292,8 +3293,14 @@ improve_ref_files=("$batch_summary_file" "$IMPROVE_BRIEF_FILE" "tmp/analysis_evi
 [ -f "$ROLLBACK_ANALYSIS_FILE" ] && [ -s "$ROLLBACK_ANALYSIS_FILE" ] && improve_ref_files+=("$ROLLBACK_ANALYSIS_FILE")
 [ -f "data/mandatory_themes.txt" ] && [ -s "data/mandatory_themes.txt" ] && improve_ref_files+=("data/mandatory_themes.txt")
 [ -f "$USER_REVIEW_FILE_HOST" ] && [ -s "$USER_REVIEW_FILE_HOST" ] && improve_ref_files+=("$USER_REVIEW_FILE_HOST")
-_ab_rejection_report="${AB_REJECTION_REPORT_FILE:-$TMP_STATE_DIR/last_ab_rejection_report.md}"
-[ -f "$_ab_rejection_report" ] && [ -s "$_ab_rejection_report" ] && improve_ref_files+=("$_ab_rejection_report")
+_ab_rejection_immediate=false
+if command -v _improve_batch_is_post_ab_rejection_immediate >/dev/null 2>&1 &&
+	_improve_batch_is_post_ab_rejection_immediate; then
+	_ab_rejection_immediate=true
+fi
+_ab_rejection_report=""
+[ "$_ab_rejection_immediate" = true ] && _ab_rejection_report="${AB_REJECTION_REPORT_FILE:-$TMP_STATE_DIR/last_ab_rejection_report.md}"
+[ -n "$_ab_rejection_report" ] && [ -f "$_ab_rejection_report" ] && [ -s "$_ab_rejection_report" ] && improve_ref_files+=("$_ab_rejection_report")
 
 # --- サンドボックスにコピーする全ファイル ---
 sandbox_ref_files=("prompts/improve_strategy.md" "prompts/analyze_strategy.md" "prompts/implement_strategy.md" "prompts/review_strategy.md" "prompts/game_theory.md" "$STRATEGY_FILE" "analyze_board.py" "extract_decide_hash.py" "${improve_ref_files[@]}")
@@ -3350,12 +3357,21 @@ for hf in $HISTORY_FILES; do
 	fi
 done
 # A/B 棄却時の B 腕 worst 試合（負の証拠）もサンドボックスへ渡す。
-_ab_rejection_refs="${AB_REJECTION_REFS_FILE:-$TMP_STATE_DIR/ab_rejection_refs.txt}"
-if [ -f "$_ab_rejection_refs" ]; then
-	while IFS= read -r _ab_ref; do
-		[ -n "$_ab_ref" ] || continue
-		[ -f "$_ab_ref" ] && sandbox_ref_files+=("$_ab_ref")
-	done <"$_ab_rejection_refs"
+_ab_rejection_refs=""
+_ab_rejection_ref_files=()
+if [ "$_ab_rejection_immediate" = true ]; then
+	_ab_rejection_refs="${AB_REJECTION_REFS_FILE:-$TMP_STATE_DIR/ab_rejection_refs.txt}"
+	if [ -f "$_ab_rejection_refs" ]; then
+		while IFS= read -r _ab_ref; do
+			[ -n "$_ab_ref" ] || continue
+			[ -f "$_ab_ref" ] || continue
+			sandbox_ref_files+=("$_ab_ref")
+			case " ${_ab_rejection_ref_files[*]-} " in
+				*" $_ab_ref "*) ;;
+				*) _ab_rejection_ref_files+=("$_ab_ref") ;;
+			esac
+		done <"$_ab_rejection_refs"
+	fi
 fi
 # スクリーンショットはbest/worstゲームのみ（コンテキスト節約）
 for _bw_path in "$best_game_path" "$worst_game_path"; do
@@ -3411,6 +3427,22 @@ manifest_file="tmp/sandbox_files.md"
 	for hf in "${all_history_files[@]}"; do
 		printf -- '  - %s\n' "$hf"
 	done
+	echo ""
+	echo "### A/B 棄却時の負の証拠（B 腕 worst 試合・今回の改善対象ではない）"
+	_ab_evidence_listed=false
+	if [ "$_ab_rejection_immediate" = true ] && [ -n "$_ab_rejection_report" ] && [ -f "$_ab_rejection_report" ] && [ -s "$_ab_rejection_report" ]; then
+		printf -- '- %s — A/B 棄却レポート（B 腕が棄却された理由と worst 試合の要約）\n' "$_ab_rejection_report"
+		_ab_evidence_listed=true
+	fi
+	if [ "$_ab_rejection_immediate" = true ] && [ "${#_ab_rejection_ref_files[@]}" -gt 0 ]; then
+		for _ab_evidence in "${_ab_rejection_ref_files[@]}"; do
+			printf -- '  - %s — 棄却された B 腕の worst 試合ログ（負の証拠・今回の改善対象ではない）\n' "$_ab_evidence"
+		done
+		_ab_evidence_listed=true
+	fi
+	if [ "$_ab_evidence_listed" != true ]; then
+		echo "- なし"
+	fi
 	echo ""
 	echo "### 補助スクリーンショット（任意）"
 	echo "- gameover時の盤面補助画像（best/worstのみ）。終盤ログを主、画像を補助として使うこと。画像だけで敗因を断定しないこと"

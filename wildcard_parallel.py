@@ -317,6 +317,9 @@ def _browser_base_env() -> dict[str, str]:
 # overall wall-clock deadline is reached so the process self-terminates instead of
 # spinning + leaking chrome (which is what stranded the post-improve param run).
 _STOP_EVENT = Event()
+# 配信 yield による停止。シグナル/期限 (_STOP_EVENT/_DEADLINE_TS) とは
+# 区別して、候補の扱いと結果 reason を変えるために分ける。
+_YIELD_STOP_EVENT = Event()
 _DEADLINE_TS: float = 0.0
 _DISPLAY_SLOT_QUEUE: "queue.Queue[int] | None" = None
 
@@ -334,10 +337,19 @@ def _acquire_display_slot() -> int | None:
     q = _DISPLAY_SLOT_QUEUE
     if q is None:
         return None
-    try:
-        return q.get(timeout=5)
-    except queue.Empty:
-        return None
+    # 空き待ちを5秒で諦めると、スロット不足のまま候補が重複配置される。
+    # 停止要求が来たときだけ待機をやめる。
+    while True:
+        if _stop_now():
+            return None
+        try:
+            slot = q.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        if _stop_now():
+            q.put(slot)
+            return None
+        return slot
 
 
 def _release_display_slot(slot: int | None) -> None:
@@ -363,11 +375,39 @@ def _broadcast_yield_active(env: dict[str, str]) -> bool:
     return time.time() <= float(expires)
 
 
-def _stop_now() -> bool:
-    """True when a signal asked us to stop or the wall-clock deadline has passed."""
+def _signal_or_deadline_stop_now() -> bool:
     if _STOP_EVENT.is_set():
         return True
     return _DEADLINE_TS > 0 and time.time() >= _DEADLINE_TS
+
+
+def _yield_only_stop_now() -> bool:
+    return _YIELD_STOP_EVENT.is_set() and not _signal_or_deadline_stop_now()
+
+
+def _stop_now() -> bool:
+    """True when a signal asked us to stop, the deadline passed, or yield stopped us."""
+    return _signal_or_deadline_stop_now() or _YIELD_STOP_EVENT.is_set()
+
+
+def _is_headed_candidate_env(env: dict[str, str]) -> bool:
+    return str(env.get("SOREN_CHROME_HEADLESS", "")).strip().lower() not in {"1", "true", "yes", "on"}
+
+
+def _yield_stop_if_headed(env: dict[str, str]) -> bool:
+    """headed 候補で配信 yield 中なら _YIELD_STOP_EVENT を立てて True を返す。
+
+    headless 候補は配信画面を占有しないので従来どおり yield で止めない。
+    シグナル/期限が既に立っている場合は従来の停止理由を優先する。
+    """
+    if not _is_headed_candidate_env(env):
+        return False
+    if _signal_or_deadline_stop_now():
+        return False
+    if not _broadcast_yield_active(env):
+        return False
+    _YIELD_STOP_EVENT.set()
+    return True
 
 
 _NODE_BIN_CACHE: str | None = None
@@ -1283,6 +1323,7 @@ def build_parallel_result(
     candidates: list[CandidateResult],
     interrupted: bool = False,
     signum: int | None = None,
+    broadcast_yield_stopped: bool = False,
 ) -> tuple[dict, dict, int]:
     winner = choose_winner(
         candidates,
@@ -1293,7 +1334,13 @@ def build_parallel_result(
     )
     if winner:
         winner.status = "won"
-    reason = "winner_selected" if winner else no_winner_reason(candidates)
+    if winner:
+        reason = "winner_selected"
+    elif broadcast_yield_stopped:
+        # yield 停止は同日3回の infra_failed circuit breaker に数えない。
+        reason = "broadcast_yield"
+    else:
+        reason = no_winner_reason(candidates)
     payload = {
         "phase": "won" if winner else reason,
         "session_dir": str(session_dir),
@@ -3432,8 +3479,13 @@ def evaluate_real(
         env["SOREN_CHROME_APP_PATH"] = chrome_app_path
     if chrome_executable_path:
         env["SOREN_CHROME_EXECUTABLE_PATH"] = chrome_executable_path
+    yield_stopped = False
+    # (a) Chrome prelaunch より前に yield を確認し、headed 候補の起動を止める。
+    if _yield_stop_if_headed(env):
+        yield_stopped = True
+        candidate.error = "stopped: broadcast_yield_active"
     existing_bridge = slot_runtime.get("bridge") if slot_runtime else None
-    if existing_bridge is None or existing_bridge.poll() is not None:
+    if not yield_stopped and (existing_bridge is None or existing_bridge.poll() is not None):
         # Free any stale listener squatting on our CDP port (e.g. an orphaned chrome
         # left by a prior interrupted run) BEFORE prelaunch. Otherwise prelaunch's CDP
         # probe (wait_for_candidate_chrome_cdp) connects to the FOREIGN chrome that
@@ -3442,37 +3494,56 @@ def evaluate_real(
         # The main game runs on a different CDP port, so this never touches it.
         cleanup_wildcard_server_ports([candidate.cdp_port])
     should_prelaunch = (
-        existing_bridge is None
+        not yield_stopped
+        and existing_bridge is None
         and env.get("SOREN_CHROME_HEADLESS") not in {"1", "true", "yes", "on"}
         and env.get("SOREN_CHROME_NO_FOCUS_LAUNCH") != "0"
         and env.get("SOREN_CHROME_FORCE_PLAYWRIGHT_LAUNCH") != "1"
     )
     if should_prelaunch:
-        prelaunch_ok = prelaunch_candidate_chrome(
-            chrome_app_path,
-            chrome_executable_path,
-            candidate.profile_dir,
-            candidate.cdp_port,
-            chrome_fallback_app_path_list,
-            chrome_fallback_executable_path_list,
-        )
+        try:
+            prelaunch_ok = prelaunch_candidate_chrome(
+                chrome_app_path,
+                chrome_executable_path,
+                candidate.profile_dir,
+                candidate.cdp_port,
+                chrome_fallback_app_path_list,
+                chrome_fallback_executable_path_list,
+            )
+        except Exception as err:
+            try:
+                cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
+            except Exception:
+                pass
+            candidate.status = "failed"
+            candidate.error = str(err)
+            return candidate
         if prelaunch_ok:
             env["SOREN_CHROME_ATTACH_ONLY"] = "1"
+    bridge: subprocess.Popen | None = existing_bridge
     try:
-        bridge: subprocess.Popen | None = existing_bridge
         reused_bridge = bridge is not None and bridge.poll() is None
         if slot_runtime is not None:
             slot_runtime["env"] = env
         (workdir / "commands.txt").write_text("", encoding="utf-8")
         (workdir / "game_state.json").write_text("{}", encoding="utf-8")
         try:
-            if bridge is None or bridge.poll() is not None:
-                cleanup_wildcard_server_ports([candidate.serve_port])
-                bridge = launch_bridge_with_chrome_lock(workdir, env, args.bridge_timeout)
-                if slot_runtime is not None:
-                    slot_runtime["bridge"] = bridge
-                raise_candidate_window(candidate.index, env)
-                pass
+            if not yield_stopped and (bridge is None or bridge.poll() is not None):
+                # (b) bridge 起動の直前にも yield を確認する。
+                if _yield_stop_if_headed(env):
+                    yield_stopped = True
+                    candidate.error = "stopped: broadcast_yield_active"
+                else:
+                    cleanup_wildcard_server_ports([candidate.serve_port])
+                    bridge = launch_bridge_with_chrome_lock(workdir, env, args.bridge_timeout)
+                    if slot_runtime is not None:
+                        slot_runtime["bridge"] = bridge
+                    # (c) 前面化の直前に yield を確認する。
+                    if _yield_stop_if_headed(env):
+                        yield_stopped = True
+                        candidate.error = "stopped: broadcast_yield_active"
+                    else:
+                        raise_candidate_window(candidate.index, env)
         except Exception as err:
             candidate.error = str(err)
             candidate.game_results.append({"error": str(err), "game_index": 0})
@@ -3482,12 +3553,19 @@ def evaluate_real(
             if slot_runtime is not None:
                 slot_runtime["bridge"] = None
         for game_index in range(args.games):
+            if yield_stopped:
+                break
             (workdir / "commands.txt").write_text("", encoding="utf-8")
             try:
                 (workdir / "game_history" / "latest.jsonl").write_text("", encoding="utf-8")
             except Exception:
                 pass
             if bridge is None:
+                break
+            # (e) 各ゲーム開始前にも yield を確認する。
+            if _yield_stop_if_headed(env):
+                yield_stopped = True
+                candidate.error = "stopped: broadcast_yield_active"
                 break
             try:
                 if game_index > 0 or reused_bridge:
@@ -3515,7 +3593,9 @@ def evaluate_real(
                     now = time.time()
                     if headed_candidate and now - last_yield_check >= 2.0:
                         last_yield_check = now
-                        if _broadcast_yield_active(env):
+                        # (d) 既存の2秒間隔の yield 検知。
+                        if _yield_stop_if_headed(env):
+                            yield_stopped = True
                             candidate.error = "stopped: broadcast_yield_active"
                             try:
                                 proc.terminate()
@@ -3527,7 +3607,11 @@ def evaluate_real(
                                     pass
                             stop_break = True
                             break
-                    if _stop_now():
+                    # headless はグローバルな yield 停止の影響を受けない。
+                    candidate_stop = _signal_or_deadline_stop_now() or (
+                        headed_candidate and _YIELD_STOP_EVENT.is_set()
+                    )
+                    if candidate_stop:
                         # Signal received or wall-clock deadline hit: abort this game
                         # immediately instead of waiting up to game_timeout, so the
                         # worker returns and the executor can drain promptly.
@@ -3539,7 +3623,10 @@ def evaluate_real(
                                 proc.kill()
                             except Exception:
                                 pass
-                        if not candidate.error:
+                        if headed_candidate and _yield_only_stop_now():
+                            yield_stopped = True
+                            candidate.error = "stopped: broadcast_yield_active"
+                        elif not candidate.error:
                             candidate.error = "stopped before completion (deadline/signal)"
                         stop_break = True
                         break
@@ -3663,7 +3750,11 @@ def evaluate_real(
             cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
         if candidate.status == "culled":
             return candidate
-        if candidate.scores:
+        if yield_stopped:
+            # 採点済みでも yield 中断候補は採用しない。
+            candidate.status = "failed"
+            candidate.error = "stopped: broadcast_yield_active"
+        elif candidate.scores:
             update_candidate_metrics(candidate)
             candidate.status = "accepted"
         else:
@@ -3671,12 +3762,13 @@ def evaluate_real(
             if not candidate.error:
                 candidate.error = "no successful games"
     except Exception as err:
-        if not reuse_slot_runtime:
-            try:
-                stop_process(bridge)  # type: ignore[name-defined]
-                cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
-            except Exception:
-                pass
+        try:
+            stop_process(bridge)  # type: ignore[name-defined]
+            cleanup_chrome_profile_processes(candidate.profile_dir, candidate.cdp_port)
+        except Exception:
+            pass
+        if slot_runtime is not None:
+            slot_runtime["bridge"] = None
         candidate.status = "failed"
         candidate.error = str(err)
     return candidate
@@ -4121,10 +4213,27 @@ def _is_transient_launch_failure(error: str | None) -> bool:
     return any(marker in low for marker in _TRANSIENT_LAUNCH_MARKERS)
 
 
+def _mark_pre_eval_stop(candidate: CandidateResult) -> None:
+    # 全試合を終えて accepted になった候補は yield 停止後も有効なままにする。
+    if candidate.status in ("accepted", "won") and candidate.scores:
+        return
+    if _yield_only_stop_now():
+        candidate.status = "failed"
+        candidate.error = "stopped: broadcast_yield_active"
+    elif not candidate.error:
+        candidate.error = "stopped before evaluation (deadline/signal)"
+
+
 def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.Namespace, session_dir: Path, coordinator: CullCoordinator, allow_regeneration: bool = True, launch_retry_counts: dict | None = None) -> CandidateResult:
     candidate = first_candidate
     generation = candidate.generation
+    had_display_queue = _DISPLAY_SLOT_QUEUE is not None
     display_slot = _acquire_display_slot()
+    if had_display_queue and display_slot is None:
+        # 表示スロット待機中に停止要求が来た: 候補を起動せず返す。
+        _mark_pre_eval_stop(candidate)
+        coordinator.record(candidate)
+        return candidate
     slot_runtime: dict = {"workdir": session_dir / f"slot-{index + 1}", "display_slot": display_slot}
     # A transient launch/bridge failure used to kill the whole slot for the rest of the run
     # (evaluate_slot returned on any non-culled status). With 6 slots that meant the user saw
@@ -4136,10 +4245,9 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
     try:
         while True:
             if _stop_now():
-                # Stop requested (signal) or wall-clock deadline reached: do not start
-                # another game; return whatever we have so the executor can drain.
-                if not candidate.error:
-                    candidate.error = "stopped before evaluation (deadline/signal)"
+                # Stop requested (signal/deadline/yield): do not start another game;
+                # return whatever we have so the executor can drain.
+                _mark_pre_eval_stop(candidate)
                 coordinator.record(candidate)
                 return candidate
             coordinator.record(candidate)
@@ -4147,6 +4255,8 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
                 return candidate
             result = evaluate_real(candidate, args, session_dir, coordinator.should_cull, slot_runtime=slot_runtime)
             coordinator.record(result)
+            if result.status == "failed" and result.error == "stopped: broadcast_yield_active":
+                return result
             if result.status == "accepted" and coordinator.should_cull(result):
                 result.status = "culled"
                 coordinator.record(result)
@@ -4206,6 +4316,7 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
 
 def main() -> int:
     global _ACTIVE_ARGS, _ACTIVE_HTML_FILE, _ACTIVE_RESULT_FILE, _ACTIVE_SESSION_DIR, _ACTIVE_STATUS_FILE, _DEADLINE_TS, _DISPLAY_SLOT_QUEUE
+    _YIELD_STOP_EVENT.clear()
     parser = argparse.ArgumentParser()
     parser.add_argument("--cleanup-stale", action="store_true")
     parser.add_argument("--cleanup-sessions", action="store_true")
@@ -4508,8 +4619,13 @@ def main() -> int:
         # choose_winner relaxes its games floor and adopts the best-so-far instead of
         # discarding the whole run as no_candidate (2026-05-30 user request).
         stopped_early = _stop_now()
+        yield_only_stop = _YIELD_STOP_EVENT.is_set() and not _signal_or_deadline_stop_now()
         result, payload, exit_code = build_parallel_result(
-            args, session_dir, all_candidates, interrupted=stopped_early
+            args,
+            session_dir,
+            all_candidates,
+            interrupted=stopped_early and not yield_only_stop,
+            broadcast_yield_stopped=yield_only_stop,
         )
         render_overlay(args.status_file, args.html_file, payload)
         atomic_json(result_file, result)
@@ -4569,7 +4685,7 @@ if __name__ == "__main__":
             try:
                 if _ACTIVE_ARGS is not None:
                     jobs = max(3, _int(getattr(_ACTIVE_ARGS, "jobs", 6), 6))
-                    base_serve = _int(getattr(_ACTIVE_ARGS, "serve_base_port", 18080), 18080)
+                    base_serve = _int(getattr(_ACTIVE_ARGS, "serve_base_port", 18280), 18280)
                     base_cdp = _int(getattr(_ACTIVE_ARGS, "cdp_base_port", 19320), 19320)
                     # node bridges listen on the serve ports; chrome on the cdp ports.
                     cleanup_wildcard_server_ports(

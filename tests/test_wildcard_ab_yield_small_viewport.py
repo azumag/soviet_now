@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """WILDCARD 小 viewport / 低 fps / 無音、A/B 連続不採用トリガ、yield PiP ガードのテスト。"""
 
+import argparse
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -22,6 +26,18 @@ spec.loader.exec_module(ars)
 
 
 class TestSmallViewportEnv(unittest.TestCase):
+    def setUp(self):
+        wp._STOP_EVENT.clear()
+        wp._YIELD_STOP_EVENT.clear()
+        wp._DEADLINE_TS = 0.0
+        wp._DISPLAY_SLOT_QUEUE = None
+
+    def tearDown(self):
+        wp._STOP_EVENT.clear()
+        wp._YIELD_STOP_EVENT.clear()
+        wp._DEADLINE_TS = 0.0
+        wp._DISPLAY_SLOT_QUEUE = None
+
     def test_defaults_small_viewport_low_fps_audio_preserved(self):
         env = wp.wildcard_candidate_display_env({})
         self.assertEqual(env["SOREN_CHROME_VIEWPORT_SIZE"], "640,360")
@@ -97,6 +113,414 @@ class TestSmallViewportEnv(unittest.TestCase):
             wp._release_display_slot(c)
         finally:
             wp._DISPLAY_SLOT_QUEUE = None
+
+
+class TestYieldStop(unittest.TestCase):
+    def setUp(self):
+        wp._STOP_EVENT.clear()
+        wp._YIELD_STOP_EVENT.clear()
+        wp._DEADLINE_TS = 0.0
+        wp._DISPLAY_SLOT_QUEUE = None
+
+    def tearDown(self):
+        wp._STOP_EVENT.clear()
+        wp._YIELD_STOP_EVENT.clear()
+        wp._DEADLINE_TS = 0.0
+        wp._DISPLAY_SLOT_QUEUE = None
+
+    def _write_yield_state(self, td, active=True, ttl=3600):
+        path = Path(td) / "broadcast_yield.json"
+        path.write_text(
+            json.dumps({"active": active, "expires_at": time.time() + ttl}),
+            encoding="utf-8",
+        )
+        return path
+
+    def _args(self, **overrides):
+        base = dict(
+            jobs=1,
+            max_workers=1,
+            games=2,
+            cdp_base_port=19000,
+            serve_base_port=18000,
+            bridge_timeout=1,
+            game_timeout=30,
+            min_successful_games=2,
+            cull_after_games=1,
+            cull_leader_min_games=1,
+            cull_comp_ratio=0.9,
+            lingering_slot_max_culls=0,
+            current_run_file=None,
+        )
+        base.update(overrides)
+        return argparse.Namespace(**base)
+
+    def _evaluate_real_patches(self, workdir, state_path, bridge, proc, **extra):
+        patches = [
+            mock.patch.dict(
+                os.environ,
+                {
+                    "BROADCAST_YIELD_STATE_FILE": str(state_path),
+                    "WILDCARD_PARALLEL_HEADLESS": "0",
+                },
+                clear=False,
+            ),
+            mock.patch.object(wp, "prepare_candidate_dir", return_value=workdir),
+            mock.patch.object(wp, "set_candidate_html_window_title"),
+            mock.patch.object(wp, "ensure_chrome_launchservices_registration"),
+            mock.patch.object(wp, "resolve_macos_system_chrome", return_value=("", "")),
+            mock.patch.object(wp, "resolve_playwright_chrome_for_testing", return_value=""),
+            mock.patch.object(wp, "chrome_fallback_app_paths", return_value=[]),
+            mock.patch.object(wp, "chrome_fallback_executable_paths", return_value=[]),
+            mock.patch.object(wp, "cleanup_wildcard_server_ports"),
+            mock.patch.object(wp, "prelaunch_candidate_chrome", return_value=False),
+            mock.patch.object(wp, "launch_bridge_with_chrome_lock", return_value=bridge),
+            mock.patch.object(wp, "raise_candidate_window"),
+            mock.patch.object(wp, "capture_candidate_preview"),
+            mock.patch.object(wp, "cleanup_chrome_profile_processes"),
+            mock.patch.object(wp, "stop_process"),
+            mock.patch.object(wp, "reset_bridge_for_next_game"),
+            mock.patch.object(wp, "archive_candidate_game_result"),
+            mock.patch.object(wp.subprocess, "Popen", return_value=proc),
+        ]
+        for name, value in extra.items():
+            patches.append(mock.patch.object(wp, name, value))
+        return patches
+
+    def test_yield_stop_event_makes_stop_now_true(self):
+        self.assertFalse(wp._stop_now())
+        wp._YIELD_STOP_EVENT.set()
+        self.assertTrue(wp._stop_now())
+        self.assertTrue(wp._yield_only_stop_now())
+
+    def test_deadline_takes_priority_over_yield(self):
+        wp._YIELD_STOP_EVENT.set()
+        wp._DEADLINE_TS = time.time() - 1
+        self.assertTrue(wp._stop_now())
+        self.assertTrue(wp._signal_or_deadline_stop_now())
+        self.assertFalse(wp._yield_only_stop_now())
+
+    def test_yield_detection_only_affects_headed(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._write_yield_state(td)
+            headless_env = {"BROADCAST_YIELD_STATE_FILE": str(state), "SOREN_CHROME_HEADLESS": "1"}
+            headed_env = {"BROADCAST_YIELD_STATE_FILE": str(state), "SOREN_CHROME_HEADLESS": "0"}
+            self.assertFalse(wp._yield_stop_if_headed(headless_env))
+            self.assertFalse(wp._YIELD_STOP_EVENT.is_set())
+            self.assertTrue(wp._yield_stop_if_headed(headed_env))
+            self.assertTrue(wp._YIELD_STOP_EVENT.is_set())
+
+    def test_headed_yield_blocks_prelaunch_and_bridge_launch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "candidate"
+            (workdir / "game_history").mkdir(parents=True)
+            state = self._write_yield_state(td)
+            candidate = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=workdir,
+                strategy_path=workdir / "strategy.py",
+                status="pending",
+            )
+            bridge = mock.Mock()
+            bridge.poll.return_value = None
+            proc = mock.Mock()
+            proc.poll.return_value = 0
+            proc.returncode = 0
+            proc.communicate.return_value = (
+                '---RESULT---\n{"score": 1000, "turns": 10, "final_types": [10]}\n',
+                "",
+            )
+            patches = self._evaluate_real_patches(workdir, state, bridge, proc)
+            with patches[0], patches[1] as prepare, patches[2], patches[3], patches[4], patches[5], \
+                patches[6], patches[7], patches[8], patches[9] as prelaunch, patches[10] as launch, \
+                patches[11], patches[12], patches[13], patches[14], patches[15], patches[16], \
+                patches[17] as popen:
+                result = wp.evaluate_real(candidate, self._args(), root / "session")
+            prepare.assert_called_once()
+            prelaunch.assert_not_called()
+            launch.assert_not_called()
+            popen.assert_not_called()
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error, "stopped: broadcast_yield_active")
+            self.assertEqual(result.scores, [])
+
+    def test_yield_interrupts_scored_candidate_before_next_game(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "candidate"
+            (workdir / "game_history").mkdir(parents=True)
+            state = root / "broadcast_yield.json"
+            state.write_text(
+                json.dumps({"active": False, "expires_at": time.time() + 3600}),
+                encoding="utf-8",
+            )
+            candidate = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=workdir,
+                strategy_path=workdir / "strategy.py",
+                status="pending",
+            )
+            bridge = mock.Mock()
+            bridge.poll.return_value = None
+            proc = mock.Mock()
+            proc.poll.return_value = 0
+            proc.returncode = 0
+            proc.communicate.return_value = (
+                '---RESULT---\n{"score": 1000, "turns": 10, "final_types": [10]}\n',
+                "",
+            )
+
+            def activate_yield(*_args, **_kwargs):
+                state.write_text(
+                    json.dumps({"active": True, "expires_at": time.time() + 3600}),
+                    encoding="utf-8",
+                )
+                return workdir / "game_history" / "game1.jsonl"
+
+            patches = self._evaluate_real_patches(
+                workdir,
+                state,
+                bridge,
+                proc,
+                archive_candidate_game_result=activate_yield,
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], \
+                patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], \
+                patches[12], patches[13], patches[14], patches[15], patches[16], \
+                patches[17] as popen, patches[18]:
+                result = wp.evaluate_real(candidate, self._args(), root / "session")
+            self.assertEqual(popen.call_count, 1)
+            self.assertGreater(len(result.scores), 0)
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error, "stopped: broadcast_yield_active")
+
+    def test_evaluate_slot_yield_stop_skips_launch_and_cull(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = self._args()
+            candidate = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=root / "candidate",
+                strategy_path=root / "candidate" / "strategy.py",
+                status="pending",
+            )
+            coordinator = wp.CullCoordinator(
+                args,
+                root / "status.json",
+                root / "overlay.html",
+                root / "session",
+                [],
+            )
+            wp._YIELD_STOP_EVENT.set()
+            wp._init_display_slot_queue(1)
+            with mock.patch.object(wp, "evaluate_real") as ev, \
+                mock.patch.object(wp, "prelaunch_candidate_chrome") as prelaunch, \
+                mock.patch.object(wp, "launch_bridge_with_chrome_lock") as launch:
+                result = wp.evaluate_slot(0, candidate, args, root / "session", coordinator)
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error, "stopped: broadcast_yield_active")
+            ev.assert_not_called()
+            prelaunch.assert_not_called()
+            launch.assert_not_called()
+
+    def test_yield_failed_result_skips_should_cull_and_regeneration(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = self._args()
+            candidate = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=root / "candidate",
+                strategy_path=root / "candidate" / "strategy.py",
+                status="pending",
+            )
+            failed = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=root / "candidate",
+                strategy_path=root / "candidate" / "strategy.py",
+                status="failed",
+                error="stopped: broadcast_yield_active",
+                scores=[1000],
+            )
+            coordinator = wp.CullCoordinator(
+                args,
+                root / "status.json",
+                root / "overlay.html",
+                root / "session",
+                [],
+            )
+            with mock.patch.object(wp, "evaluate_real", return_value=failed), \
+                mock.patch.object(coordinator, "should_cull") as should_cull, \
+                mock.patch.object(wp, "run_perturb") as perturb:
+                result = wp.evaluate_slot(0, candidate, args, root / "session", coordinator)
+            self.assertIs(result, failed)
+            should_cull.assert_not_called()
+            perturb.assert_not_called()
+
+    def test_yield_result_reason_and_short_candidate_not_winner(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = self._args()
+            short = wp.CandidateResult(
+                job_id="short",
+                index=0,
+                workdir=root / "short",
+                strategy_path=root / "short" / "strategy.py",
+                status="accepted",
+                scores=[1000],
+            )
+            wp.update_candidate_metrics(short)
+            yield_failed = wp.CandidateResult(
+                job_id="yielded",
+                index=1,
+                workdir=root / "yielded",
+                strategy_path=root / "yielded" / "strategy.py",
+                status="failed",
+                error="stopped: broadcast_yield_active",
+                scores=[2000],
+            )
+            wp.update_candidate_metrics(yield_failed)
+            result, payload, rc = wp.build_parallel_result(
+                args, root / "session", [short, yield_failed],
+                interrupted=False, broadcast_yield_stopped=True,
+            )
+            self.assertIsNone(result["winner"])
+            self.assertEqual(result["reason"], "broadcast_yield")
+            self.assertEqual(payload["reason"], "broadcast_yield")
+            self.assertNotEqual(result["reason"], "infra_failed")
+            self.assertEqual(rc, 2)
+
+            full = wp.CandidateResult(
+                job_id="full",
+                index=2,
+                workdir=root / "full",
+                strategy_path=root / "full" / "strategy.py",
+                status="accepted",
+                scores=[1000, 1100],
+            )
+            wp.update_candidate_metrics(full)
+            result, payload, rc = wp.build_parallel_result(
+                args, root / "session", [full],
+                interrupted=False, broadcast_yield_stopped=True,
+            )
+            self.assertEqual((result["winner"] or {}).get("job_id"), "full")
+            self.assertEqual(result["reason"], "winner_selected")
+            self.assertEqual(rc, 0)
+
+    def test_deadline_stop_keeps_legacy_interrupted_relaxation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            args = self._args(min_successful_games=3, games=3)
+            short = wp.CandidateResult(
+                job_id="short",
+                index=0,
+                workdir=root / "short",
+                strategy_path=root / "short" / "strategy.py",
+                status="accepted",
+                scores=[1000, 1100],
+            )
+            wp.update_candidate_metrics(short)
+            result, _payload, rc = wp.build_parallel_result(
+                args, root / "session", [short], interrupted=True,
+            )
+            self.assertEqual((result["winner"] or {}).get("job_id"), "short")
+            self.assertEqual(result["reason"], "winner_selected")
+            self.assertTrue(result.get("interrupted"))
+            self.assertEqual(rc, 0)
+
+    def test_display_slot_waits_until_released_without_duplicates(self):
+        wp._init_display_slot_queue(1)
+        first = wp._acquire_display_slot()
+        self.assertEqual(first, 0)
+        got = []
+        started = threading.Event()
+
+        def worker():
+            started.set()
+            got.append(wp._acquire_display_slot())
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        started.wait(1.0)
+        time.sleep(0.05)
+        self.assertTrue(thread.is_alive(), "empty queue must wait instead of returning None")
+        self.assertEqual(got, [])
+        wp._release_display_slot(first)
+        thread.join(1.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(got, [0])
+
+    def test_display_slot_wait_returns_none_when_stop_requested(self):
+        wp._init_display_slot_queue(1)
+        first = wp._acquire_display_slot()
+        self.assertEqual(first, 0)
+        got = []
+        started = threading.Event()
+
+        def worker():
+            started.set()
+            got.append(wp._acquire_display_slot())
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        started.wait(1.0)
+        time.sleep(0.05)
+        self.assertTrue(thread.is_alive())
+        wp._YIELD_STOP_EVENT.set()
+        thread.join(1.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(got, [None])
+        wp._DISPLAY_SLOT_QUEUE = None
+        self.assertIsNone(wp._acquire_display_slot())
+
+    def test_bridge_or_runner_exception_cleans_bridge_and_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workdir = root / "candidate"
+            (workdir / "game_history").mkdir(parents=True)
+            state = root / "broadcast_yield.json"
+            state.write_text(
+                json.dumps({"active": False, "expires_at": time.time() + 3600}),
+                encoding="utf-8",
+            )
+            candidate = wp.CandidateResult(
+                job_id="candidate",
+                index=0,
+                workdir=workdir,
+                strategy_path=workdir / "strategy.py",
+                status="pending",
+            )
+            bridge = mock.Mock()
+            bridge.poll.return_value = None
+            proc = mock.Mock()
+            patches = self._evaluate_real_patches(workdir, state, bridge, proc)
+            patches[-1] = mock.patch.object(
+                wp.subprocess, "Popen", side_effect=RuntimeError("runner boom")
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], \
+                patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], \
+                patches[12], patches[13] as cleanup_profile, patches[14] as stop_process, \
+                patches[15], patches[16], patches[17]:
+                result = wp.evaluate_real(candidate, self._args(), root / "session")
+            self.assertEqual(result.status, "failed")
+            self.assertIn("runner boom", result.error)
+            stop_process.assert_called_with(bridge)
+            cleanup_profile.assert_called()
+
+    def test_serve_port_fallback_not_main_proxy_port(self):
+        parallel = (REPO / "wildcard_parallel.py").read_text(encoding="utf-8")
+        self.assertNotIn("18080", parallel)
+        self.assertIn("18280", parallel)
+        eloop = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            eloop.count('--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}"'),
+            3,
+        )
 
 
 class TestSixSplitOverlay(unittest.TestCase):
