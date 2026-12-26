@@ -12,6 +12,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCICH_FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "docich"
 
 
 class AiGenerateBackoffTests(unittest.TestCase):
@@ -69,6 +70,7 @@ class AiGenerateBackoffTests(unittest.TestCase):
                 {
                     "AI_BACKOFF_DIR": str(state_dir),
                     "COMMENT_AGENTS": "codex:deepseek-v4-flash,codex:fixture-fallback",
+                    "DOCICH_ROOT": str(DOCICH_FIXTURE_ROOT),
                 }
             )
             result = subprocess.run(
@@ -111,6 +113,7 @@ class AiGenerateBackoffTests(unittest.TestCase):
                 {
                     "AI_BACKOFF_DIR": str(state_dir),
                     "COMMENT_AGENTS": "codex:deepseek-v4-flash,codex:fixture-fallback",
+                    "DOCICH_ROOT": str(DOCICH_FIXTURE_ROOT),
                 }
             )
             status = subprocess.run(
@@ -140,6 +143,7 @@ class AiGenerateBackoffTests(unittest.TestCase):
             try:
                 os.environ["AI_BACKOFF_DIR"] = str(state_dir)
                 os.environ["COMMENT_AGENTS"] = "codex:deepseek-v4-flash,codex:fixture-fallback"
+                os.environ["DOCICH_ROOT"] = str(DOCICH_FIXTURE_ROOT)
                 # AI 429 は独立枠が出す (ヘッダーとは分離、2026-09-10)。
                 # 配信画面は main() が枠 + ヘッダーの順で出すので、その組で見る。
                 lines = list(status_dashboard.render_ai_backoff_header())
@@ -640,7 +644,11 @@ class AiBackoffStatusScopeTests(unittest.TestCase):
 
     def _lines(self, state_dir):
         env = os.environ.copy()
-        env.update({"AI_BACKOFF_DIR": str(state_dir), "COMMENT_AGENTS": self.AGENTS})
+        env.update({
+            "AI_BACKOFF_DIR": str(state_dir),
+            "COMMENT_AGENTS": self.AGENTS,
+            "DOCICH_ROOT": str(DOCICH_FIXTURE_ROOT),
+        })
         result = subprocess.run(
             ["python3", "lib/ai_backoff_status.py", "--lines"],
             cwd=REPO_ROOT, env=env, text=True, capture_output=True, check=False,
@@ -668,6 +676,7 @@ class AiBackoffStatusScopeTests(unittest.TestCase):
         try:
             os.environ["AI_BACKOFF_DIR"] = str(state_dir)
             os.environ["COMMENT_AGENTS"] = self.AGENTS
+            os.environ["DOCICH_ROOT"] = str(DOCICH_FIXTURE_ROOT)
             return fn(status_dashboard)
         finally:
             os.environ.clear()

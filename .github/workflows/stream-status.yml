@@ -16,6 +16,8 @@ on:
       - 'strategy_helpers/**'
       - 'lib/docich_corner_stats.py'
       - 'lib/ai_backoff_status.py'
+      - 'tests/fixtures/docich/lib/ai_backoff_status.py'
+      - 'tests/test_ai_backoff_status_delegation.py'
       - 'tools/ab_report.py'
       - 'show_status_g.sh'
       - 'generate_status_overlay.sh'
@@ -63,6 +65,8 @@ on:
       - 'strategy_helpers/**'
       - 'lib/docich_corner_stats.py'
       - 'lib/ai_backoff_status.py'
+      - 'tests/fixtures/docich/lib/ai_backoff_status.py'
+      - 'tests/test_ai_backoff_status_delegation.py'
       - 'tools/ab_report.py'
       - 'show_status_g.sh'
       - 'generate_status_overlay.sh'
@@ -132,12 +136,12 @@ jobs:
           tests.test_soren_overlay_idle_cpu
           tests.test_soren_overlay_render
           tests.test_soren_overlay_cache tests.test_soren_overlay_fail_open
-          tests.test_viewer_chat_cache_delegation
+          tests.test_viewer_chat_cache_delegation tests.test_ai_backoff_status_delegation
           tests.test_event_overlay_renderer tests.test_show_status_builtin_read tests.test_status_snapshot
           tests.test_escape_mechanisms
       - run: python3 -m unittest tests.test_cpu_idle_paths tests.test_status_ai_output_filter_delegation
       - run: perl -c lib/status_ai_output_filter.pl
-      - run: python3 -m py_compile status_dashboard.py generate_event_overlay.py lib/viewer_chat_cache.py lib/status_snapshot.py lib/soren_overlay_render.py lib/overlay_dashboard_cards.py
+      - run: python3 -m py_compile status_dashboard.py generate_event_overlay.py lib/viewer_chat_cache.py lib/ai_backoff_status.py lib/status_snapshot.py lib/soren_overlay_render.py lib/overlay_dashboard_cards.py
       # zsh -n / bash -n は第2引数以降を $1.. として扱い構文検査しないので、
       # 1 ファイル 1 ステップにする。
       - run: zsh -n show_status.sh
