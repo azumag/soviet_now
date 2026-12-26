@@ -986,6 +986,7 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_top_y_after_drop": round(float(chosen_result.get("top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_risk_top_y_after_drop": round(float(chosen_result.get("risk_top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_motion_margin": round(float(chosen_result.get("motion_uncertainty_margin", 0.0) or 0.0), 3) if chosen_result else None,
+        "decision_wall_hang_top_y": round(float(chosen_result["wall_hang_top_y"]), 3) if chosen_result and chosen_result.get("wall_hang_top_y") is not None else None,
         "decision_merge_result_crosses_deadline": bool(chosen_result.get("merge_result_crosses_deadline", False)) if chosen_result else False,
         "decision_merge_result_top_y": round(float(chosen_result.get("merge_result_top_y", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_edge_occlusion": (
