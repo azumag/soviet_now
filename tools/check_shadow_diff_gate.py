@@ -413,7 +413,7 @@ def _stage_arm_input(
         _copy_python_pkg(lib_dir, os.path.join(input_dir, "lib"))
     _copy_helpers_only(helpers, os.path.join(input_dir, "strategy_helpers"))
     with open(os.path.join(input_dir, "turns.json"), "w", encoding="utf-8") as fh:
-        json.dump(turns, fh)
+        fh.write(json.dumps(turns))
 
 
 def _read_isolated_result_json(out_path: str, max_bytes: int) -> dict | None:
@@ -647,7 +647,19 @@ def _report_payload(status, args, n, xs_root, xs_cand, decide_root, decide_cand,
     return report
 
 
+def _load_cache(path: str | None) -> tuple[list[dict] | None, dict | None]:
+    if not path or not os.path.isfile(path):
+        return None, None
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return data["turns"], data["root"]
+
+
 def _write_report(path: str, data: dict) -> None:
+    _write_private(path, json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _write_private(path: str, text: str) -> None:
     if os.path.islink(path):
         raise ValueError("report must not be a symlink")
     parent = os.path.dirname(os.path.abspath(path)) or "."
@@ -656,8 +668,7 @@ def _write_report(path: str, data: dict) -> None:
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, sort_keys=True)
-            fh.write("\n")
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(temp, path)
@@ -683,6 +694,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fallback-dir", default="game_history")
     parser.add_argument("--history-file", action="append", default=[])
     parser.add_argument("--report", default=None)
+    parser.add_argument(
+        "--cache", default=None,
+        help="解析済みの局面と root の手を残す JSON。同じ root・履歴・--limit で候補だけを替えて何度も比べるときに使い回す",
+    )
     parser.add_argument("history_files", nargs="*")
     parser.add_argument("--_eval-arm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--_eval-input", default=None, help=argparse.SUPPRESS)
@@ -716,7 +731,9 @@ def main(argv: list[str] | None = None) -> int:
     history_files = _collect_history_files(args, repo_root)
 
     try:
-        turns = _precompute_turns(repo_root, history_files, args.limit)
+        turns, root_data = _load_cache(args.cache)
+        if turns is None:
+            turns = _precompute_turns(repo_root, history_files, args.limit)
     except Exception as exc:
         print(f"shadow diff gate 事前解析エラー: {type(exc).__name__}: {exc}")
         return EXIT_HARNESS_ERROR
@@ -758,19 +775,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"shadow diff gate skipped: python3 resolve failed ({exc})")
         return EXIT_HARNESS_ERROR
 
-    root_data, root_err = _run_arm_isolated(
-        run_isolated=run_isolated,
-        backend=backend,
-        python3_path=python3_path,
-        repo_root=repo_root,
-        strategy=root_strategy,
-        helpers=root_helpers,
-        turns=turns,
-        label="root",
-    )
-    if root_err is not None or root_data is None:
-        print(f"shadow diff gate root 実行例外: {root_err or 'unknown error'}")
-        return EXIT_HARNESS_ERROR
+    if root_data is None:
+        root_data, root_err = _run_arm_isolated(
+            run_isolated=run_isolated,
+            backend=backend,
+            python3_path=python3_path,
+            repo_root=repo_root,
+            strategy=root_strategy,
+            helpers=root_helpers,
+            turns=turns,
+            label="root",
+        )
+        if root_err is not None or root_data is None:
+            print(f"shadow diff gate root 実行例外: {root_err or 'unknown error'}")
+            return EXIT_HARNESS_ERROR
+        if args.cache:
+            _write_private(args.cache, json.dumps({"turns": turns, "root": root_data}))
 
     cand_data, cand_err = _run_arm_isolated(
         run_isolated=run_isolated,

@@ -72,6 +72,47 @@ _atomic_pin_advance_after_apply() {
 	fi
 }
 
+_SHADOW_GATE_MSG=""
+_run_shadow_diff_gate() {
+	local cand_file="$1"
+	_SHADOW_GATE_MSG=""
+	[ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] || return 0
+	[ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ] || return 0
+	local _shadow_hist_args=() _hf _hf_resolved _shadow_root_helpers _shadow_gate_out _rc=0
+	for _hf in $HISTORY_FILES; do
+		_hf_resolved="$_hf"
+		case "$_hf" in
+		/*) ;;
+		*)
+			if [ -f "$HOST_ROOT/$_hf" ]; then
+				_hf_resolved="$HOST_ROOT/$_hf"
+			fi
+			;;
+		esac
+		_shadow_hist_args+=("--history-file" "$_hf_resolved")
+	done
+	_shadow_root_helpers="${SANDBOX_HELPERS_BASELINE_DIR:-$PWD/strategy_helpers}"
+	if _shadow_gate_out=$(python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
+		--repo-root "$HOST_ROOT" \
+		--root-strategy "$PWD/strategy.py" \
+		--root-helpers "$_shadow_root_helpers" \
+		--cand-strategy "$PWD/$cand_file" \
+		--cand-helpers "$PWD/strategy_helpers" \
+		--min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
+		--limit "${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
+		--min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
+		--delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
+		--fallback-dir "$HOST_ROOT/game_history" \
+		"${_shadow_hist_args[@]}" 2>&1); then
+		_rc=0
+	else
+		_rc=$?
+	fi
+	_SHADOW_GATE_MSG=$(printf '%s\n' "$_shadow_gate_out" | grep -v '^[[:space:]]*$' | tail -n 1)
+	[ -n "$_SHADOW_GATE_MSG" ] || _SHADOW_GATE_MSG="shadow diff gate exited rc=$_rc"
+	return "$_rc"
+}
+
 # WILDCARD 勝者を A/B 候補 B として投入する (AB ゲート有効時のみ)。
 # 成功時は連続不採用カウンタをクリアし、root には直接適用しない。
 _emit_wildcard_winner_to_ab_gate() {
@@ -1839,6 +1880,16 @@ except Exception:
 		_wildcard_failure_fallback_to_normal "invalid_perturbation"
 		continue
 	fi
+	# 実ゲームの試行を経ていない候補なので、手がほとんど変わらないものは A/B に出さない。
+	wildcard_gate_rc=0
+	_run_shadow_diff_gate "strategy.py.staging" || wildcard_gate_rc=$?
+	case "$wildcard_gate_rc" in
+	2 | 3)
+		log "[WILDCARD] shadow diff gate 不合格 (rc=$wildcard_gate_rc): $_SHADOW_GATE_MSG"
+		_wildcard_failure_fallback_to_normal "moves_unchanged"
+		continue
+		;;
+	esac
 	# 摂動結果を適用 (AB ゲート有効時は勝者を候補 B として投入する)
 	if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
 		if _emit_wildcard_winner_to_ab_gate "strategy.py.staging" "wildcard-direct"; then
@@ -2646,47 +2697,6 @@ _check_staging_rejected_hash() {
 		return 0
 	fi
 	return 1
-}
-
-_SHADOW_GATE_MSG=""
-_run_shadow_diff_gate() {
-	local cand_file="$1"
-	_SHADOW_GATE_MSG=""
-	[ "${IMPROVE_SHADOW_DIFF_GATE_ENABLED:-1}" = "1" ] || return 0
-	[ -f "$HOST_ROOT/tools/check_shadow_diff_gate.py" ] || return 0
-	local _shadow_hist_args=() _hf _hf_resolved _shadow_root_helpers _shadow_gate_out _rc=0
-	for _hf in $HISTORY_FILES; do
-		_hf_resolved="$_hf"
-		case "$_hf" in
-		/*) ;;
-		*)
-			if [ -f "$HOST_ROOT/$_hf" ]; then
-				_hf_resolved="$HOST_ROOT/$_hf"
-			fi
-			;;
-		esac
-		_shadow_hist_args+=("--history-file" "$_hf_resolved")
-	done
-	_shadow_root_helpers="${SANDBOX_HELPERS_BASELINE_DIR:-$PWD/strategy_helpers}"
-	if _shadow_gate_out=$(python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
-		--repo-root "$HOST_ROOT" \
-		--root-strategy "$PWD/strategy.py" \
-		--root-helpers "$_shadow_root_helpers" \
-		--cand-strategy "$PWD/$cand_file" \
-		--cand-helpers "$PWD/strategy_helpers" \
-		--min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
-		--limit "${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
-		--min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
-		--delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
-		--fallback-dir "$HOST_ROOT/game_history" \
-		"${_shadow_hist_args[@]}" 2>&1); then
-		_rc=0
-	else
-		_rc=$?
-	fi
-	_SHADOW_GATE_MSG=$(printf '%s\n' "$_shadow_gate_out" | grep -v '^[[:space:]]*$' | tail -n 1)
-	[ -n "$_SHADOW_GATE_MSG" ] || _SHADOW_GATE_MSG="shadow diff gate exited rc=$_rc"
-	return "$_rc"
 }
 
 improve_ok=false

@@ -365,6 +365,23 @@ class TestShadowDiffGate(unittest.TestCase):
         self.assertEqual(rc, 4, buf.getvalue())
         self.assertIn("OS isolation backend unavailable", buf.getvalue())
 
+    def test_cache_reuses_the_parsed_turns_and_the_root_moves(self):
+        from unittest import mock
+
+        mod = self._load_tool()
+        self._write_strategy(self.tmp / "root.py", "0.0")
+        self._write_strategy(self.tmp / "strategy.py.staging", "1.0")
+        cache = ["--cache", str(self.tmp / "cache.json")]
+        n = len(mod._precompute_turns(str(self.repo), [str(self.history)], 10))
+        same, moved = ({"xs": [0.0] * n}, None), ({"xs": [1.0] * n}, None)
+        rc, out, calls = self._run_with_mock_isolation(mod, cache, same, same)
+        self.assertEqual((rc, [call["label"] for call in calls]), (2, ["root", "cand"]), out)
+        turns = calls[1]["turns"]
+        with mock.patch.object(mod, "_precompute_turns", side_effect=AssertionError("解析し直した")):
+            rc, out, calls = self._run_with_mock_isolation(mod, cache, None, moved)
+        self.assertEqual((rc, [call["label"] for call in calls]), (0, ["cand"]), out)
+        self.assertEqual(calls[0]["turns"], json.loads(json.dumps(turns)))
+
     def test_staging_extension_and_copy_helpers_only(self):
         mod = self._load_tool()
         staging = self.tmp / "strategy.py.staging"
