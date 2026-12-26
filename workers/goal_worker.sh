@@ -94,7 +94,8 @@ if [ "$ONCE" -eq 0 ]; then
 		case "$old_pid" in
 			''|*[!0-9]*) ;;
 			*)
-				if kill -0 "$old_pid" 2>/dev/null; then
+				# The supervisor records our PID before we get here; that is not a rival.
+				if [ "$old_pid" != "$$" ] && kill -0 "$old_pid" 2>/dev/null; then
 					_log "already running (PID=$old_pid) -> no-op"
 					exit 0
 				fi

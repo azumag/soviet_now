@@ -47,7 +47,8 @@ trap '_cleanup' EXIT
 mkdir -p tmp/state logs
 if [ -f "$PID_FILE" ]; then
 	old_pid=$(cat "$PID_FILE" 2>/dev/null || true)
-	if _pid_alive "$old_pid"; then
+	# The supervisor records our PID before we get here; that is not a rival.
+	if [ "$old_pid" != "$$" ] && _pid_alive "$old_pid"; then
 		_log "already running (PID=$old_pid) -> no-op"
 		trap - EXIT
 		exit 0
