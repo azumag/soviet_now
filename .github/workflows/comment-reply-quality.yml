@@ -57,6 +57,11 @@ on:
       - 'twitch_chat.sh'
       - 'twitch_chat_daemon.sh'
       - 'tests/test_twitch_chat_daemon.py'
+      - 'lib/twitch_tls_transport.sh'
+      - 'tests/fixtures/docich/lib/twitch_tls_transport.sh'
+      - 'tests/test_twitch_tls_transport.sh'
+      - 'tests/test_twitch_tls_transport_delegation.py'
+      - 'tests/test_twitch_chat_daemon_tls_e2e.sh'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -120,6 +125,11 @@ on:
       - 'twitch_chat.sh'
       - 'twitch_chat_daemon.sh'
       - 'tests/test_twitch_chat_daemon.py'
+      - 'lib/twitch_tls_transport.sh'
+      - 'tests/fixtures/docich/lib/twitch_tls_transport.sh'
+      - 'tests/test_twitch_tls_transport.sh'
+      - 'tests/test_twitch_tls_transport_delegation.py'
+      - 'tests/test_twitch_chat_daemon_tls_e2e.sh'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -180,6 +190,13 @@ jobs:
         run: python3 -m unittest -v tests.test_weather_audio_delegation
       - name: Twitch chat daemon regressions
         run: python3 -m unittest -v tests.test_twitch_chat_daemon
+      - name: Twitch TLS delegation regressions
+        env:
+          DOCICH_ROOT: ${{ github.workspace }}/tests/fixtures/docich
+        run: |
+          bash -n lib/twitch_tls_transport.sh
+          bash tests/test_twitch_tls_transport.sh
+          python3 -m unittest -v tests.test_twitch_tls_transport_delegation
       - name: Raid and country-name regression tests
         run: python3 -m unittest tests.test_raid_research tests.test_country_stage_names
       - name: Shell syntax and comment delivery contracts
