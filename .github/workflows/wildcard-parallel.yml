@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'wildcard_parallel.py'
+      - 'wildcard_perturb.py'
       - 'lib/wildcard_screen.mjs'
       - 'soviet_local.mjs'
       - 'core/runtime_toggles.sh'
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - 'wildcard_parallel.py'
+      - 'wildcard_perturb.py'
       - 'lib/wildcard_screen.mjs'
       - 'soviet_local.mjs'
       - 'core/runtime_toggles.sh'

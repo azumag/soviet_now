@@ -354,6 +354,7 @@ rollback 候補が validation 後に別 hash へ正規化された場合は、�
 | `WILDCARD_EARLY_ESCAPE_MIN_GAMES` | `4` | 停滞閾値到達時に 12試合を待たず早期脱出ロックを作れる最小蓄積ゲーム数 |
 | `WILDCARD_REGRESSION_STREAK` | `2` | 直接脱出や WILDCARD 発火の回帰ストリーク閾値 |
 | `WILDCARD_PARALLEL_GAMES` | `6` | WILDCARD 並列候補1本あたりの既定評価ゲーム数 |
+| `WILDCARD_PARALLEL_MIN_MOVE_CHANGE_RATIO` | `0.01` | 実ゲームへ出す候補に求める、直近の実戦 200 局面のうち現行戦略と手が変わる割合。足りない候補は別の seed で作り直す。0 なら確かめない |
 | `WILDCARD_PARALLEL_CULL_AFTER_GAMES` | `1` | WILDCARD 並列候補を leader 比で補充判定し始めるゲーム数。0 ならカリング無効 |
 | `WILDCARD_PARALLEL_CULL_LEADER_MIN_GAMES` | `2` | カリング比較先 leader として扱う最小ゲーム数 |
 | `WILDCARD_PARALLEL_CULL_COMP_RATIO` | `0.90` | leader composite に対してこの比率未満の候補を補充する閾値 |

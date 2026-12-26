@@ -2,6 +2,7 @@
 """WILDCARD 小 viewport / 低 fps / 無音、A/B 連続不採用トリガ、yield PiP ガードのテスト。"""
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 import wildcard_parallel as wp  # noqa: E402
+import wildcard_perturb  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "ab_rejection_streak", REPO / "tools" / "ab_rejection_streak.py"
@@ -715,7 +717,7 @@ class TestYieldGuard(unittest.TestCase):
 class TestYieldKeepsImproving(unittest.TestCase):
     """yield や WILDCARD の失敗では、同じジョブで通常改善へ続ける。"""
 
-    def _run_wildcard_section(self, *, yield_rc, parallel_reason, parallel_rc=2):
+    def _run_wildcard_section(self, *, yield_rc, parallel_reason, parallel_rc=2, direct_gate_rc=None):
         text = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
         traps = text[text.index("_improve_install_default_traps() {"):]
         traps = traps[: traps.index("\n_improve_progress() {")]
@@ -747,7 +749,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
             script = "\n".join([
                 "log() { echo \"LOG $*\"; }",
                 "_ensure_strategy_runtime_params() { :; }",
-                "validate_strategy_with_helpers() { return 1; }",
+                "validate_strategy_with_helpers() { return %d; }" % (direct_gate_rc is None),
+                "_run_shadow_diff_gate() { _SHADOW_GATE_MSG=few_moves; return %d; }" % (direct_gate_rc or 0),
                 "_improve_progress() { echo \"PROGRESS $*\"; }",
                 "_improve_note() { :; }",
                 f". {REPO}/core/runtime_toggles.sh",
@@ -817,6 +820,15 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 self._assert_continued(proc)
                 self.assertIn("direct wildcard perturb fallback", proc.stdout)
                 self.assertIn("PROGRESS normal 10 invalid_perturbation", proc.stdout)
+
+    def test_direct_fallback_whose_moves_do_not_change_is_not_emitted(self):
+        for rc in (2, 3):
+            with self.subTest(rc=rc):
+                proc, _ = self._run_wildcard_section(
+                    yield_rc=1, parallel_reason="infra_failed", direct_gate_rc=rc)
+                self._assert_continued(proc)
+                self.assertIn("few_moves", proc.stdout)
+                self.assertIn("PROGRESS normal 10 moves_unchanged", proc.stdout)
 
     def test_signalled_trial_ends_the_job(self):
         proc, _ = self._run_wildcard_section(
@@ -1098,6 +1110,119 @@ runpy.run_path("wildcard_parallel.py", run_name="__main__")
                     args = calls.read_text(encoding="utf-8")
                     self.assertIn("--cleanup-stale", args)
                     self.assertIn(f"--status-file {status}", args)
+
+
+class TestCandidateMoves(unittest.TestCase):
+    """現行戦略と同じ手しか打たない候補を、実ゲームへ出さないこと。"""
+
+    def setUp(self):
+        wp._STOP_EVENT.clear()
+        wp._YIELD_STOP_EVENT.clear()
+        wp._DEADLINE_TS = 0.0
+        wp._DISPLAY_SLOT_QUEUE = None
+
+    tearDown = setUp
+
+    def _args(self, **overrides):
+        return argparse.Namespace(**{
+            "jobs": 2, "seed": 7, "strategy": REPO / "strategy.py", "cdp_base_port": 19000,
+            "min_move_change_ratio": 0.01, **overrides})
+
+    def _candidate(self, name="first", **kwargs):
+        return wp.CandidateResult(
+            job_id="cand-1", index=0, workdir=REPO, strategy_path=Path(name), status="pending", **kwargs)
+
+    def _ensure(self, verdicts, candidate=None, args=None):
+        rerolled = []
+
+        def perturb(_args, index, _session, generation, attempt):
+            rerolled.append((index, generation, attempt))
+            return self._candidate(f"retry-{attempt}", generation=generation)
+
+        with mock.patch.object(wp, "_run_move_gate", side_effect=verdicts) as gate, \
+                mock.patch.object(wp, "run_perturb", side_effect=perturb):
+            result = wp.ensure_moves_change(
+                candidate or self._candidate(generation=3), args or self._args(), Path("session"))
+        return result, rerolled, gate.call_count
+
+    def test_rerolls_until_the_moves_change(self):
+        result, rerolled, _ = self._ensure([(2, "0/200"), (3, "boom"), (0, "5/200")])
+        self.assertEqual((str(result.strategy_path), result.status, result.move_gate),
+                         ("retry-2", "pending", "5/200"))
+        self.assertEqual(rerolled, [(0, 3, 1), (0, 3, 2)])
+
+    def test_unchanged_candidate_never_reaches_a_real_game(self):
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(wp, "_run_move_gate", return_value=(2, "0/200")) as gate, \
+                mock.patch.object(wp, "run_perturb", side_effect=lambda *a: self._candidate()), \
+                mock.patch.object(wp, "evaluate_real") as real, \
+                mock.patch.object(wp, "_cleanup_candidate_runtime"):
+            root, args = Path(td), self._args()
+            coordinator = wp.CullCoordinator(args, root / "s.json", root / "o.html", root, [])
+            result = wp.evaluate_slot(0, self._candidate(), args, root, coordinator)
+        real.assert_not_called()
+        self.assertEqual((result.status, gate.call_count), ("failed", wp._MOVE_GATE_MAX_ATTEMPTS))
+        self.assertIn("0/200", result.error)
+
+    def test_undecidable_gate_lets_every_candidate_through(self):
+        args = self._args()
+        for expected_calls in (1, 0):
+            result, rerolled, calls = self._ensure([(4, "no bwrap")], args=args)
+            self.assertEqual((result.status, rerolled, calls), ("pending", [], expected_calls))
+        self.assertEqual(wp.wildcard_parallel_params(args)["min_move_change_ratio"], 0.01)
+
+    def test_running_gate_is_ended_by_a_stop_request_or_its_time_limit(self):
+        real_popen = subprocess.Popen
+        for limit, stop, expected in ((300, True, "stopped"), (0, False, "timed out")):
+            started = []
+            wp._STOP_EVENT.clear()
+
+            def popen(_cmd, **kwargs):
+                started.append(real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs))
+                if stop:
+                    wp._STOP_EVENT.set()
+                return started[0]
+
+            with self.subTest(expected), mock.patch.object(wp.subprocess, "Popen", side_effect=popen), \
+                    mock.patch.object(wp, "_MOVE_GATE_TIMEOUT_SEC", limit):
+                self.assertEqual(wp._run_move_gate(self._candidate(), self._args(), Path("session")), (4, expected))
+                self.assertIsNotNone(started[0].returncode)
+
+    def test_baseline_is_not_checked(self):
+        for kwargs in ({"baseline": True}, {"score_baseline": True}):
+            _, rerolled, calls = self._ensure([], candidate=self._candidate(**kwargs))
+            self.assertEqual((rerolled, calls), ([], 0))
+
+    def test_gate_compares_with_the_current_strategy(self):
+        done = mock.Mock(returncode=2)
+        done.communicate.return_value = ("noise\nchanged/n=0/200\n", "")
+        with mock.patch.object(wp.subprocess, "Popen", return_value=done) as run:
+            verdict = wp._run_move_gate(self._candidate("cand/strategy.py"), self._args(), Path("session"))
+        self.assertEqual(verdict, (2, "changed/n=0/200"))
+        cmd = run.call_args.args[0]
+        option = lambda name: cmd[cmd.index(name) + 1]  # noqa: E731
+        self.assertTrue(Path(cmd[1]).is_file(), cmd[1])
+        self.assertEqual(option("--root-strategy"), str(REPO / "strategy.py"))
+        self.assertTrue(option("--cand-strategy").endswith("/cand/strategy.py"))
+        self.assertEqual(option("--min-diff-ratio"), "0.01")
+
+    def test_same_seed_gives_the_same_candidate(self):
+        def perturb(hash_seed, *extra):
+            proc = subprocess.run(
+                [sys.executable, "wildcard_perturb.py", "--dry-run", "--count", "5", "--seed", "11", *extra],
+                cwd=REPO, env={**os.environ, "PYTHONHASHSEED": hash_seed},
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)["applied"]
+
+        self.assertEqual(perturb("1"), perturb("2"))
+
+    def test_integer_exponents_are_left_alone(self):
+        source = "def decide(a, b):\n    return ((a - 1.5) ** 2 + (b - 2.5) ** 2.0) ** 0.75\n"
+        tree = ast.parse(source)
+        found = wildcard_perturb._collect_candidates(tree, tree.body[0])
+        self.assertEqual([c.value for c in found], [1.5, 2.5, 0.75])
 
 
 class TestSoren91StoppingMarker(unittest.TestCase):

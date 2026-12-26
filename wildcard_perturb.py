@@ -169,13 +169,19 @@ def _collect_candidates(tree: ast.Module, decide_node: ast.FunctionDef) -> list[
             child, parent = parent, parents.get(parent)
         return False
 
+    def _is_integer_exponent(node: ast.Constant) -> bool:
+        """x ** 2 の 2。奇数や小数になると、距離の計算が負や複素数になって例外で落ちる。"""
+        parent = parents.get(node)
+        return (isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Pow)
+                and parent.right is node and float(node.value).is_integer())
+
     def _record(node: ast.Constant, parent_kind: str) -> None:
         v = node.value
         if not isinstance(v, (bool, int, float)):
             return
         if node.end_lineno is None or node.end_col_offset is None:
             return
-        if _is_structural_type_step_literal(node) or _is_index_literal(node):
+        if _is_structural_type_step_literal(node) or _is_index_literal(node) or _is_integer_exponent(node):
             return
         candidates.append(
             Candidate(
@@ -236,7 +242,8 @@ def _collect_candidates(tree: ast.Module, decide_node: ast.FunctionDef) -> list[
             continue
         seen.add(key)
         unique.append(c)
-    return unique
+    # 到達順は set の並びで実行ごとに変わる。同じ seed で同じ候補になるよう位置で並べる。
+    return sorted(unique, key=lambda c: (c.lineno, c.col_offset))
 
 
 def _magnitude_ratio_scale(value: float) -> float:

@@ -567,6 +567,7 @@ def wildcard_parallel_params(args: argparse.Namespace) -> dict:
         "random_count": bool(getattr(args, "random_count", False)),
         "serve_base_port": _int(getattr(args, "serve_base_port", 0), 0),
         "cdp_base_port": _int(getattr(args, "cdp_base_port", 0), 0),
+        "min_move_change_ratio": _float(getattr(args, "min_move_change_ratio", 0), 0.0),
         "deadline_fast_drop_mutate": bool(getattr(args, "deadline_fast_drop_mutate", True)),
         "deadline_fast_drop_values": [
             _bool_literal(v) for v in (getattr(args, "deadline_fast_drop_values", None) or [True, False])
@@ -1221,6 +1222,7 @@ class CandidateResult:
     cdp_port: int = 0
     serve_port: int = 0
     profile_dir: str = ""
+    move_gate: str = ""
     baseline: bool = False
     score_baseline: bool = False
 
@@ -1255,6 +1257,7 @@ class CandidateResult:
             "serve_port": self.serve_port,
             "profile_dir": self.profile_dir,
             "preview_path": str(self.workdir / "tmp" / "preview.png"),
+            "move_gate": self.move_gate,
             "baseline": self.baseline,
             "score_baseline": self.score_baseline,
         }
@@ -1289,6 +1292,7 @@ def candidate_from_public(data: dict) -> CandidateResult:
         cdp_port=_int(data.get("cdp_port"), 0),
         serve_port=_int(data.get("serve_port"), 0),
         profile_dir=str(data.get("profile_dir") or ""),
+        move_gate=str(data.get("move_gate") or ""),
         baseline=bool(data.get("baseline")),
         score_baseline=bool(data.get("score_baseline")),
     )
@@ -2479,12 +2483,12 @@ def load_score_baseline(
     return baseline
 
 
-def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generation: int = 0) -> CandidateResult:
+def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generation: int = 0, attempt: int = 0) -> CandidateResult:
     job_id = f"cand-{index + 1}" if generation <= 0 else f"cand-{index + 1}-r{generation + 1}"
     candidate_dir = session_dir / job_id
     candidate_dir.mkdir(parents=True, exist_ok=True)
     out_path = candidate_dir / "strategy.py"
-    seed = args.seed + index + (generation * args.jobs)
+    seed = args.seed + index + (generation * args.jobs) + (attempt * 1_000_003)
     if getattr(args, "baseline_slot1", False) and index == 0 and generation == 0:
         shutil.copy2(args.strategy, out_path)
         result = CandidateResult(
@@ -2506,7 +2510,7 @@ def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generat
         "--output",
         str(out_path),
         "--count",
-        str(args.count),
+        str(args.count + attempt),  # 作り直すたびに、手が変わりやすいよう動かす数を増やす
         "--ratio-min",
         str(args.ratio_min),
         "--ratio-max",
@@ -2520,7 +2524,7 @@ def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generat
         "--seed",
         str(seed),
     ]
-    if getattr(args, "random_count", False):
+    if getattr(args, "random_count", False) and not attempt:
         cmd.append("--random-count")
     result = CandidateResult(job_id=job_id, index=index, workdir=candidate_dir, strategy_path=out_path, seed=seed, generation=generation)
     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=args.perturb_timeout)
@@ -2549,6 +2553,78 @@ def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generat
         )
     result.hash = compute_strategy_hash(out_path)
     return result
+
+
+_MOVE_GATE_LOCK = Lock()
+_MOVE_GATE_MAX_ATTEMPTS = 8
+_MOVE_GATE_TIMEOUT_SEC = 300
+
+
+def _run_move_gate(candidate: CandidateResult, args: argparse.Namespace, session_dir: Path) -> tuple[int, str]:
+    """AI 改善と同じ関門で、直近の実戦の局面のうち何手が root と変わるかを見る。"""
+    helpers = str(REPO_ROOT / "strategy_helpers")
+    histories = sorted((REPO_ROOT / "game_history").glob("2*.jsonl"))[-6:]
+    cmd = [
+        sys.executable, str(REPO_ROOT / "tools" / "check_shadow_diff_gate.py"),
+        "--repo-root", str(REPO_ROOT),
+        "--root-strategy", str(args.strategy.resolve()), "--root-helpers", helpers,
+        "--cand-strategy", str(candidate.strategy_path.resolve()), "--cand-helpers", helpers,
+        "--limit", "200", "--min-turns", "100",
+        "--min-diff-ratio", str(args.min_move_change_ratio),
+        "--cache", str((session_dir / "move_gate.json").resolve()),
+        *(str(path) for path in histories),
+    ]
+    # 局面の解析は最初の 1 回だけでよいので、worker が重ねて始めないようにする。
+    with _MOVE_GATE_LOCK:
+        if _stop_now():
+            return 4, "stopped"
+        try:
+            proc = subprocess.Popen(cmd, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as err:
+            return 4, f"{type(err).__name__}: {err}"
+        limit = time.monotonic() + _MOVE_GATE_TIMEOUT_SEC
+        while True:
+            try:
+                out, err_out = proc.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                if _stop_now() or time.monotonic() >= limit:
+                    # SIGTERM なら関門が一時ディレクトリを片づけて終わる。隔離側は親と一緒に終わる。
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                    return 4, "stopped" if _stop_now() else "timed out"
+    lines = (out.strip() or err_out.strip()).splitlines()
+    return proc.returncode, lines[-1][-300:] if lines else f"rc={proc.returncode}"
+
+
+def ensure_moves_change(candidate: CandidateResult, args: argparse.Namespace, session_dir: Path) -> CandidateResult:
+    """root と手がほとんど変わらない候補を、実ゲームへ出す前に別の seed で作り直す。
+
+    数値を少し変えただけの候補は 4 割が 1 手も変わらず (2026-12-26 に本番の 519 局面で
+    実測)、そのまま試すと現行戦略と同じものに枠を使う。判定できないときは止めずに通す。
+    """
+    if getattr(args, "min_move_change_ratio", 0) <= 0 or getattr(args, "move_gate_broken", False):
+        return candidate
+    if candidate.baseline or candidate.score_baseline:
+        return candidate
+    attempt = 0
+    while candidate.status == "pending" and not _stop_now():
+        rc, candidate.move_gate = _run_move_gate(candidate, args, session_dir)
+        if rc not in (2, 3):  # 2=変わる手が足りない / 3=候補が例外を出す
+            if rc != 0 and not _stop_now():
+                args.move_gate_broken = True  # 環境のせいなので、この試行では以後確かめない
+            break
+        attempt += 1
+        if attempt >= _MOVE_GATE_MAX_ATTEMPTS:
+            candidate.status = "failed"
+            candidate.error = f"move gate rejected {attempt} perturbations: {candidate.move_gate}"
+            break
+        candidate = run_perturb(args, candidate.index, session_dir, candidate.generation, attempt)
+    return candidate
 
 
 def parse_runner_result(text: str) -> dict:
@@ -4336,6 +4412,7 @@ def evaluate_slot(index: int, first_candidate: CandidateResult, args: argparse.N
     max_launch_retries = _int(os.getenv("WILDCARD_PARALLEL_MAX_LAUNCH_RETRIES"), 3)
     try:
         while True:
+            candidate = ensure_moves_change(candidate, args, session_dir)
             if _stop_now():
                 # Stop requested (signal/deadline/yield): do not start another game;
                 # return whatever we have so the executor can drain.
@@ -4447,6 +4524,7 @@ def main() -> int:
     parser.add_argument("--game-timeout", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_GAME_TIMEOUT"), 1200))
     parser.add_argument("--max-runtime-sec", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_MAX_RUNTIME_SEC"), 1500))
     parser.add_argument("--perturb-timeout", type=int, default=30)
+    parser.add_argument("--min-move-change-ratio", type=float, default=_float(os.getenv("WILDCARD_PARALLEL_MIN_MOVE_CHANGE_RATIO"), 0.01))
     parser.add_argument("--min-successful-games", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_MIN_SUCCESSFUL_GAMES"), 0))
     parser.add_argument("--cull-after-games", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_CULL_AFTER_GAMES"), 1))
     parser.add_argument("--cull-leader-min-games", type=int, default=_int(os.getenv("WILDCARD_PARALLEL_CULL_LEADER_MIN_GAMES"), 2))
