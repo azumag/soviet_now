@@ -6,6 +6,7 @@
 # 呼び出し回数を検証する。実物のOBS/プロセス制御は一切起動しない。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/twitch_daemon_authz_test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
@@ -38,30 +39,30 @@ spy_count() { grep -c "$1" "$SPY_LOG" 2>/dev/null || true; }
 # --- 合成IRC入力 (nc の代わりにこのファイルを read する。テスト専用の差し替え口) ---
 IRC_INPUT="$WORK/irc_input.txt"
 {
-    # 1) viewer(badgeなし)の自然文 → stream_start は role=operator, 常にdeny(#38まで)
-    printf '@display-name=Viewer1;id=msg-001;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #azumagbanjo :配信を開始してください\r\n'
-    # 2) spoofed broadcaster badge の自然文 → 未認証transportなのでbadgeがあってもdeny
-    printf '@badges=broadcaster/1;display-name=NotRealBroadcaster;id=msg-002;user-id=2002 :spoofed!spoofed@spoofed.tmi.twitch.tv PRIVMSG #azumagbanjo :配信を開始して\r\n'
+    # 1) viewer(badgeなし)の自然文 → 廃止済みstream_start機能は発火しない
+    printf '@display-name=Viewer1;id=msg-001;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #dociai :配信を開始してください\r\n'
+    # 2) spoofed broadcaster badge の自然文 → 廃止済みstream_start機能は発火しない
+    printf '@badges=broadcaster/1;display-name=NotRealBroadcaster;id=msg-002;user-id=2002 :spoofed!spoofed@spoofed.tmi.twitch.tv PRIVMSG #dociai :配信を開始して\r\n'
     # 3) broadcaster badge の !音声修復 → role=operator, 常にdeny
-    printf '@badges=broadcaster/1;display-name=Broadcaster;id=msg-003;user-id=3003 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #azumagbanjo :!音声修復\r\n'
+    printf '@badges=broadcaster/1;display-name=Broadcaster;id=msg-003;user-id=3003 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #dociai :!音声修復\r\n'
     # 4) moderator badge の !pitch → role=moderator, 常にdeny
-    printf '@badges=moderator/1;display-name=ModTest;id=msg-004;user-id=4004 :modtest!modtest@modtest.tmi.twitch.tv PRIVMSG #azumagbanjo :!pitch 3 1.25\r\n'
+    printf '@badges=moderator/1;display-name=ModTest;id=msg-004;user-id=4004 :modtest!modtest@modtest.tmi.twitch.tv PRIVMSG #dociai :!pitch 3 1.25\r\n'
     # 5) viewer(badgeなし) !clip → role=viewer なので許可(TWITCH_CLIP_CMD_ENABLED=1時)
-    printf '@display-name=ClipViewer;id=msg-005;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :!clip\r\n'
+    printf '@display-name=ClipViewer;id=msg-005;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #dociai :!clip\r\n'
     # 6) 直後に同一視聴者が !clip を再送 → cooldown(idempotency)で多重実行されない
-    printf '@display-name=ClipViewer;id=msg-006;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :!clip\r\n'
+    printf '@display-name=ClipViewer;id=msg-006;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #dociai :!clip\r\n'
     # 7) 通常コメント → raw.log への取得は回帰させない
-    printf '@display-name=Viewer2;id=msg-007;user-id=2007 :viewer2!viewer2@viewer2.tmi.twitch.tv PRIVMSG #azumagbanjo :こんにちは、今日も配信たのしみ\r\n'
+    printf '@display-name=Viewer2;id=msg-007;user-id=2007 :viewer2!viewer2@viewer2.tmi.twitch.tv PRIVMSG #dociai :こんにちは、今日も配信たのしみ\r\n'
     # 8) !ASMR (role=viewer, 特権昇格なし) → 許可された既存viewer機能は維持
-    printf '@display-name=Viewer3;id=msg-008;user-id=2008 :viewer3!viewer3@viewer3.tmi.twitch.tv PRIVMSG #azumagbanjo :!ASMR こんにちは\r\n'
+    printf '@display-name=Viewer3;id=msg-008;user-id=2008 :viewer3!viewer3@viewer3.tmi.twitch.tv PRIVMSG #dociai :!ASMR こんにちは\r\n'
     # 9) !wakana (role=viewer) → 許可された既存viewer機能は維持
-    printf '@display-name=Viewer4;id=msg-009;user-id=2009 :viewer4!viewer4@viewer4.tmi.twitch.tv PRIVMSG #azumagbanjo :!wakana\r\n'
+    printf '@display-name=Viewer4;id=msg-009;user-id=2009 :viewer4!viewer4@viewer4.tmi.twitch.tv PRIVMSG #dociai :!wakana\r\n'
     # 10) emote-only=1 の Twitch スタンプ → 固定 EMOTE タグを付ける
-    printf '@display-name=EmoteViewer;emote-only=1;emotes=25:0-4;id=msg-010;user-id=2010 :emoteviewer!emoteviewer@emoteviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :Kappa\r\n'
+    printf '@display-name=EmoteViewer;emote-only=1;emotes=25:0-4;id=msg-010;user-id=2010 :emoteviewer!emoteviewer@emoteviewer.tmi.twitch.tv PRIVMSG #dociai :Kappa\r\n'
     # 11) bits + emote-only=1 のビッツスタンプ → BITS/EMOTE 両方を付ける
-    printf '@bits=100;display-name=BitViewer;emote-only=1;emotes=100:0-7;id=msg-011;user-id=2011 :bitviewer!bitviewer@bitviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :Cheer100\r\n'
+    printf '@bits=100;display-name=BitViewer;emote-only=1;emotes=100:0-7;id=msg-011;user-id=2011 :bitviewer!bitviewer@bitviewer.tmi.twitch.tv PRIVMSG #dociai :Cheer100\r\n'
     # 12) emote-only=0 の通常文 → EMOTE タグを付けない
-    printf '@display-name=PlainViewer;emote-only=0;id=msg-012;user-id=2012 :plainviewer!plainviewer@plainviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :普通の文章です\r\n'
+    printf '@display-name=PlainViewer;emote-only=0;id=msg-012;user-id=2012 :plainviewer!plainviewer@plainviewer.tmi.twitch.tv PRIVMSG #dociai :普通の文章です\r\n'
 } > "$IRC_INPUT"
 
 cd "$WORK"
@@ -72,7 +73,7 @@ env \
     TWITCH_CLIP_CMD_ENABLED=1 \
     CHAT_INGEST_OVERLAY_NOTIFY=0 \
     TWITCH_IGNORE_AUTHORS="dociai azumagdev" \
-    bash "$WORK/twitch_chat_daemon.sh" azumagbanjo >"$WORK/daemon_stdout.log" 2>"$WORK/daemon_stderr.log"
+    bash "$WORK/twitch_chat_daemon.sh" dociai >"$WORK/daemon_stdout.log" 2>"$WORK/daemon_stderr.log"
 daemon_rc=$?
 [ "$daemon_rc" -eq 0 ] && ok || ng "daemon exited 0 (rc=$daemon_rc); stderr: $(cat "$WORK/daemon_stderr.log")"
 

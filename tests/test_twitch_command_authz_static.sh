@@ -7,7 +7,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DAEMON="$ROOT/twitch_chat_daemon.sh"
-REGISTRY="$ROOT/lib/twitch_command_registry.sh"
+REGISTRY="$ROOT/tests/fixtures/docich/lib/twitch_command_registry.sh"
 
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
@@ -106,7 +106,7 @@ echo "$OUT" | grep -q '^OK$' && ok || ng "twitch_chat_daemon.sh has unguarded si
 $(echo "$OUT" | grep '^VIOLATION:')"
 
 GUARDED=$(echo "$OUT" | sed -n 's/^GUARDED_HITS://p')
-[ -n "$GUARDED" ] && [ "$GUARDED" -ge 9 ] && ok || ng "expected >=9 guarded side-effect hits (clip/stream_start/audio_repair/pitch/tempo/asmr/ntrob/doushi/voice_style), got: $GUARDED"
+[ -n "$GUARDED" ] && [ "$GUARDED" -ge 9 ] && ok || ng "expected >=9 guarded side-effect hits (clip/audio_repair/pitch/tempo/asmr/ntrob/doushi/voice_style), got: $GUARDED"
 
 # --- registryに登録されているcommand id は daemon が全て使っている ---
 # (registry.sh 側で宣言されたのに daemon から一切参照されない = 死んだ定義を検出)
