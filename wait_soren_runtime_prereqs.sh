@@ -43,7 +43,7 @@ esac
 # Housekeeping itself is fail-open: stale metadata must not prevent the
 # runtime from starting.
 if [ -f "$SCRIPT_DIR/lib/cleanup_overlay_pidfiles.py" ]; then
-	python3 "$SCRIPT_DIR/lib/cleanup_overlay_pidfiles.py" >/dev/null 2>&1 || true
+	python3 "$SCRIPT_DIR/lib/cleanup_overlay_pidfiles.py" --root "$SCRIPT_DIR" >/dev/null 2>&1 || true
 fi
 
 for command_name in pactl xdpyinfo; do
