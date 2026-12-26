@@ -4,6 +4,7 @@ on:
     paths:
       - 'wildcard_parallel.py'
       - 'lib/wildcard_screen.mjs'
+      - 'soviet_local.mjs'
       - 'core/runtime_toggles.sh'
       - 'tests/test_continuous_improve_gameplay.py'
       - 'eloop_improve.sh'
@@ -19,6 +20,7 @@ on:
     paths:
       - 'wildcard_parallel.py'
       - 'lib/wildcard_screen.mjs'
+      - 'soviet_local.mjs'
       - 'core/runtime_toggles.sh'
       - 'tests/test_continuous_improve_gameplay.py'
       - 'eloop_improve.sh'

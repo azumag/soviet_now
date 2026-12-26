@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -735,8 +736,9 @@ class TestYieldKeepsImproving(unittest.TestCase):
             (root / "wildcard_parallel.py").write_text(
                 "import json, sys\n"
                 "a = sys.argv\n"
-                "open('calls.txt', 'a').write(' '.join(a[1:2]) + '\\n')\n"
+                "open('calls.txt', 'a').write(' '.join(a[1:]) + '\\n')\n"
                 "if '--result-file' in a:\n"
+                "    json.dump({'phase': 'generating'}, open(a[a.index('--status-file') + 1], 'w'))\n"
                 "    json.dump({'ok': False, 'reason': %r}, open(a[a.index('--result-file') + 1], 'w'))\n"
                 "    sys.exit(%d)\n" % (parallel_reason, parallel_rc),
                 encoding="utf-8",
@@ -748,7 +750,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 "validate_strategy_with_helpers() { return 1; }",
                 "_improve_progress() { echo \"PROGRESS $*\"; }",
                 "_improve_note() { :; }",
-                "_wildcard_trial_keeps_main_running() { return 1; }",
+                f". {REPO}/core/runtime_toggles.sh",
+                "WILDCARD_PARALLEL_HEADLESS=0 WILDCARD_PARALLEL_MAIN_BLOCK_MAX_SEC=1100",
                 "_improve_cleanup_active_ai() { echo AI_CLEANUP; }",
                 "_improve_handle_signal() { exit 143; }",
                 "broadcast_yield_active() { return %d; }" % yield_rc,
@@ -769,6 +772,8 @@ class TestYieldKeepsImproving(unittest.TestCase):
             )
             self.lock_data = json.loads(lock.read_text(encoding="utf-8"))
             self.attempts = json.loads(attempts.read_text(encoding="utf-8"))
+            status = root / "tmp" / "state" / "wildcard_parallel_status.json"
+            self.status = json.loads(status.read_text(encoding="utf-8")) if status.exists() else {}
             calls = root / "calls.txt"
             return proc, calls.read_text(encoding="utf-8") if calls.exists() else ""
 
@@ -797,9 +802,13 @@ class TestYieldKeepsImproving(unittest.TestCase):
         self.assertIn("--cleanup-stale", calls)
 
     def test_trial_without_winner_continues_with_normal_improvement(self):
-        proc, _ = self._run_wildcard_section(yield_rc=1, parallel_reason="no_candidate")
+        proc, calls = self._run_wildcard_section(yield_rc=1, parallel_reason="no_candidate")
         # 評価は終わっているので、この試行は連続回数に数える。
         self._assert_continued(proc, attempts=2)
+        # 本線を止めている試行は、本線を止めてよい上限で終わる。
+        self.assertIn("--max-runtime-sec 1100 --block-main-loop", calls)
+        # 候補の生成中に途切れても、終わった試行として表示を戻す。
+        self.assertEqual(self.status["phase"], "restored")
 
     def test_infra_failure_and_invalid_direct_fallback_continues(self):
         for reason in ("infra_failed", "infra_circuit_open"):
@@ -915,6 +924,180 @@ console.log(JSON.stringify([check(ok, true), check(ok, false),
                 cwd=REPO, capture_output=True, text=True, timeout=30,
             )
         self.assertEqual(json.loads(proc.stdout or "null"), [True, False, False, False, False], proc.stderr)
+
+    def test_main_render_pauses_only_after_the_game_settles(self):
+        script = """
+import { shouldPauseMainRender as pause } from './lib/wildcard_screen.mjs';
+const settled = { ownsScreen: true, yieldActive: false, state: 'MOVE', lastCommandAt: 0, now: 100000 };
+const check = (change) => pause({ ...settled, ...change });
+console.log(JSON.stringify([
+  check({}), check({ state: 'GAMEOVER' }), check({ lastCommandAt: 70000 }),
+  check({ lastCommandAt: 70001 }), check({ state: 'WAIT' }), check({ state: undefined }),
+  check({ yieldActive: true }), check({ ownsScreen: false }),
+]));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            cwd=REPO, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(json.loads(proc.stdout or "null"), [True] * 3 + [False] * 5, proc.stderr)
+
+    def test_main_render_resumes_before_the_next_command(self):
+        local = (REPO / "soviet_local.mjs").read_text(encoding="utf-8")
+        block = local[local.index("if (commands.length > processedCount) {"):]
+        resume = block.index("if (wildcardRenderPaused) await setWildcardRenderPaused(false);")
+        self.assertLess(resume, block.index("await executeCommand("))
+        self.assertLess(block.index("await executeCommand("), block.index("lastCommandAt = Date.now();"))
+
+
+class TestTrialStopAndCleanup(unittest.TestCase):
+    """試行が決めた時間で終わり、止めた後に候補ブラウザを残さないこと。"""
+
+    CHROME = "/home/ubuntu/.cache/ms-playwright/chromium-1208/chrome-linux/chrome"
+
+    def test_trial_that_stops_main_is_capped_by_the_block_limit(self):
+        for headless, keep, block, limit, expected in (
+            ("0", "1", "1100", "1500", "1100"),
+            ("0", "1", "1100", "0", "1100"),
+            ("0", "1", "1100", "", "1100"),
+            ("0", "1", "1100", "600", "600"),
+            ("0", "1", "0", "7200", "7200"),
+            ("0", "1", "x", "x", "1500"),
+            ("1", "0", "1100", "7200", "1100"),
+            ("1", "1", "1100", "7200", "7200"),
+        ):
+            with self.subTest(headless=headless, keep=keep, block=block, limit=limit):
+                proc = subprocess.run(
+                    ["bash", "-c", 'source core/runtime_toggles.sh; _wildcard_trial_max_runtime_sec "$1"', "-", limit],
+                    cwd=REPO, capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "WILDCARD_PARALLEL_HEADLESS": headless,
+                         "IMPROVE_KEEP_MAIN_GAME_RUNNING": keep,
+                         "WILDCARD_PARALLEL_MAIN_BLOCK_MAX_SEC": block},
+                )
+                self.assertEqual(proc.stdout.strip(), expected, proc.stderr)
+
+    def test_post_param_trial_uses_the_same_cap(self):
+        eloop = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
+        self.assertEqual(eloop.count('--max-runtime-sec "$(_wildcard_trial_max_runtime_sec '), 2)
+        self.assertEqual(eloop.count("--max-runtime-sec "), 2)
+
+    def test_chrome_is_recognised_on_both_platforms(self):
+        for command in (
+            f"{self.CHROME} --user-data-dir=/x",
+            f"{self.CHROME}_crashpad_handler --monitor-self",
+            "/x/chromium_headless_shell-1208/chrome-linux/headless_shell --headless",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --app=http://127.0.0.1",
+        ):
+            self.assertTrue(wp.is_chrome_command(command), command)
+        for command in (
+            "python3 wildcard_parallel.py --session-root tmp/wildcard_parallel/chrome",
+            f"node soviet_local.mjs {self.CHROME}",
+            "",
+        ):
+            self.assertFalse(wp.is_chrome_command(command), command)
+
+    def test_leftover_playwright_chromium_is_stopped(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "wildcard_parallel"
+            for cleanup in (
+                lambda: wp.cleanup_wildcard_chrome_processes(session_root=root),
+                lambda: wp.cleanup_chrome_profile_processes(str(root), 19320),
+            ):
+                proc = subprocess.Popen([f"{root}/chrome-linux/chrome", "60"], executable="/bin/sleep")
+                try:
+                    cleanup()
+                    self.assertIn(proc.wait(timeout=5), (-signal.SIGTERM, -signal.SIGKILL))
+                finally:
+                    proc.kill()
+                    proc.wait()
+
+    def test_cleanup_frees_candidate_cdp_ports(self):
+        with tempfile.TemporaryDirectory() as td:
+            status = Path(td) / "status.json"
+            status.write_text(json.dumps({"candidates": [
+                {"serve_port": 18291, "cdp_port": 19331}, {"serve_port": 0, "cdp_port": 0},
+            ]}), encoding="utf-8")
+            self.assertEqual(wp.cleanup_ports_from_status(status, 18280, 1),
+                             [18280, 18281, 18282, 18291, 19331])
+
+    def test_signalled_trial_exits_with_the_signal(self):
+        """0/2 で終わると、呼び出し側が「候補なし」とみなして次の改善を始める。"""
+        driver = """
+import os, runpy, signal, subprocess, sys
+generator_rc = int(sys.argv.pop(1))
+real_run = subprocess.run
+def run(cmd, *args, **kwargs):
+    if any("wildcard_perturb.py" in str(part) for part in cmd):
+        os.kill(os.getpid(), signal.SIGTERM)
+        if generator_rc:
+            return subprocess.CompletedProcess(cmd, generator_rc, "", "Terminated")
+    return real_run(cmd, *args, **kwargs)
+subprocess.run = run
+runpy.run_path("wildcard_parallel.py", run_name="__main__")
+"""
+        # 候補を作る子プロセスも一緒に止められると、全候補の生成が失敗する。
+        for generator_rc in (0, -15):
+            with self.subTest(generator_rc=generator_rc), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                proc = subprocess.run(
+                    [sys.executable, "-c", driver, str(generator_rc),
+                     "--evaluate-mode", "simulate", "--jobs", "2", "--games", "1",
+                     "--session-root", str(root / "wildcard_parallel"), "--status-file", str(root / "status.json"),
+                     "--html-file", str(root / "overlay.html"), "--result-file", str(root / "result.json")],
+                    cwd=REPO, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(proc.returncode, 128 + signal.SIGTERM, proc.stdout + proc.stderr)
+                result = json.loads((root / "result.json").read_text(encoding="utf-8"))
+                self.assertEqual(result["reason"] == "all_perturb_failed", generator_rc != 0, result["reason"])
+
+    def test_interrupted_generation_is_restored(self):
+        text = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
+        func = text[text.index("\n_wildcard_parallel_display_restore() {"):]
+        func = func[: func.index("\nPY\n}\n") + 6]
+        for phase, expected in (("generating", "restored"), ("running", "restored"), ("won", "won")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as td:
+                status = Path(td) / "status.json"
+                status.write_text(json.dumps({"phase": phase}), encoding="utf-8")
+                subprocess.run(
+                    ["bash", "-c", func + "_wildcard_parallel_display_restore"], timeout=30, check=True,
+                    env={**os.environ, "WILDCARD_PARALLEL_STATUS_FILE": str(status)},
+                )
+                self.assertEqual(json.loads(status.read_text(encoding="utf-8"))["phase"], expected)
+
+    def test_forced_stop_sweeps_only_a_running_trial(self):
+        improve = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        body = improve[improve.index("_wildcard_trial_in_progress() {"):]
+        body = body[: body.index("\ncheck_and_harvest_improvement() {")]
+        for phase, swept in (("generating", True), ("running", True), ("won", False), (None, False)):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                status = root / "wildcard_parallel_status.json"
+                if phase:
+                    wp.atomic_json(status, {"phase": phase})
+                (root / "wildcard_parallel.py").write_text(
+                    "import sys\nopen('calls.txt', 'a').write(' '.join(sys.argv[1:]))\n", encoding="utf-8")
+                script = "\n".join([
+                    "log() { :; }",
+                    "_is_live_improve_pid() { [ ! -f stopped ]; }",
+                    "_read_improve_state() { echo '{}'; }",
+                    # 管理役は停止シグナルを受けると、status を終了状態へ書き換える。
+                    "_stop_loop_descendants() { echo '{\"phase\": \"no_candidate\"}' >wildcard_parallel_status.json; }",
+                    "_stop_pid_with_fallback() { touch stopped; }",
+                    body,
+                    "_stop_improve_pid_if_running 99999999",
+                ])
+                env = {k: v for k, v in os.environ.items() if not k.startswith("WILDCARD_")}
+                proc = subprocess.run(
+                    ["bash", "-c", script], cwd=root, capture_output=True, text=True, timeout=60,
+                    env={**env, "ELOOP_LIB_DIR": td, "TMP_STATE_DIR": td},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                calls = root / "calls.txt"
+                self.assertEqual(calls.exists(), swept)
+                if swept:
+                    args = calls.read_text(encoding="utf-8")
+                    self.assertIn("--cleanup-stale", args)
+                    self.assertIn(f"--status-file {status}", args)
 
 
 class TestSoren91StoppingMarker(unittest.TestCase):
