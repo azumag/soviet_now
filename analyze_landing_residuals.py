@@ -30,6 +30,13 @@ Drops whose piece cannot be identified unambiguously in the next snapshot
 and counted separately: their residuals are not defined, and mixing them in
 would bias the distribution.
 
+``--samples N`` adds up to ``N`` newest rows in ``SAMPLE_FIELDS`` order.  The
+``predicted_landing_y`` is the center prediction recovered by subtracting the
+same prefab top radius used for the center residual. ``support_height_proxy``
+is the measured landing center minus the type's circular collider radius; it
+is a bounded geometric proxy for the support/contact height, not a collision
+mesh reconstruction.
+
 Known noise sources, documented so downstream readers do not over-trust the
 tail: x/y are rounded to 2 decimals in the snapshot (±0.005), pieces can still
 be nudged by later settle motion before the next record is written, and a drop
@@ -50,6 +57,11 @@ from analyze_board import UNITY_PREFAB_DEADLINE_RADII
 from deadline_misplacement_monitor import TYPE_RADII
 
 DEFAULT_HISTORY = Path(__file__).resolve().parent / "game_history" / "latest.jsonl"
+SAMPLE_FIELDS = (
+    "residual", "x", "piece_type", "piece_r", "predicted_landing_y",
+    "support_height_proxy", "fast_drop", "piece_count",
+)
+MAX_SAMPLE_ROWS = 500
 
 
 def _num(value: Any, default: float = 0.0) -> float:
@@ -145,7 +157,7 @@ def pair_drops(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
+def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, Any]:
     samples: list[dict[str, Any]] = []
     skipped: dict[str, int] = {}
     for pair in pair_drops(records):
@@ -190,7 +202,12 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
             "turn": decision.get("turn"),
             "type": ptype,
             "decision_x": _num(decision_x),
+            "actual_x": _num(piece.get("x")),
+            "piece_r": _num(piece.get("r"), collider_r),
             "predicted_top": predicted,
+            "predicted_landing_y": round(predicted - prefab_top, 4),
+            "landing_center_y": round(y, 4),
+            "support_height_proxy": round(y - collider_r, 4),
             "residual_center": round(y + prefab_top - predicted, 4),
             "fast_drop": bool(settle.get("fast_drop")),
             "settle_known": bool(settle),
@@ -261,7 +278,7 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
         if subset:
             by_lane[label] = subset_stats(subset)
 
-    return {
+    result = {
         "overall": {
             "center": stats([s["residual_center"] for s in samples]),
             "collider": stats([s["residual_collider"] for s in samples]),
@@ -283,6 +300,22 @@ def measure(records: list[dict[str, Any]]) -> dict[str, Any]:
             "immediate-merge drops are excluded (landing undefined)",
         ],
     }
+    if sample_limit > 0:
+        rows = []
+        for sample in samples[-min(sample_limit, MAX_SAMPLE_ROWS):]:
+            rows.append([
+                sample["residual_center"],
+                sample["actual_x"],
+                sample["type"],
+                sample["piece_r"],
+                sample["predicted_landing_y"],
+                sample["support_height_proxy"],
+                sample["fast_drop"],
+                sample["piece_count"],
+            ])
+        result["sample_fields"] = list(SAMPLE_FIELDS)
+        result["sample_rows"] = rows
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -295,12 +328,20 @@ def main(argv: list[str] | None = None) -> int:
         help="game history jsonl file(s) (default: %(default)s)",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
+    parser.add_argument(
+        "--samples",
+        type=int,
+        default=0,
+        help=f"include at most this many newest fixed numeric sample rows (0-{MAX_SAMPLE_ROWS})",
+    )
     args = parser.parse_args(argv)
+    if not 0 <= args.samples <= MAX_SAMPLE_ROWS:
+        parser.error(f"--samples must be between 0 and {MAX_SAMPLE_ROWS}")
 
     records = list(_iter_records(args.history))
-    result = measure(records)
+    result = measure(records, sample_limit=args.samples)
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
         return 0
 
     overall = result["overall"]
