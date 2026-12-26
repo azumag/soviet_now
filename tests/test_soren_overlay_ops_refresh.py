@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT))
 
 class OpsRefreshTests(unittest.TestCase):
     def setUp(self):
-        self.module = importlib.import_module("lib.soren_overlay_render")
+        with mock.patch.dict(os.environ, {"DOCICH_ROOT": str(ROOT / "tests" / "fixtures" / "docich")}):
+            self.module = importlib.import_module("lib.soren_overlay_render")
 
     def test_invalid_or_unsafe_values_fall_back_to_every_tick(self):
         for raw in ("", "abc", "-1", "nan", "inf", "-inf"):

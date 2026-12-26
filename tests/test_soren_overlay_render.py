@@ -13,6 +13,7 @@ long-lived loop safe:
 """
 
 import importlib
+import os
 import sys
 import tempfile
 import types
@@ -26,7 +27,8 @@ sys.path.insert(0, str(ROOT))
 
 class SorenOverlayRenderTests(unittest.TestCase):
     def setUp(self):
-        self.module = importlib.import_module("lib.soren_overlay_render")
+        with mock.patch.dict(os.environ, {"DOCICH_ROOT": str(ROOT / "tests" / "fixtures" / "docich")}):
+            self.module = importlib.import_module("lib.soren_overlay_render")
 
     def test_show_status_once_keeps_the_reviewed_producer_contract(self):
         calls = {}

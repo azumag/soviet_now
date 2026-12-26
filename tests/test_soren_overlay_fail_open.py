@@ -64,6 +64,7 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             "extract_decide_hash.py",
             "lib/background_priority.sh",
             "lib/overlay_text.py",
+            "lib/docich_queue_helper.py",
             "lib/overlay_dashboard_cards.py",
             "lib/viewer_chat_cache.py",
             "lib/ai_backoff_status.py",
@@ -77,6 +78,14 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        docich = self.root / "docich-canonical-fixture"
+        overlay_text = docich / "lib" / "overlay_text.py"
+        overlay_text.parent.mkdir(parents=True, exist_ok=True)
+        overlay_text.write_text(
+            "def normalize_overlay_text(value):\n"
+            "    return str(value or '').encode('utf-8', errors='replace').decode('utf-8').replace('\\x00', '\\ufffd')\n",
+            encoding="utf-8",
+        )
         # These two shell entrypoints are deliberately side-effect-free stubs.
         (self.root / "eloop_lib.sh").write_text(
             'ELOOP_LIB_DIR="$PWD"\n', encoding="utf-8"
@@ -111,6 +120,7 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             "PYTHONUTF8": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "SOREN_BACKGROUND_NICE": "0",
+            "DOCICH_ROOT": str(docich),
             "DOCICH_STATE_DIR": str(self.root / "docich-fixture"),
             "VIEWER_CHAT_MONITOR_SOURCE": str(self.root / "absent-chat-source.log"),
             "VIEWER_CHAT_MONITOR_FILE": str(self.root / "absent-chat-cache.json"),
