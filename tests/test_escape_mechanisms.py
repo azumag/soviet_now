@@ -13861,6 +13861,8 @@ class TestYouTubeChatQueue(unittest.TestCase):
                 "YOUTUBE_IGNORE_OWNER_MESSAGES": "1",
             }
         )
+        if env.get("YOUTUBE_TEST_DOCICH_ROOT"):
+            env["DOCICH_ROOT"] = env["YOUTUBE_TEST_DOCICH_ROOT"]
         return subprocess.run(
             ["bash", str(REPO_ROOT / "youtube_chat.sh"), *args],
             cwd=REPO_ROOT,

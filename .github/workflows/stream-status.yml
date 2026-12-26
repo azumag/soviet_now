@@ -95,6 +95,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      # YouTube コメントの投稿者別記憶は docich が正本 (ADR 0006)。実物で検証する。
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: azumag/docich
+          ref: main
+          path: _docich
+          persist-credentials: false
+          sparse-checkout: |
+            src/docich/comment
       - run: sudo apt-get update && sudo apt-get install --yes zsh
       - run: python3 -m unittest tests.test_stream_backend_status tests.test_direct_soak
       # status_dashboard.py はターミナル (show_status_g.sh) と配信オーバーレイ
@@ -102,7 +111,11 @@ jobs:
       # 入っておらず CI で守られていなかった。
       # test_escape_mechanisms は strategy.py / status_dashboard / bridge-comment-deadline
       # 系を広くカバーするため #779 で CI 対象化 (paths: test_escape_mechanisms.py + strategy/** + strategy_helpers/**)。
-      - run: >-
+      # DOCICH_ROOT を全体へ渡すと overlay 等の委譲先未配置テストの条件が変わるため、
+      # YouTube コメントのテストだけが使う変数で渡す。
+      - env:
+          YOUTUBE_TEST_DOCICH_ROOT: ${{ github.workspace }}/_docich
+        run: >-
           python3 -m unittest
           tests.test_status_dashboard_ab tests.test_status_dashboard_founding_rate
           tests.test_country_stage_names tests.test_score_timeline
