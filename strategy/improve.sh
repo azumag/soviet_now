@@ -1515,9 +1515,9 @@ json.dump(rs, open(rs_file, 'w'))
 					eval_age=$(( now_epoch - eval_mtime ))
 				fi
 			fi
-			wall_timeout="${IMPROVE_WALL_TIMEOUT:-3600}"
+			wall_timeout="${IMPROVE_WALL_TIMEOUT:-5400}"
 			case "$wall_timeout" in
-			''|*[!0-9]*) wall_timeout=3600 ;;
+			''|*[!0-9]*) wall_timeout=5400 ;;
 			esac
 			if [ "${prev_phase:-}" = "wildcard_parallel" ]; then
 				wall_timeout=0
