@@ -176,3 +176,31 @@ def test_mid_motion_observation_is_skipped():
     result = alr.measure([decision, after])
     assert result["overall"]["center"]["n"] == 0
     assert result["skipped"].get("observation_in_motion") == 1
+
+
+def test_sample_rows_fixed_numeric_shape_and_order():
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=1.5 + 0.368)
+    after = _record(2, [_piece(10, 1, 0.5, 1.5, r=0.25)], decision_x=-0.5, next_type=2, pred=3.0)
+    final = _record(3, [_piece(10, 1, 0.5, 1.5, r=0.25), _piece(11, 2, -0.5, 2.4, r=0.3)])
+    result = alr.measure([decision, after, final], sample_limit=1)
+    assert result["sample_fields"] == [
+        "residual", "x", "piece_type", "piece_r", "predicted_landing_y",
+        "support_height_proxy", "fast_drop", "piece_count",
+    ]
+    assert len(result["sample_rows"]) == 1
+    row = result["sample_rows"][0]
+    assert len(row) == 8
+    assert row[1] == -0.5
+    assert row[2] == 2
+    assert row[3] == 0.3
+    assert row[4] == round(3.0 - alr.UNITY_PREFAB_DEADLINE_RADII[2]["top"], 4)
+    assert row[5] == round(2.4 - alr.TYPE_RADII[2], 4)
+    assert row[6] is False
+    assert row[7] == 1
+
+
+def test_sample_rows_default_disabled():
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=1.5 + 0.368)
+    after = _record(2, [_piece(10, 1, 0.5, 1.5, r=0.25)])
+    result = alr.measure([decision, after])
+    assert "sample_rows" not in result
