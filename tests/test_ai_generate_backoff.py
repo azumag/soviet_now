@@ -616,10 +616,12 @@ class AiGenerateBackoffTests(unittest.TestCase):
                 printf '%s %s %s %s\n' "$before_failed" "$before_chain" "$after_failed" "$after_chain"
                 """
             )
+            env = os.environ.copy()
+            env["DOCICH_ROOT"] = str(DOCICH_FIXTURE_ROOT)
             result = subprocess.run(
                 ["bash", "-c", script],
                 cwd=REPO_ROOT,
-                env=os.environ.copy(),
+                env=env,
                 text=True,
                 capture_output=True,
                 check=False,

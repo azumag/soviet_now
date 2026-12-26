@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 
 unset RADIO_CODEX_TIMEOUT
 source "$ROOT/core/radio_timeout_guard.sh"
