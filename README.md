@@ -1085,7 +1085,7 @@ flowchart TD
 
 - 最大3回 fresh リトライ × 各最大6回 continue リトライ（起動不能・返り値契約違反などの構造エラー時は staging をリセットして再試行）
 - リトライ時には前回のエラーメッセージをプロンプトに含めて修正を促す
-- AI 実行タイムアウト: デフォルト1100秒（`IMPROVE_RUN_CMD_TIMEOUT_SEC` で変更可）。全体のウォールタイムアウトは2400秒（`IMPROVE_WALL_TIMEOUT`）
+- AI 実行タイムアウト: 実装は1800秒（`IMPROVE_RUN_CMD_TIMEOUT_SEC`）、分析は opencode 経路1100秒（`IMPROVE_ANALYZE_CMD_TIMEOUT_SEC`）/ DSH 経路2400秒（`IMPROVE_DSH_ANALYZE_CMD_TIMEOUT_SEC`）。全体のウォールタイムアウトは5400秒（`IMPROVE_WALL_TIMEOUT`）
 
 #### (3) validate — staging ファイルの検証
 

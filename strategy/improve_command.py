@@ -25,6 +25,163 @@ BUFFER_LIMIT = 262144
 OUTPUT_LIMIT = 8 * 1024 * 1024
 FIELD = re.compile(r'([A-Za-z_][A-Za-z0-9_.]*)=("(?:\\.|[^"\\])*"|[^\s]+)')
 RATE = re.compile(r'\brate[ _-]?limit(?:ed|ing|_error|error)?\b|\btoo many requests\b|\b429\b', re.I)
+DSH_PROTOCOL = 'dsh-0.2.2-rc.5-ndjson/v1'
+DSH_TRUNCATE_CHARS = 2000
+# One DSH event can carry a whole tool result or final text on a single line.
+DSH_LINE_LIMIT = 4 * 1024 * 1024
+USAGE_KEYS = ('inputTokens', 'outputTokens', 'cacheReadTokens')
+
+
+def load_redaction_secrets():
+    """Read the opencode-go key for redaction only; never log or persist it."""
+    secrets = []
+    env_key = os.environ.get('OPENCODE_GO_API_KEY', '')
+    if env_key:
+        secrets.append(env_key)
+    path = os.environ.get('OPENCODE_AUTH_SOURCE') or os.path.expanduser(
+        '~/.local/share/opencode/auth.json')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        entry = data.get('opencode-go')
+        if isinstance(entry, dict):
+            key = entry.get('key')
+            if isinstance(key, str) and key and key not in secrets:
+                secrets.append(key)
+    return sorted(secrets, key=len, reverse=True)
+
+
+def redact_text(text, secrets):
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, '[REDACTED]')
+    return text
+
+
+def redact_value(value, secrets):
+    """Redact every string inside a decoded event, before any truncation."""
+    if isinstance(value, str):
+        return redact_text(value, secrets)
+    if isinstance(value, list):
+        return [redact_value(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {redact_text(str(k), secrets): redact_value(v, secrets) for k, v in value.items()}
+    return value
+
+
+def truncate_value(value, limit=DSH_TRUNCATE_CHARS):
+    if isinstance(value, str):
+        if len(value) <= limit:
+            return value
+        return value[:limit] + f'...[truncated {len(value) - limit} chars]'
+    try:
+        serialized = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        serialized = str(value)
+    if len(serialized) <= limit:
+        return value
+    return serialized[:limit] + f'...[truncated {len(serialized) - limit} chars]'
+
+
+def normalize_error_code(error, reason=None):
+    raw = None
+    message = None
+    if isinstance(error, dict):
+        raw = error.get('code')
+        message = error.get('message')
+    if raw is None and isinstance(reason, dict):
+        message = reason.get('message')
+    code = ''
+    if isinstance(raw, (str, int)) and not isinstance(raw, bool):
+        code = str(raw).strip().upper().replace('-', '_')
+    if code in ('RATE_LIMITED', 'TOO_MANY_REQUESTS', '429', 'HTTP_429'):
+        code = 'RATE_LIMIT'
+    if not code and isinstance(message, str) and re.match(r'^\s*429\b', message):
+        code = 'RATE_LIMIT'
+    return code[:64]
+
+
+def _usage_candidate(event):
+    # DSH 0.2.2-rc.5 reports usage on `status` / `step_end` events only.
+    if event.get('type') != 'status' or event.get('phase') != 'step_end':
+        return None
+    value = event.get('usage')
+    return value if isinstance(value, dict) else None
+
+
+class DshEvents:
+    """Structured NDJSON processor for DSH improvement runs."""
+
+    def __init__(self, secrets):
+        self.secrets = list(secrets)
+        self.sessions = set()
+        self.final_seen = False
+        self.final_kind = None
+        self.final_error_code = None
+        self.usage = {key: 0 for key in USAGE_KEYS}
+        self.dropped_lines = 0
+
+    def note_session(self, event):
+        sid = event.get('sessionId')
+        if isinstance(sid, str) and sid and len(self.sessions) < 64:
+            self.sessions.add(sid)
+
+    def note_usage(self, event):
+        usage = _usage_candidate(event)
+        if not usage:
+            return
+        for key in USAGE_KEYS:
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                self.usage[key] += value
+
+    def note_final(self, event):
+        self.final_seen = True
+        reason = event.get('reason')
+        kind = reason.get('kind') if isinstance(reason, dict) else None
+        self.final_kind = str(kind) if kind is not None else None
+        if isinstance(reason, dict) and reason.get('kind') == 'error':
+            self.final_error_code = normalize_error_code(reason.get('error'), reason)
+        else:
+            self.final_error_code = None
+
+    def process_stdout_line(self, raw_bytes):
+        """Return (stdout_text, detected_reason)."""
+        text = raw_bytes.decode('utf-8', errors='replace').rstrip('\r')
+        try:
+            event = json.loads(text)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            return redact_text(text, self.secrets) + '\n', None
+        self.note_session(event)
+        self.note_usage(event)
+        etype = event.get('type')
+        detected = None
+        if etype == 'final':
+            self.note_final(event)
+            if self.final_kind != 'completed' and self.final_error_code == 'RATE_LIMIT':
+                detected = 'rate_limited'
+        if etype == 'thinking':
+            return None, detected
+        # Redact first: truncating first could cut a key and leave its prefix.
+        out = redact_value(event, self.secrets)
+        if etype == 'tool_call' and 'input' in out:
+            out['input'] = truncate_value(out['input'])
+        elif etype == 'tool_result' and 'result' in out:
+            out['result'] = truncate_value(out['result'])
+        try:
+            serialized = json.dumps(out, ensure_ascii=False, separators=(',', ':'))
+        except (TypeError, ValueError):
+            serialized = redact_text(text, self.secrets)
+        return redact_text(serialized, self.secrets) + '\n', detected
+
+    def process_stderr_line(self, raw_bytes):
+        text = raw_bytes.decode('utf-8', errors='replace').rstrip('\r')
+        return redact_text(text, self.secrets) + '\n'
 
 
 def monotonic():
@@ -146,14 +303,53 @@ def stop_owned(proc):
     except subprocess.TimeoutExpired: pass
 
 
+def classify_dsh(exit_rc, dsh):
+    if not dsh.final_seen:
+        if exit_rc == 0:
+            return 1, 'dsh_final_missing'
+        return exit_rc, 'cli_failure'
+    if dsh.final_kind == 'completed':
+        if exit_rc == 0:
+            return 0, 'completed'
+        return exit_rc, 'cli_failure'
+    if dsh.final_error_code == 'RATE_LIMIT':
+        return RATE_LIMITED, 'rate_limited'
+    if exit_rc == 0:
+        return 1, 'not_completed'
+    return exit_rc, 'not_completed'
+
+
 def execute(args):
     start = monotonic()
     job = finite_deadline(args.job_deadline)
     stage = finite_deadline(args.stage_deadline)
     call = start + positive(args.timeout)
     parser = NativeEvents(os.getcwd(), args.model)
+    dsh = DshEvents(load_redaction_secrets()) if args.dsh_events else None
     proc = None; interrupted = [0]; rc = 1; reason = 'cli_failure'
-    prior = {}; selector = selectors.DefaultSelector(); buffers = {}; discarded = {}; output = 0
+    prior = {}; selector = selectors.DefaultSelector(); buffers = {}; discarded = {}; output = 0; err_output = 0
+
+    def emit_out(data):
+        nonlocal output
+        if output < OUTPUT_LIMIT:
+            part = data[:OUTPUT_LIMIT-output]
+            try: os.write(sys.stdout.fileno(), part)
+            except BrokenPipeError: pass
+            output += len(part)
+
+    def emit_err(text):
+        nonlocal err_output
+        if err_output >= OUTPUT_LIMIT: return
+        err_output += len(text)
+        try:
+            sys.stderr.write(text); sys.stderr.flush()
+        except Exception:
+            pass
+
+    def drop_marker(channel):
+        dsh.dropped_lines += 1
+        emit_out(f'[IMPROVE_GUARD] line_dropped channel={channel} reason=oversize\n'.encode())
+
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
             prior[sig] = signal.signal(sig, lambda signum, frame: interrupted.__setitem__(0, signum))
@@ -169,10 +365,11 @@ def execute(args):
                 os.set_blocking(stream.fileno(), False)
                 selector.register(stream, selectors.EVENT_READ, channel)
                 buffers[channel] = b''; discarded[channel] = False
+            ended_rc = None; terminal_locked = False
             while True:
                 now = monotonic()
                 if interrupted[0]:
-                    rc = 128+interrupted[0]; reason = 'interrupted'; break
+                    rc = 128+interrupted[0]; reason = 'interrupted'; terminal_locked = True; break
                 if remaining(call, job, stage, now=now) <= 0:
                     if job is not None and now >= job:
                         rc = DEADLINE; reason = 'job_deadline_exhausted'
@@ -180,13 +377,49 @@ def execute(args):
                         rc = DEADLINE; reason = 'stage_deadline_exhausted'
                     else:
                         rc = 124; reason = 'call_timeout'
-                    break
+                    terminal_locked = True; break
                 detected = None
                 for key, _ in selector.select(timeout=min(.05, remaining(call, job, stage))):
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     channel = key.data
                     if not chunk:
+                        if dsh is not None:
+                            if discarded[channel]:
+                                drop_marker(channel); discarded[channel] = False; buffers[channel] = b''
+                            elif buffers[channel]:
+                                raw = buffers[channel]; buffers[channel] = b''
+                                if channel == 'stdout':
+                                    out_text, found = dsh.process_stdout_line(raw)
+                                    if out_text: emit_out(out_text.encode('utf-8'))
+                                    if found: detected = found
+                                else:
+                                    emit_err(dsh.process_stderr_line(raw))
                         selector.unregister(key.fileobj); continue
+                    if dsh is not None:
+                        if discarded[channel]:
+                            idx = chunk.find(b'\n')
+                            if idx == -1: continue
+                            drop_marker(channel); discarded[channel] = False
+                            chunk = chunk[idx+1:]
+                            if not chunk: continue
+                        combined = buffers[channel] + chunk
+                        while True:
+                            idx = combined.find(b'\n')
+                            if idx == -1: break
+                            raw = combined[:idx]; combined = combined[idx+1:]
+                            if len(raw) > DSH_LINE_LIMIT:
+                                drop_marker(channel); continue
+                            if channel == 'stdout':
+                                out_text, found = dsh.process_stdout_line(raw)
+                                if out_text: emit_out(out_text.encode('utf-8'))
+                                if found: detected = found
+                            else:
+                                emit_err(dsh.process_stderr_line(raw))
+                        if len(combined) > DSH_LINE_LIMIT:
+                            buffers[channel] = b''; discarded[channel] = True
+                        else:
+                            buffers[channel] = combined
+                        continue
                     # Preserve generated output. Native diagnostics are metadata only;
                     # do not copy error bodies, request URLs, headers or prompts.
                     if channel == 'stdout' and output < OUTPUT_LIMIT:
@@ -206,14 +439,19 @@ def execute(args):
                     if len(buffers[channel]) > BUFFER_LIMIT:
                         buffers[channel] = b''; discarded[channel] = True
                 if detected:
-                    rc = RATE_LIMITED; reason = detected; break
+                    rc = RATE_LIMITED; reason = detected; terminal_locked = True; break
                 ended = proc.poll()
                 if ended is not None and not selector.get_map():
                     # A file written late must not turn a deadline into success.
                     if remaining(call, job, stage) <= 0: continue
+                    if dsh is not None:
+                        ended_rc = ended if ended >= 0 else 128-ended
+                        break
                     rc = ended if ended >= 0 else 128-ended
                     reason = 'completed' if rc == 0 else 'cli_failure'
                     break
+            if dsh is not None and ended_rc is not None and not terminal_locked:
+                rc, reason = classify_dsh(ended_rc, dsh)
     finally:
         if proc is not None:
             stop_owned(proc)
@@ -221,7 +459,7 @@ def execute(args):
             if proc.stderr: proc.stderr.close()
         selector.close()
         for sig, handler in prior.items(): signal.signal(sig, handler)
-        write_receipt(args.receipt, {
+        receipt = {
             'schema': 'improve-command/v1', 'reason': reason, 'exit_code': rc,
             'model': args.model, 'pid': proc.pid if proc else None,
             'elapsed_seconds': round(monotonic()-start, 4),
@@ -231,7 +469,14 @@ def execute(args):
             'initial_stage_remaining': None if stage is None else max(0, round(stage-start, 4)),
             'native_protocol': 'opencode-1.18.27-logfmt/v1' if args.opencode_events else None,
             'session_bindings': len(parser.sessions),
-        })
+        }
+        if dsh is not None:
+            receipt['native_protocol'] = DSH_PROTOCOL
+            receipt['session_bindings'] = len(dsh.sessions)
+            receipt['error_code'] = dsh.final_error_code
+            receipt['usage'] = dict(dsh.usage)
+            receipt['dropped_lines'] = dsh.dropped_lines
+        write_receipt(args.receipt, receipt)
         print(f'\n[IMPROVE_GUARD] reason={reason} rc={rc}', file=sys.stderr)
     return rc
 
@@ -245,7 +490,7 @@ def main():
     run=sub.add_parser('run');run.add_argument('--timeout',required=True);run.add_argument('--receipt',required=True)
     run.add_argument('--model',required=True);run.add_argument('--job-deadline');run.add_argument('--stage-deadline')
     run.add_argument('--label',default='');run.add_argument('--primary-limit',default='1')
-    run.add_argument('--opencode-events',action='store_true');run.add_argument('command',nargs=argparse.REMAINDER)
+    _events=run.add_mutually_exclusive_group();_events.add_argument('--opencode-events',action='store_true');_events.add_argument('--dsh-events',action='store_true');run.add_argument('command',nargs=argparse.REMAINDER)
     args=ap.parse_args()
     try:
         if args.action=='deadline': print(monotonic()+positive(args.seconds));return 0

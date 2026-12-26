@@ -57,3 +57,64 @@ fake CLIと実process/時計で、session/model取り違え、本文偽装、dea
 CIでは実AI/APIを呼ばない。helper→ai.sh→workerの依存を全て揃えてから使用する。
 本番の独自差分をmain全体で上書きせず、source SHA/各preimage hashをレビューして限定反映する。
 配信service/soren_loopの再起動、shadow解除、既存pause解除は必要ない。
+
+
+## DSH ハーネス（改善エージェント）
+
+改善ループのコーディングエージェントは opencode CLI から DSH CLI へ切り替わる。
+モデルチェーン (`MODEL_IMPROVE_PEAK_LIST` / `MODEL_IMPROVE_LIST` と `_get_improve_agents`) は
+従来のまま。ラジオ・コメント等の `lib/ai_generate.sh` は対象外。
+
+- 起動経路: `strategy/improve_dsh.py` が node / `bin.js` を解決し、モデルごとの専用
+  `DSH_HOME` (既定 `~/.local/state/soren-improve-dsh/<model>`、0700) へ headless profile patch を原子的に書く。
+  opencode-go の鍵は `~/.local/share/opencode/auth.json` (`OPENCODE_AUTH_SOURCE` で上書き可) の
+  `["opencode-go"]["key"]` から読み、子プロセスの env にだけ渡す。argv・ファイル・ログには出さない。
+  別サービスの `~/.dsh` / `~/dsh-web` の home と cli は使わない（node バイナリの利用だけ可）。
+- モデル対応: `opencode-go:deepseek-v4.1-flash` → `opencode-go` / `deepseek-v4.1-flash`、
+  `opencode-go:muse-ember-1.1` → `opencode-go-new-responses` / `muse-ember-1.1`。
+  それ以外 (例: `opencode-go:subq-savant-free`) や node/DSH/auth 不足は従来の opencode 経路へ
+  退避し、理由を log と cmd log に残す。
+- 判定 (`strategy/improve_command.py --dsh-events`): DSH の NDJSON のうち構造化された `final`
+  だけで判定する。`RATE_LIMIT` は rc=79 / `rate_limited`。`final` 欠落で exit 0 や非 completed で
+  exit 0 は失敗。tool 出力や text 内の "429" / 偽 final では判定しない。receipt に
+  `native_protocol=dsh-0.2.2-rc.5-ndjson/v1`、session_bindings、正規化 error code、usage 合計
+  (input/output/cacheRead) を記録する。ログは thinking を除き、tool_call/tool_result を約2000文字に
+  切り詰め、鍵文字列を伏字にする（行単位処理、上限超過行は印だけ）。
+- 時間予算: `IMPROVE_WALL_TIMEOUT` の既定は 5400 秒（分析期限は半分の 2700 秒）。
+  DSH 経路の分析のみ `IMPROVE_DSH_ANALYZE_CMD_TIMEOUT_SEC`（既定 2400 秒）を使い、
+  本番 `.env` の `IMPROVE_ANALYZE_CMD_TIMEOUT_SEC=1100` は opencode 経路のまま維持する。
+  `monitor_improve_runtime.sh` の `LONG_SEC`、`strategy/improve.sh` の wall timeout 回収、
+  `generate_improve_overlay.sh` の表示上限も 5400 に整合済み。
+
+### 導入
+
+```bash
+# lock 固定で npm ci (--ignore-scripts --omit=dev --no-audit --no-fund) を
+# 同じ親ディレクトリの一時先へ実行し、--version 確認後に切り替える。
+# 空き容量 2.5GB 未満は拒否、失敗時は旧版を残す。
+tools/install_improve_dsh.sh
+# 既定の導入先: ~/.local/share/soren-improve-dsh
+# 利用可否の確認 (理由は秘密なしの一語):
+python3 strategy/improve_dsh.py check --model opencode-go/deepseek-v4.1-flash
+```
+
+### 切り戻し（緊急停止）
+
+`.env` に `IMPROVE_AGENT_HARNESS=opencode` を設定すると、managed improvement の
+`opencode-go` 呼び出しは即時に従来の opencode 経路へ戻る（`DSH_FALLBACK reason=harness_disabled` を
+log と cmd log に記録）。未対応モデルや DSH 不備でも自動的に opencode へ退避する。
+設定の hot-reload 対象に含まれるが、改善 worker の完全再起動が必要な場合は
+`soviet_now/AGENTS.md` の `config.sh` 既定値変更手順に従う。
+
+## 分析データセットと実手変化率レポート
+
+- `tools/build_improve_dataset.py` がサンドボックス作成前にホスト側で
+  `tmp/improve_dataset/{turns.csv,games.csv,ab_experiments.csv,README.md}` を生成する
+  （読み取り専用入力、壊れた行は数えて飛ばす、ファイル数・サイズ・ターン数に上限）。
+  生成失敗は警告のみで改善サイクルを止めない。
+- `tools/check_shadow_diff_gate.py --report FILE` は隔離ワーカーから decide 直後の x と最終 x を
+  受け取り、有効ターン数、最終手変化率、decide 段階変化率、masked 率、各腕の安全弁上書き率を
+  全体・終盤10ターン・`max_y>=2.0` 帯で JSON 出力する。変化ターン例は最大50件。
+  `--report` 未指定時の出力・終了コード・性能は変えない。
+- サンドボックスには `tmp/improve_tools.md`（絶対パス入りの実手変化率コマンド）と
+  `tmp/improve_dataset/` を渡し、分析・実装・レビューの各プロンプトから参照する。

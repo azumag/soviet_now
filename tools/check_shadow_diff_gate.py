@@ -154,6 +154,7 @@ def _load_shapes(repo_root: str) -> dict:
 def _sample_rows_evenly(history_files: list[str], limit: int) -> list[dict]:
     """全 history_files から先頭偏りなく最大 limit ターン候補を均等サンプリングする。"""
     raw_rows: list[dict] = []
+    max_turns: dict[str, int] = {}
     for path in history_files:
         try:
             with open(path, encoding="utf-8", errors="ignore") as fh:
@@ -175,9 +176,22 @@ def _sample_rows_evenly(history_files: list[str], limit: int) -> list[dict]:
                     pieces = snapshot.get("pieces") or []
                     if not ntype or not pieces:
                         continue
+                    try:
+                        turn_no = int(row.get("turn"))
+                    except (TypeError, ValueError):
+                        turn_no = None
+                    if turn_no is not None:
+                        max_turns[path] = max(max_turns.get(path, turn_no), turn_no)
+                    row["_source_file"] = os.path.basename(path)
+                    row["_turn"] = turn_no
+                    row["_history_path"] = path
                     raw_rows.append(row)
         except Exception:
             continue
+    for row in raw_rows:
+        turn_no = row.get("_turn")
+        max_turn = max_turns.get(row.get("_history_path", ""), None)
+        row["_turns_to_end"] = (max_turn - turn_no) if (turn_no is not None and max_turn is not None) else None
     if limit <= 0 or len(raw_rows) <= limit:
         return raw_rows
     step = len(raw_rows) / float(limit)
@@ -211,7 +225,19 @@ def _parse_turn(row: dict, shapes: dict, type_radii: dict, sr) -> dict | None:
         return None
     if not isinstance(analysis, dict) or not analysis.get("results"):
         return None
-    return {"gs": gs, "analysis": analysis}
+    max_y_val = row.get("max_y")
+    try:
+        max_y_num = float(max_y_val)
+    except (TypeError, ValueError):
+        max_y_num = max((float(p.get("y", -5.0) or -5.0) for p in pieces), default=-5.0)
+    return {
+        "gs": gs,
+        "analysis": analysis,
+        "file": row.get("_source_file") or "",
+        "turn": row.get("_turn"),
+        "turns_to_end": row.get("_turns_to_end"),
+        "max_y": max_y_num,
+    }
 
 
 def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> list[dict]:
@@ -253,11 +279,13 @@ def _precompute_turns(repo_root: str, history_files: list[str], limit: int) -> l
     return turns
 
 
-def _run_chain(mod, gs: dict, analysis: dict, sr) -> dict:
+def _run_chain(mod, gs: dict, analysis: dict, sr, capture: dict | None = None) -> dict:
     decision = mod.decide(gs, analysis)
     if not isinstance(decision, dict) or "x" not in decision:
         decision = {"x": 0.0, "reason": "invalid decide() return"}
     decision["x"] = max(sr.GAME_X_MIN, min(sr.GAME_X_MAX, float(decision["x"])))
+    if capture is not None:
+        capture["decide_x"] = float(decision["x"])
     decision = sr.enforce_deadline_safety(decision, analysis, gs, mod)
     decision = sr.apply_strategy_final_decision(mod, decision, analysis, gs)
     decision["x"] = max(sr.GAME_X_MIN, min(sr.GAME_X_MAX, float(decision["x"])))
@@ -296,11 +324,15 @@ def _eval_arm(args) -> int:
         mod = _load_strategy_module(strategy_path)
 
         xs: list[float] = []
+        decide_xs: list[float] = []
         for item in turns:
             gs = item["gs"]
             analysis = item["analysis"]
-            xs.append(float(_run_chain(mod, gs, analysis, sr)["x"]))
-        payload = {"n": len(xs), "xs": xs}
+            capture: dict = {}
+            final_decision = _run_chain(mod, gs, analysis, sr, capture)
+            xs.append(float(final_decision["x"]))
+            decide_xs.append(float(capture["decide_x"]))
+        payload = {"n": len(xs), "xs": xs, "decide_xs": decide_xs}
         with open(out_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
         return 0
@@ -480,6 +512,163 @@ def _run_arm_isolated(
             shutil.rmtree(root, ignore_errors=True)
 
 
+def _rate(part: int, total: int) -> float:
+    return round(part / total, 6) if total else 0.0
+
+
+def _summarize_band(indices, xs_root, xs_cand, decide_root, decide_cand, eps):
+    total = len(indices)
+    final_changed = 0
+    decide_changed = 0
+    masked = 0
+    root_override = 0
+    cand_override = 0
+    for i in indices:
+        final_diff = abs(xs_cand[i] - xs_root[i]) > eps
+        decide_diff = abs(decide_cand[i] - decide_root[i]) > eps
+        if final_diff:
+            final_changed += 1
+        if decide_diff:
+            decide_changed += 1
+            if not final_diff:
+                masked += 1
+        if abs(xs_root[i] - decide_root[i]) > eps:
+            root_override += 1
+        if abs(xs_cand[i] - decide_cand[i]) > eps:
+            cand_override += 1
+    return {
+        "n": total,
+        "final_changed": final_changed,
+        "final_rate": _rate(final_changed, total),
+        "decide_changed": decide_changed,
+        "decide_rate": _rate(decide_changed, total),
+        "masked_count": masked,
+        "masked_rate": _rate(masked, total),
+        "masked_share_of_decide_changes": _rate(masked, decide_changed),
+        "root_override_count": root_override,
+        "root_override_rate": _rate(root_override, total),
+        "cand_override_count": cand_override,
+        "cand_override_rate": _rate(cand_override, total),
+    }
+
+
+def _empty_bands():
+    return {
+        "all": _summarize_band([], [], [], [], [], 0.0),
+        "last10": _summarize_band([], [], [], [], [], 0.0),
+        "max_y_ge_2": _summarize_band([], [], [], [], [], 0.0),
+    }
+
+
+def _report_payload(status, args, n, xs_root, xs_cand, decide_root, decide_cand, turns, extra=None):
+    eps = args.delta_eps
+    bands = _empty_bands()
+    have_arrays = (
+        n > 0
+        and len(xs_root) == n and len(xs_cand) == n
+        and len(decide_root) == n and len(decide_cand) == n
+    )
+    if have_arrays:
+        all_idx = list(range(n))
+        last10_idx = [
+            i for i in all_idx
+            if isinstance(turns[i].get("turns_to_end"), (int, float))
+            and int(turns[i]["turns_to_end"]) < 10
+        ]
+        high_idx = []
+        for i in all_idx:
+            try:
+                max_y = float(turns[i].get("max_y"))
+            except (TypeError, ValueError):
+                continue
+            if max_y >= 2.0:
+                high_idx.append(i)
+        bands = {
+            "all": _summarize_band(all_idx, xs_root, xs_cand, decide_root, decide_cand, eps),
+            "last10": _summarize_band(last10_idx, xs_root, xs_cand, decide_root, decide_cand, eps),
+            "max_y_ge_2": _summarize_band(high_idx, xs_root, xs_cand, decide_root, decide_cand, eps),
+        }
+    all_band = bands["all"]
+    examples = []
+    for i in (range(n) if have_arrays else []):
+        if abs(xs_cand[i] - xs_root[i]) <= eps:
+            continue
+        root_over = abs(xs_root[i] - decide_root[i]) > eps
+        cand_over = abs(xs_cand[i] - decide_cand[i]) > eps
+        turn_info = turns[i] if i < len(turns) else {}
+        examples.append({
+            "file": turn_info.get("file") or "",
+            "turn": turn_info.get("turn"),
+            "root_x": round(xs_root[i], 6),
+            "cand_x": round(xs_cand[i], 6),
+            "root_decide_x": round(decide_root[i], 6),
+            "cand_decide_x": round(decide_cand[i], 6),
+            "root_overridden": root_over,
+            "cand_overridden": cand_over,
+            "overridden": root_over or cand_over,
+        })
+        if len(examples) >= 50:
+            break
+    report = {
+        "schema": "shadow-diff-report/v1",
+        "status": status,
+        "n": n,
+        "min_turns": args.min_turns,
+        "delta_eps": args.delta_eps,
+        "min_diff_ratio": args.min_diff_ratio,
+        "final": {
+            "changed": all_band["final_changed"],
+            "rate": all_band["final_rate"],
+        },
+        "decide": {
+            "changed": all_band["decide_changed"],
+            "rate": all_band["decide_rate"],
+        },
+        "masked": {
+            "count": all_band["masked_count"],
+            "rate": all_band["masked_rate"],
+            "share_of_decide_changes": all_band["masked_share_of_decide_changes"],
+        },
+        "safety_override": {
+            "root": {
+                "count": all_band["root_override_count"],
+                "rate": all_band["root_override_rate"],
+            },
+            "cand": {
+                "count": all_band["cand_override_count"],
+                "rate": all_band["cand_override_rate"],
+            },
+        },
+        "bands": bands,
+        "examples": examples,
+    }
+    if extra:
+        report.update(extra)
+    return report
+
+
+def _write_report(path: str, data: dict) -> None:
+    if os.path.islink(path):
+        raise ValueError("report must not be a symlink")
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True, mode=0o700)
+    fd, temp = tempfile.mkstemp(prefix=".shadow-report-", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", default=_default_repo_root())
@@ -493,11 +682,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--delta-eps", type=float, default=1e-4)
     parser.add_argument("--fallback-dir", default="game_history")
     parser.add_argument("--history-file", action="append", default=[])
+    parser.add_argument("--report", default=None)
     parser.add_argument("history_files", nargs="*")
     parser.add_argument("--_eval-arm", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--_eval-input", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--_eval-out", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.report and not args._eval_arm:
+        # A failed run must not leave the previous measurement behind.
+        try:
+            os.unlink(args.report)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"shadow diff gate report 削除失敗: {type(exc).__name__}", file=sys.stderr)
+            return EXIT_HARNESS_ERROR
 
     if args._eval_arm:
         return _eval_arm(args)
@@ -524,6 +723,13 @@ def main(argv: list[str] | None = None) -> int:
 
     n = len(turns)
     if n < args.min_turns:
+        if args.report:
+            try:
+                _write_report(args.report, _report_payload(
+                    "skipped_insufficient_turns", args, n, [], [], [], [], turns))
+            except Exception as exc:
+                print(f"shadow diff gate report 書き込み失敗: {type(exc).__name__}: {exc}", file=sys.stderr)
+                return EXIT_HARNESS_ERROR
         print(
             json.dumps(
                 {
@@ -594,7 +800,30 @@ def main(argv: list[str] | None = None) -> int:
         if abs(xc - xr) > args.delta_eps:
             changed += 1
     ratio = changed / n if n else 0.0
+    decide_root = decide_cand = None
+    if args.report:
+        decide_root = [float(v) for v in (root_data.get("decide_xs") or [])]
+        decide_cand = [float(v) for v in (cand_data.get("decide_xs") or [])]
+        if len(decide_root) != n:
+            decide_root = list(xs_root)
+        if len(decide_cand) != n:
+            decide_cand = list(xs_cand)
+
+    def save_report(status):
+        if not args.report:
+            return True
+        try:
+            _write_report(args.report, _report_payload(
+                status, args, n, xs_root, xs_cand, decide_root, decide_cand, turns,
+                extra={"changed": changed, "ratio": round(ratio, 6)}))
+        except Exception as exc:
+            print(f"shadow diff gate report 書き込み失敗: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return False
+        return True
+
     if ratio < args.min_diff_ratio:
+        if not save_report("diff_too_low"):
+            return EXIT_HARNESS_ERROR
         print(
             "実手変化率ゲート不合格: "
             f"changed/n={changed}/{n} ({ratio * 100.0:.2f}%) が要求下限 "
@@ -603,6 +832,8 @@ def main(argv: list[str] | None = None) -> int:
             "マスクされない中盤〜終盤の実戦頻出局面で、実際に着手が変わる変更を実装してください。"
         )
         return EXIT_DIFF_TOO_LOW
+    if not save_report("ok"):
+        return EXIT_HARNESS_ERROR
     print(
         f"status=ok changed={changed} n={n} ratio={ratio:.6f} "
         f"min_diff_ratio={args.min_diff_ratio}"

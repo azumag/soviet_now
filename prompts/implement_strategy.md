@@ -6,8 +6,9 @@
 1. `tmp/analysis_result.md` を読む（分析結果。この方針から逸脱してはいけない）
 2. `strategy.py.staging` を読む（実装対象）
 3. 分析の `## Implementation Plan` セクションに従って実装する
+4. 確認が必要な局面は `tmp/improve_dataset/turns.csv` / `games.csv` / `ab_experiments.csv` を読み取り専用スクリプトで集計し、元の JSONL は必要な局面だけ読む（履歴 JSONL の丸読みはしない）
 
-`tmp/batch_summary.txt` は分析フェーズ向けにホスト側で既に生成済みである。実装AIは sandbox 内で README/Makefile/*.sh や追加の batch 実行コマンドを探索し続けないこと。実装後は `strategy.py.staging` と `strategy_helpers/` の変更を最小に保ち、後段の静的検証と Stage 3 review に渡す。
+`tmp/batch_summary.txt` は分析フェーズ向けにホスト側で既に生成済みである。実装AIは sandbox 内で README/Makefile/*.sh や追加の batch 実行コマンドを探索し続けないこと。ただしゲーム実行・配信・ホスト側の操作はしない範囲で、`tmp/improve_tools.md` の道具と `tmp/improve_dataset/` の読み取り専用集計スクリプトは積極的に使う（集計スクリプトは標準入力か `tmp/` に置く。新規トップレベル .py は検査で弾かれる）。実装後は `strategy.py.staging` と `strategy_helpers/` の変更を最小に保ち、後段の静的検証と Stage 3 review に渡す。
 
 **分析の方針から逸脱しない。分析AIが選択した仮説をそのまま実装すること。**
 独自の判断で別の仮説を採用したり、分析で棄却された仮説を実装してはいけない。
@@ -63,6 +64,12 @@
 - 分析の方針が不明確なら `analysis_result.md` に書かれた最もシンプルな解釈を採用する
 - 複数の実装方法があるなら、より小さく・既存ロジックへの影響が少ない方を選ぶ
 
+## 実装後の必須測定（実手変化率・masked）
+- 編集後に `tmp/improve_tools.md` の `check_shadow_diff_gate.py` コマンドを実行する。`--root-helpers` と `--cand-helpers` は必ず両方渡す（省略すると `No module named 'strategy_helpers.reason_tags'` になる）。
+- `--report` が出力する `tmp/shadow_diff_report.json` で `final.rate`（最終手の変化率）、`masked.rate`（decide では変わったが最終手は同じ率）、`safety_override`（各腕の安全弁上書き率）、`bands`（all / last10 / max_y_ge_2）、`examples` を確認する。
+- 最終手の変化率が最低基準（既定 0.5%）未満、または masked 率が大半（decide の変化の過半が最終手で消える）なら、安全弁に上書きされる局面を避ける方向へ自分で直してから終える。極狭セレクタや `strategy_runner.py` の deadline safety override / 手前の early return にマスクされる変更のまま終えない。
+- 集計スクリプトは標準入力か `tmp/` 配下に置く。新規トップレベル .py は検査で弾かれる。
+
 ## 変更設計ルール
 - `analysis["results"]`, `analysis["reactor"]`, `analysis["deadline"]`, `next/nextNext`, `pieces` の未活用情報を優先活用
 - 特に `deadline_y`, `top_edge_y`, `deadline_margin`, `danger_piece_count`, `min_redline_time`, `crosses_deadline`, `danger_merge_available`, `danger_direct_merge_available` を読むこと
@@ -96,3 +103,4 @@
 - 変更履歴内に `refs:` 行を1行入れ、参照した主要ファイル名を列挙する（analysis_result.md を必ず含める）
 - コードにはなぜそうするに至ったかコメントを記載する
 - `Edit` が2回連続で失敗したら、`strategy.py.staging` の該当箇所だけを狭い範囲で再読込し、より小さい patch へ分割してやり直す
+- 編集後に `tmp/improve_tools.md` の実手変化率コマンドを実行し、変化率・masked 率・安全弁上書き率を測る。最低基準未満や masked が大半なら自分で直してから終える
