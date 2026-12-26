@@ -8,6 +8,8 @@ on:
       - 'tests/test_redacted_diag*'
       - 'tests/fixtures/redacted_diag_*.py'
       - 'tests/fixtures/docich/lib/redacted_diag_*.py'
+      - 'tests/fixtures/docich/diagnostics_runner.sh'
+      - 'tests/test_diagnostics_runner_delegation.sh'
       - '.github/workflows/redacted-diagnostics.yml'
   push:
     branches: [main]
@@ -17,6 +19,8 @@ on:
       - 'tests/test_redacted_diag*'
       - 'tests/fixtures/redacted_diag_*.py'
       - 'tests/fixtures/docich/lib/redacted_diag_*.py'
+      - 'tests/fixtures/docich/diagnostics_runner.sh'
+      - 'tests/test_diagnostics_runner_delegation.sh'
       - '.github/workflows/redacted-diagnostics.yml'
 
 permissions:
@@ -41,3 +45,4 @@ jobs:
           tests.test_redacted_diag_spool_gc
           tests.test_redacted_diag_report_schema
       - run: bash tests/test_redacted_diag_collector_broker.sh
+      - run: bash tests/test_diagnostics_runner_delegation.sh
