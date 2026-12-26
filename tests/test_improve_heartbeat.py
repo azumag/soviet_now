@@ -38,6 +38,35 @@ class HeartbeatLifecycle(unittest.TestCase):
                     pass
                 parent.wait(timeout=3)
 
+    def test_chat_ingest_heartbeats_exit_with_their_worker(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ('kick_worker', 'youtube_worker'):
+            with self.subTest(worker=name), tempfile.TemporaryDirectory() as directory:
+                source = (root / 'workers' / f'{name}.sh').read_text()
+                head, tail = source.split('WORKER_PID_HEARTBEAT_INTERVAL', 1)
+                block = head[head.rindex('\n(\n'):] + 'WORKER_PID_HEARTBEAT_INTERVAL' + tail.split('\n) &\n', 1)[0] + '\n) &\n'
+                path = Path(directory) / 'pid'
+                script = 'docich_poll_sleep() { sleep "$1"; }\n' + block + 'wait\n'
+                env = dict(os.environ, PID_FILE=str(path), WORKER_PID_HEARTBEAT_INTERVAL='0.05')
+                parent = subprocess.Popen(['bash', '-c', script], env=env, start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 3
+                    while not (path.exists() and path.read_text().strip()) and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertEqual(path.read_text().strip(), str(parent.pid))
+                    parent.kill()
+                    parent.wait(timeout=3)
+                    time.sleep(.5)
+                    after = path.stat().st_mtime_ns
+                    time.sleep(.5)
+                    self.assertEqual(path.stat().st_mtime_ns, after, 'orphan outlived its worker')
+                finally:
+                    try:
+                        os.killpg(parent.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    parent.wait(timeout=3)
+
     def test_daemon_direct_log_lines_include_date(self):
         source = (Path(__file__).resolve().parents[1] / 'improve_daemon.sh').read_text()
         self.assertIn("_improve_daemon_log() {", source)
