@@ -756,26 +756,30 @@ _send() {
     token="${token#oauth:}"
     msg=$(printf '%s' "$msg" | tr '\r\n' ' ' | tr -d '\000')
     [ -n "$msg" ] || return 1
-    msg=$(python3 - <<'PY' "$msg"
+    # 1行目=Helix API 用、2行目=IRC 予備経路用 (本文の改行は上で除去済み)。
+    # Helix の上限は 500 文字。バイト数で切ると日本語が約 145 字で途切れる。
+    # IRC は上限が仕様に無いため、従来の 430 バイトを維持する。
+    local trimmed api_msg
+    trimmed=$(python3 - <<'PY' "$msg"
 import sys
-msg = sys.argv[1]
-limit = 430
-data = msg.encode("utf-8")
-if len(data) <= limit:
-    print(msg, end="")
-    raise SystemExit
-trim = data[:limit - 3]
-while True:
-    try:
-        out = trim.decode("utf-8")
-        break
-    except UnicodeDecodeError:
-        trim = trim[:-1]
-print(out.rstrip() + "...", end="")
-PY
-)
 
-    if _send_api "$msg"; then
+def trim(text, limit, encoding, unit):
+    data = text.encode(encoding, "ignore")
+    if len(data) <= limit * unit:
+        return data.decode(encoding, "ignore")
+    head = data[:(limit - 3) * unit].decode(encoding, "ignore")
+    return head.rstrip() + "..."
+
+msg = sys.argv[1]
+# 絵文字の数え方が仕様に無いので、多く数える UTF-16 単位で 500 に収める。
+print(trim(msg, 500, "utf-16-le", 2))
+print(trim(msg, 430, "utf-8", 1))
+PY
+) || return 1
+    api_msg="${trimmed%%$'\n'*}"
+    msg="${trimmed#*$'\n'}"
+
+    if _send_api "$api_msg"; then
         return 0
     fi
     local api_rc=$?

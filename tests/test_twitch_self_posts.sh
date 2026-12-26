@@ -76,4 +76,40 @@ fi
 grep -Fq 'self,trusted-card' "$DAEMON" && ok "trusted-card keeps self flag" || not_ok "trusted-card keeps self flag"
 grep -Fq 'self,trusted-prediction' "$DAEMON" && ok "trusted-prediction keeps self flag" || not_ok "trusted-prediction keeps self flag"
 
+# 送信本文: Helix へは 500 文字まで渡す。430 バイトで切ると、アンケート結果が
+# 日本語 145 字ほどで「...」になり、それを拾う読み上げにも末尾が届かない。
+SEND_DIR=$(mktemp -d "${TMPDIR:-/tmp}/twitch_send_test.XXXXXXXX")
+run_send() { # $1=本文 $2=_send_api の戻り値
+  : >"$SEND_DIR/api"; : >"$SEND_DIR/irc"
+  (
+    eval "$(sed -n '/^_send()/,/^}/p' "$SRC")"
+    _send_api() { printf '%s' "$1" >"$SEND_DIR/api"; return "$API_RC"; }
+    sleep() { :; }
+    nc() { cat >"$SEND_DIR/irc"; printf ':tmi.twitch.tv 001 dociai :Welcome, GLHF!\r\n'; }
+    API_RC="$2" TWITCH_BOT_TOKEN=synthetic-token TWITCH_CHANNEL=testchannel
+    _send "$1"
+  ) >/dev/null 2>&1
+}
+poll='アンケート結果：「五カ年計画で配給される晩ごはん、どれを選ぶのが豊かですか。」黒パンと水、平等なら全部おいしい0票、自由経済の寿司、値段は国家が統制1票、工場食堂の定食、全員分が計画達成1票、西側のハンバーガー、味だけ輸入0票。統制された寿司と計画達成の定食に分かれるなんて、自由も計画も結局はお腹への配給ですね。'
+run_send "$poll" 0
+[ "$(cat "$SEND_DIR/api")" = "$poll" ] \
+  && ok "long Japanese poll result reaches Helix uncut" \
+  || not_ok "poll result was cut (got '$(cat "$SEND_DIR/api")')"
+length_of() { python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$1"; }
+run_send "$(python3 -c 'print("あ" * 500)')" 0
+[ "$(length_of "$SEND_DIR/api")" = 500 ] && ! grep -Fq '...' "$SEND_DIR/api" \
+  && ok "500 characters are sent as is" || not_ok "500 characters are sent as is"
+run_send "$(python3 -c 'print("あ" * 501)')" 0
+[ "$(length_of "$SEND_DIR/api")" = 500 ] && grep -Fq '...' "$SEND_DIR/api" \
+  && ok "501 characters are trimmed to 500" || not_ok "501 characters are trimmed to 500"
+run_send "$poll" 2
+python3 - "$SEND_DIR/irc" <<'PY' && ok "IRC fallback keeps the 430-byte limit" || not_ok "IRC fallback keeps the 430-byte limit"
+import re, sys
+data = open(sys.argv[1], "rb").read()
+body = re.search(rb"PRIVMSG #testchannel :(.*?)\r\n", data).group(1)
+body.decode("utf-8")
+raise SystemExit(0 if len(body) <= 430 and body.endswith(b"...") else 1)
+PY
+rm -rf "$SEND_DIR"
+
 exit "$fail"
