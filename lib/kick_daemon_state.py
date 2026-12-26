@@ -1,85 +1,56 @@
 #!/usr/bin/env python3
-"""kick_chat_daemon.mjs の daemon_state.json を監視用に1行TSVへ変換する。"""
+"""kick_daemon_state.py の委譲入口。
 
-import argparse
-import json
-import math
-import time
-from datetime import datetime
+実装の正本は docich の lib/kick_daemon_state.py（ADR 0006）。
+既存の kick/status monitor 呼び出し互換のため、このパスは fail-closed の
+委譲 shim として残す。
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
 from pathlib import Path
+import sys
 
 
-def parse_ts(value):
-    if value in (None, ""):
-        return None
-    if isinstance(value, (int, float)) and math.isfinite(value):
-        return float(value)
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except Exception:
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
         return None
 
 
-def clean(value):
-    if value is None:
-        return ""
-    return str(value).replace("|", " ").replace("\r", " ").replace("\n", " ")
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
+    )
 
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-def summarize(path: Path, degraded_after_sec: int, now=None):
-    now = time.time() if now is None else now
-    data = {}
-    state = "missing"
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            state = str(data.get("state") or "unknown")
-        except Exception:
-            data = {}
-            state = "unreadable"
-
-    state_ts = parse_ts(data.get("state_since")) or parse_ts(data.get("updated_at"))
-    if state_ts is None and path.exists():
-        try:
-            state_ts = path.stat().st_mtime
-        except OSError:
-            state_ts = None
-    age = max(0, int(now - state_ts)) if state_ts is not None else 0
-
-    degraded_states = {"reconnecting", "resolve-failed", "connect-failed", "negotiation-failed"}
-    if state in degraded_states and age >= degraded_after_sec:
-        health = "DEGRADED"
-    elif state in degraded_states:
-        health = "CONNECTING"
-    elif state in {"connected", "subscribed"}:
-        health = "CONNECTED"
-    elif state == "starting":
-        health = "STARTING"
-    else:
-        health = "UNKNOWN"
-
-    fields = [
-        state,
-        str(age),
-        clean(data.get("provider")),
-        clean(data.get("last_error_code")),
-        health,
-        clean(data.get("last_connected_at")),
-        clean(data.get("last_subscribed_at")),
-        clean(data.get("last_message_at")),
-        clean(data.get("consecutive_connect_failures")),
-        clean(data.get("pid")),
-    ]
-    return "|".join(fields)
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--file", required=True)
-    parser.add_argument("--degraded-after", type=int, default=180)
-    args = parser.parse_args()
-    print(summarize(Path(args.file), max(1, args.degraded_after)))
-
-
-if __name__ == "__main__":
-    main()
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/kick_daemon_state.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)

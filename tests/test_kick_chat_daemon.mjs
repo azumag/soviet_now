@@ -717,6 +717,7 @@ function testDegradedMonitoring() {
       KICK_CHAT_DIR: work.chatDir,
       KICK_CHAT_DEGRADED_AFTER_SEC: '180',
       KICK_CHAT_ENABLED: '1',
+      DOCICH_ROOT: path.join(REPO_ROOT, 'tests', 'fixtures', 'docich'),
     };
     const status = spawnSync('bash', ['./kick_chat.sh', 'status'], {
       cwd: REPO_ROOT,
