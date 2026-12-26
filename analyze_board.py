@@ -1323,9 +1323,24 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                 _ry = float(_ext.get("top", 0.0) or 0.0) + next_r
                 if _rx <= 0 or _ry <= 0:
                     continue
-                _dxh = abs(float(_p.get("x", 0.0) or 0.0) - _hang_x)
+                _px = float(_p.get("x", 0.0) or 0.0)
+                # the wedge sticks only when the supporting neighbour is on the
+                # centre side of the clamped drop position: the contact normal
+                # then presses the piece INTO the wall and friction holds it.
+                # a wall-side or directly-below contact deflects the piece
+                # inward and it rolls off into the nominal pocket instead.
+                if _hang_x * (_px - _hang_x) >= 0:
+                    continue
+                _dxh = abs(_px - _hang_x)
                 _norm = _dxh / _rx
-                if _norm < 1.0:
+                # wedge vs glide discriminator (measured on the incident
+                # fixtures): contacts near the neighbour's top flank
+                # (norm < 0.7) sit in the wall/neighbour pinch and friction
+                # holds — every wedged incident contacted at norm 0.15..0.60.
+                # steep side contacts (norm >= 0.7) let the piece glance off
+                # and slide into the pocket, which is how the endgame escape
+                # lanes survive (v747 turn149: norms 0.78+).
+                if _norm < 0.7:
                     _yc = float(_p.get("y") if _p.get("y") is not None else FLOOR_Y) + _ry * math.sqrt(1.0 - _norm * _norm)
                     if _first_contact is None or _yc > _first_contact:
                         _first_contact = _yc
