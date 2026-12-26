@@ -12892,8 +12892,10 @@ PY
         self.assertIn("find_archive_path", status)
         self.assertIn("anchor_russia", status)
         self.assertIn("anchor_soviet", status)
-        status_filter = (REPO_ROOT / "lib/status_ai_output_filter.pl").read_text()
+        status_filter_shim = (REPO_ROOT / "lib/status_ai_output_filter.pl").read_text()
+        status_filter = (REPO_ROOT / "tests/fixtures/docich/lib/status_ai_output_filter.pl").read_text()
         self.assertIn("status_ai_output_filter.pl", status)
+        self.assertIn("docich delegation target unavailable", status_filter_shim)
         self.assertIn("opencode thinking", status_filter)
         self.assertIn("Continue if you have next steps", status_filter)
 
