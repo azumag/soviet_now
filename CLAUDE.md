@@ -143,8 +143,7 @@ Soviet/Soren パズルゲーム（ソ連共和国）の AI 自動プレイプロ
 
 | ファイル | 役割 |
 |---------|------|
-| `lib/radio_parser.py` | ラジオトーク出力のパース (body/summary/selected-news) |
-| `lib/radio_text_utils.py` | ラジオテキスト処理 (dedup/sanitize/normalize_tone) |
+| `lib/radio_parser.py` | ラジオトーク出力パースのdocich正本へのfail-closed委譲入口 |
 | `lib/news_filter.py` | ニュースフィルタリング (title_key/filter_unread/resolve_title) |
 | `lib/fetch_news.py` | RSS/Webニュース取得 |
 | `lib/fetch_market.py` | 為替レート取得 |

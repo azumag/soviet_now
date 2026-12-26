@@ -26,6 +26,8 @@ lib/news_topic_filter.py
 lib/outbound_queue.sh
 lib/poll_wait.sh
 lib/radio_theme_history.py
+lib/radio_mixed_language.py
+lib/radio_parser.py
 lib/sports_filter.py
 scripts/audio/audio_worker.sh
 scripts/audio/bilingual_comment_tts.sh

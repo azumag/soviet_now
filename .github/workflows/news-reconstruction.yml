@@ -25,9 +25,8 @@ on:
       - 'prompts/radio_jiji_research.md'
       - 'tests/test_news_event_dedup.py'
       - 'tests/test_news_political_priority.py'
-      - 'tests/test_radio_mixed_language.py'
-      - 'tests/test_radio_parser.py'
       - 'tests/test_jiji_breaking_archive.py'
+      - 'tests/test_docich_delegation.py'
       - '.github/workflows/news-reconstruction.yml'
   push:
     branches: [main]
@@ -55,9 +54,8 @@ on:
       - 'prompts/radio_jiji_research.md'
       - 'tests/test_news_event_dedup.py'
       - 'tests/test_news_political_priority.py'
-      - 'tests/test_radio_mixed_language.py'
-      - 'tests/test_radio_parser.py'
       - 'tests/test_jiji_breaking_archive.py'
+      - 'tests/test_docich_delegation.py'
       - '.github/workflows/news-reconstruction.yml'
 permissions:
   contents: read
@@ -69,6 +67,4 @@ jobs:
         with:
           persist-credentials: false
       - run: bash -n broadcast/radio_corners.sh broadcast/radio_engine.sh broadcast/radio_news.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_state.sh core/config.sh core/phyrogenetic.sh
-      - run: python3 -m unittest -v tests.test_news_topic_filter tests.test_jiji_headline_selection tests.test_news_event_dedup tests.test_news_freshness tests.test_news_political_priority tests.test_jiji_breaking_archive
-      - run: python3 -m unittest -v tests.test_radio_mixed_language
-      - run: python3 -m unittest -v tests.test_radio_parser
+      - run: python3 -m unittest -v tests.test_news_topic_filter tests.test_jiji_headline_selection tests.test_news_event_dedup tests.test_news_freshness tests.test_news_political_priority tests.test_jiji_breaking_archive tests.test_docich_delegation
