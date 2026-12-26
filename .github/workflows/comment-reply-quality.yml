@@ -142,7 +142,9 @@ jobs:
       - name: Test dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y gettext-base zsh
       - name: Intent, rendering, output validation, history and translation
-        run: python3 -m unittest -v tests.test_comment_viewer_memory tests.test_twitch_comment_identity tests.test_youtube_comment_identity
+        env:
+          DOCICH_ROOT: ${{ github.workspace }}/_docich
+        run: python3 -m unittest -v tests.test_twitch_comment_identity tests.test_youtube_comment_identity
       - name: Docich delegation regressions
         run: python3 -m unittest -v tests.test_docich_delegation
       - name: Docich audio delegation regressions
@@ -158,7 +160,7 @@ jobs:
           bash -n workers/radio_worker.sh broadcast/radio_state.sh broadcast/radio_engine.sh broadcast/radio_persona.sh broadcast/radio_themes.sh broadcast/radio_news.sh broadcast/radio_news_context.sh broadcast/radio_news_priority.sh broadcast/radio_quality.sh broadcast/radio_factcheck.sh broadcast/radio_corners.sh broadcast/radio_celebration.sh
           python3 -m py_compile fetch_radio_grounding.py
       - name: Docich comment delegation regressions
-        run: python3 -m unittest -v tests.test_docich_comment_delegation
+        run: python3 -m unittest -v tests.test_docich_comment_delegation tests.test_comment_helper_delegation
       - name: Docich comment delegation syntax
         run: |
           bash -n workers/chat_worker.sh broadcast/comment_quality.sh broadcast/comment.sh broadcast/comment_runtime_policy.sh broadcast/comment_lib.sh broadcast/comment_screen_context.sh
