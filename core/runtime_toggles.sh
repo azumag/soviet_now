@@ -143,6 +143,20 @@ _wildcard_trial_keeps_main_running() {
 	_improve_keep_main_game_running && ! _wildcard_candidates_on_screen
 }
 
+# 試行に渡す最長秒数。引数は試行自体の上限 (0 は無制限)。
+# WILDCARD_PARALLEL_MAIN_BLOCK_MAX_SEC は本線の停止判定にしか効かず、試行がそれより
+# 長いと、上限を過ぎても本線が戻らない。本線を止める試行はその上限で終わらせる。
+_wildcard_trial_max_runtime_sec() {
+	local limit="$1" block="${WILDCARD_PARALLEL_MAIN_BLOCK_MAX_SEC:-0}"
+	case "$limit" in ''|*[!0-9]*) limit=1500 ;; esac
+	case "$block" in ''|*[!0-9]*) block=0 ;; esac
+	if [ "$block" -gt 0 ] && ! _wildcard_trial_keeps_main_running &&
+		{ [ "$limit" -eq 0 ] || [ "$limit" -gt "$block" ]; }; then
+		limit="$block"
+	fi
+	printf '%s\n' "$limit"
+}
+
 _runtime_toggle_stat_mtime() {
 	local path="$1" mtime
 	mtime=$(stat -f %m "$path" 2>/dev/null) \

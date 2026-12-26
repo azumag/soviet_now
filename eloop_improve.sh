@@ -345,7 +345,7 @@ try:
     data = json.load(open(path, encoding="utf-8"))
 except Exception:
     data = {}
-if data.get("phase") == "running":
+if data.get("phase") in ("generating", "running"):
     data["phase"] = "restored"
     data["ended_at"] = int(time.time())
     data["detail"] = "display_restore"
@@ -522,7 +522,7 @@ _post_improve_param_parallel_trial() {
 		--cull-comp-ratio "${WILDCARD_PARALLEL_CULL_COMP_RATIO:-0.90}" \
 		--lingering-slot-max-culls "${WILDCARD_PARALLEL_LINGERING_SLOT_MAX_CULLS:-0}" \
 		--baseline-slot1 \
-		--max-runtime-sec "${WILDCARD_PARALLEL_POST_PARAM_MAX_RUNTIME_SEC:-7200}" \
+		--max-runtime-sec "$(_wildcard_trial_max_runtime_sec "${WILDCARD_PARALLEL_POST_PARAM_MAX_RUNTIME_SEC:-7200}")" \
 		"$main_loop_arg" \
 		--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
 		--status-file "${WILDCARD_PARALLEL_STATUS_FILE:-tmp/state/wildcard_parallel_status.json}" \
@@ -1444,7 +1444,7 @@ try:
     data = json.load(open(path, encoding="utf-8"))
 except Exception:
     data = {}
-if data.get("phase") == "running":
+if data.get("phase") in ("generating", "running"):
     data["phase"] = "restored"
     data["ended_at"] = int(time.time())
     data["detail"] = "display_restore"
@@ -1538,6 +1538,7 @@ PY
 			--cull-leader-min-games "${WILDCARD_PARALLEL_CULL_LEADER_MIN_GAMES:-2}" \
 			--cull-comp-ratio "${WILDCARD_PARALLEL_CULL_COMP_RATIO:-0.90}" \
 			--lingering-slot-max-culls "${WILDCARD_PARALLEL_LINGERING_SLOT_MAX_CULLS:-0}" \
+			--max-runtime-sec "$(_wildcard_trial_max_runtime_sec "${WILDCARD_PARALLEL_MAX_RUNTIME_SEC:-1500}")" \
 			"$wildcard_main_loop_arg" \
 			--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
 			--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}" \

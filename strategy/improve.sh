@@ -1300,11 +1300,34 @@ PY
 	return 0
 }
 
+_wildcard_trial_in_progress() {
+	grep -Eq '"phase"[[:space:]]*:[[:space:]]*"(generating|running)"' \
+		"${WILDCARD_PARALLEL_STATUS_FILE:-$TMP_STATE_DIR/wildcard_parallel_status.json}" 2>/dev/null
+}
+
+# 強制停止は子から順に 2 秒待ちで KILL するため、試行の管理役も、親の trap も、候補の
+# 後片づけを終える前に止まることがある。残った候補の窓は配信に映り続けるので、
+# プロセスを止めた後に掃除し直す。
+_sweep_stopped_wildcard_trial() {
+	local root="${ELOOP_LIB_DIR:-.}" limit=()
+	command -v timeout >/dev/null 2>&1 && limit=(timeout 30)
+	log "[IMPROVE] 停止した WILDCARD 試行の候補ブラウザを片づけます"
+	${limit[@]+"${limit[@]}"} python3 "$root/wildcard_parallel.py" --cleanup-stale \
+		--jobs "${WILDCARD_PARALLEL_JOBS:-6}" \
+		--session-root "${WILDCARD_PARALLEL_WORK_DIR:-tmp/wildcard_parallel}" \
+		--serve-base-port "${WILDCARD_PARALLEL_SERVE_BASE_PORT:-18280}" \
+		--status-file "${WILDCARD_PARALLEL_STATUS_FILE:-$TMP_STATE_DIR/wildcard_parallel_status.json}" \
+		--html-file "${WILDCARD_PARALLEL_HTML_FILE:-$TMP_STATE_DIR/wildcard_parallel_overlay.html}" >/dev/null 2>&1 ||
+		log "[IMPROVE] WILDCARD 試行の片づけに失敗しました (rc=$?)"
+}
+
 _stop_improve_pid_if_running() {
-	local pid="$1" label="${2:-improve}"
+	local pid="$1" label="${2:-improve}" wildcard_trial=0
 	if ! _is_live_improve_pid "$pid"; then
 		return 0
 	fi
+	# 管理役は停止シグナルで status を終了状態へ書き換えるので、止める前に見る。
+	_wildcard_trial_in_progress && wildcard_trial=1
 	local state phase detail progress pid_cmd
 	state=$(_read_improve_state)
 	phase=$(echo "$state" | python3 -c "import json,sys; print(json.load(sys.stdin).get('phase',''))" 2>/dev/null)
@@ -1317,6 +1340,7 @@ _stop_improve_pid_if_running() {
 	wait "$pid" 2>/dev/null
 	local wait_rc=$?
 	log "[IMPROVE] stop result: label=${label} pid=${pid} wait_rc=${wait_rc}"
+	[ "$wildcard_trial" -eq 0 ] || _sweep_stopped_wildcard_trial
 	# Same zombie race as the daemon check: accept gone-or-zombie with a
 	# short settle. Without the helper available, keep the legacy check.
 	local child_stopped=0

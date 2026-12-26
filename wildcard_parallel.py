@@ -330,6 +330,8 @@ def _browser_base_env() -> dict[str, str]:
 # overall wall-clock deadline is reached so the process self-terminates instead of
 # spinning + leaking chrome (which is what stranded the post-improve param run).
 _STOP_EVENT = Event()
+# 受けた停止シグナルの番号。期限切れ (途中までの最良を採る) と区別する。
+_STOP_SIGNUM = 0
 # 配信 yield による停止。シグナル/期限 (_STOP_EVENT/_DEADLINE_TS) とは
 # 区別して、候補の扱いと結果 reason を変えるために分ける。
 _YIELD_STOP_EVENT = Event()
@@ -2929,6 +2931,21 @@ def reset_bridge_for_next_game(workdir: Path, proc: subprocess.Popen, timeout: i
     )
 
 
+_CHROME_EXECUTABLE_RE = re.compile(r"(?:^|/)(?:chrome|chromium|google-chrome|headless_shell)[\w.-]*$", re.IGNORECASE)
+
+
+def is_chrome_command(command: str) -> bool:
+    """ps の command 行が Chrome/Chromium か。
+
+    macOS は .app のパスに "Chrome" が入る。Linux の Playwright 版は
+    .../chrome-linux/chrome で "Chrome" を含まないため、実行ファイル名でも見分ける。
+    """
+    if "Chrome" in command or "Chromium" in command:
+        return True
+    executable = command.split(None, 1)[0] if command.strip() else ""
+    return bool(_CHROME_EXECUTABLE_RE.search(executable))
+
+
 def collect_chrome_pids_from_lsof_paths(paths: list[Path | str]) -> list[int]:
     """Find Chrome/Chromium PIDs holding files under WILDCARD session paths.
 
@@ -3015,7 +3032,7 @@ def cleanup_chrome_profile_processes(profile_dir: str, cdp_port: int) -> None:
                 continue
             if pid == os.getpid():
                 continue
-            if "Chrome" not in command and "Chromium" not in command:
+            if not is_chrome_command(command):
                 continue
             if "wildcard_parallel" not in command:
                 continue
@@ -3093,7 +3110,7 @@ def cleanup_wildcard_chrome_processes(
                 continue
             if pid == os.getpid():
                 continue
-            if "Chrome" not in command and "Chromium" not in command:
+            if not is_chrome_command(command):
                 continue
             if not any(marker and marker in command for marker in markers):
                 continue
@@ -3167,9 +3184,8 @@ def cleanup_ports_from_status(status_file: Path, fallback_base_port: int, fallba
     for candidate in data.get("candidates") or []:
         if not isinstance(candidate, dict):
             continue
-        port = _int(candidate.get("serve_port"), 0)
-        if port > 0:
-            ports.append(port)
+        # 取り残した候補 Chrome は CDP ポートも握り続け、次の試行の起動を妨げる。
+        ports.extend(_int(candidate.get(key), 0) for key in ("serve_port", "cdp_port"))
     return sorted({port for port in ports if port > 0})
 
 
@@ -4701,13 +4717,15 @@ def main() -> int:
             session_dir,
             all_candidates,
             interrupted=stopped_early and not yield_only_stop,
+            signum=_STOP_SIGNUM or None,
             broadcast_yield_stopped=yield_only_stop,
         )
         render_overlay(args.status_file, args.html_file, payload)
         atomic_json(result_file, result)
         append_failure_summary(result)
         print(json.dumps(result, ensure_ascii=False))
-        return exit_code
+        # 0/2 で終えると、呼び出し側は「候補が出なかった」とみなして次の改善を始める。
+        return 128 + _STOP_SIGNUM if _STOP_SIGNUM else exit_code
     finally:
         cleanup_wildcard_chrome_processes(session_dir=session_dir)
         _DISPLAY_SLOT_QUEUE = None
@@ -4730,6 +4748,8 @@ if __name__ == "__main__":
         #    here, which then blocked forever in ThreadPoolExecutor.__exit__ joining
         #    workers stuck in the infinite perturb->cull loop. Setting the event instead
         #    lets the workers return so the executor can actually drain.
+        global _STOP_SIGNUM
+        _STOP_SIGNUM = signum
         _STOP_EVENT.set()
         # 2) Persist a best-effort result now, in case the graceful drain can't finish
         #    and the watchdog has to force-exit below.
