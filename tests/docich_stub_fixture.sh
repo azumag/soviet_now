@@ -18,8 +18,15 @@ make_docich_stub_root() {
 	root="$(mktemp -d)/docich"
 	local paths="
 lib/closed_captions.sh
+lib/fetch_google_headlines.py
+lib/jiji_breaking_archive.py
+lib/news_filter.py
+lib/news_priority.py
+lib/news_topic_filter.py
 lib/outbound_queue.sh
 lib/poll_wait.sh
+lib/radio_theme_history.py
+lib/sports_filter.py
 scripts/audio/audio_worker.sh
 scripts/audio/bilingual_comment_tts.sh
 scripts/audio/coeiroink_tts.sh

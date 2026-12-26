@@ -67,6 +67,13 @@ def write_docich_python(root, filename, body):
     return target
 
 
+def write_docich_lib_python(root, filename, body):
+    target = root / "lib" / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    return target
+
+
 def q(path_or_text):
     return shlex.quote(str(path_or_text))
 
@@ -185,6 +192,80 @@ class PythonDelegationTests(unittest.TestCase):
 
             self.assertEqual(resolved({"DOCICH_ROOT": str(root)}), target.resolve())
 
+class RadioHelperDelegationTests(unittest.TestCase):
+    RADIO_LIB_SHIMS = (
+        "sports_filter.py",
+        "news_topic_filter.py",
+        "news_filter.py",
+        "news_priority.py",
+        "fetch_google_headlines.py",
+        "jiji_breaking_archive.py",
+        "radio_theme_history.py",
+    )
+
+    def test_import_delegates_each_radio_helper_to_docich_lib(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            for filename in self.RADIO_LIB_SHIMS:
+                with self.subTest(filename=filename):
+                    write_docich_lib_python(
+                        docich, filename, f"DELEGATION_MARK='docich:{filename}'\n"
+                    )
+                    result = run_python(
+                        import_shim_script(filename, "m.DELEGATION_MARK"),
+                        controlled_env(DOCICH_ROOT=docich),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f"docich:{filename}")
+
+    def test_cli_execs_each_docich_radio_helper_and_preserves_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            for filename in self.RADIO_LIB_SHIMS:
+                with self.subTest(filename=filename):
+                    write_docich_lib_python(
+                        docich,
+                        filename,
+                        "import sys\nprint('docich-cli', *sys.argv[1:])\n",
+                    )
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "lib" / filename), "probe"],
+                        text=True, capture_output=True, timeout=10,
+                        env=controlled_env(DOCICH_ROOT=docich),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "docich-cli probe")
+
+    def test_radio_helpers_fail_closed_without_docich(self):
+        env = controlled_env(DOCICH_ROOT="")
+        for filename in self.RADIO_LIB_SHIMS:
+            with self.subTest(filename=filename):
+                imported = run_python(import_shim_script(filename, "None"), env)
+                self.assertNotEqual(imported.returncode, 0)
+                self.assertIn("local implementation removed", imported.stderr)
+                cli = subprocess.run(
+                    [sys.executable, str(ROOT / "lib" / filename)],
+                    text=True, capture_output=True, timeout=10, env=env,
+                )
+                self.assertEqual((cli.returncode, cli.stdout), (78, ""))
+                self.assertIn(filename, cli.stderr)
+
+    def test_radio_helper_implementations_stay_out_of_this_repository(self):
+        checks = {
+            "news_filter.py": ("def event_tokens", "def filter_unread"),
+            "news_priority.py": ("def choose_news_block", "DEFAULT_POLITICAL_SHARE"),
+            "fetch_google_headlines.py": ("RSS_URLS", "def fetch_feed"),
+            "jiji_breaking_archive.py": ("def append_record",),
+            "radio_theme_history.py": ("def catalog_entries",),
+            "sports_filter.py": ("def is_sports_title",),
+            "news_topic_filter.py": ("def is_low_value_news_title",),
+        }
+        for filename, markers in checks.items():
+            text = (ROOT / "lib" / filename).read_text(encoding="utf-8")
+            self.assertIn("docich delegation target unavailable", text)
+            for marker in markers:
+                with self.subTest(filename=filename, marker=marker):
+                    self.assertNotIn(marker, text)
 
 class ResolverSubdirTests(unittest.TestCase):
     def test_custom_subdir_selects_helper_below_alternate_directory(self):
