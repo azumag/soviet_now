@@ -614,6 +614,15 @@ _is_improve_running() {
 	_improve_state_claims_running_fresh
 }
 
+# 候補が画面を占有する WILDCARD の間か。起動直後は status がまだ無いので、
+# 改善 state の reason も見て、本線が次の試合を始めてしまう隙を塞ぐ。
+_wildcard_takes_over_main() {
+	_wildcard_candidates_on_screen || return 1
+	_wildcard_parallel_active && return 0
+	grep -q '"status"[[:space:]]*:[[:space:]]*"running"' "$IMPROVE_STATE_FILE" 2>/dev/null &&
+		grep -q '"improve_reason"[[:space:]]*:[[:space:]]*"wildcard"' "$IMPROVE_STATE_FILE" 2>/dev/null
+}
+
 _wildcard_parallel_active() {
 	local status_file="${WILDCARD_PARALLEL_STATUS_FILE:-$TMP_STATE_DIR/wildcard_parallel_status.json}"
 	[ -f "$status_file" ] || return 1

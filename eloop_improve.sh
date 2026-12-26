@@ -372,7 +372,7 @@ _wildcard_parallel_prewrite_status() {
 	local started_at="${1:-$(date +%s)}"
 	local status_file="${WILDCARD_PARALLEL_STATUS_FILE:-$TMP_STATE_DIR/wildcard_parallel_status.json}"
 	local block_main_loop=1
-	_improve_keep_main_game_running && block_main_loop=0
+	_wildcard_trial_keeps_main_running && block_main_loop=0
 	mkdir -p "$(dirname "$status_file")" 2>/dev/null || true
 	WP_PREWRITE_STATUS_FILE="$status_file" WP_PREWRITE_STARTED_AT="$started_at" WP_PREWRITE_BLOCK_MAIN_LOOP="$block_main_loop" python3 - <<'PY' 2>/dev/null || true
 import json
@@ -499,7 +499,7 @@ _post_improve_param_parallel_trial() {
 	random_count_arg="--random-count"
 	[ "${WILDCARD_PERTURB_RANDOM_COUNT:-1}" = "1" ] || random_count_arg="--no-random-count"
 	main_loop_arg="--block-main-loop"
-	_improve_keep_main_game_running && main_loop_arg="--no-block-main-loop"
+	_wildcard_trial_keeps_main_running && main_loop_arg="--no-block-main-loop"
 
 	set +e
 	result=$(WILDCARD_PARALLEL_OVERLAY_TITLE="POST-IMPROVE PARAM TUNING" python3 wildcard_parallel.py \
@@ -1519,7 +1519,7 @@ PY
 		wildcard_random_count_arg="--random-count"
 		[ "${WILDCARD_PERTURB_RANDOM_COUNT:-1}" = "1" ] || wildcard_random_count_arg="--no-random-count"
 		wildcard_main_loop_arg="--block-main-loop"
-		_improve_keep_main_game_running && wildcard_main_loop_arg="--no-block-main-loop"
+		_wildcard_trial_keeps_main_running && wildcard_main_loop_arg="--no-block-main-loop"
 		set +e
 		wildcard_parallel_result=$(python3 wildcard_parallel.py \
 			--strategy "$STRATEGY_FILE" \

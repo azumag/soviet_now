@@ -157,13 +157,25 @@ def _collect_candidates(tree: ast.Module, decide_node: ast.FunctionDef) -> list[
         other = parent.left if parent.right is effective_child else parent.right
         return _expr_has_type_like_name(other)
 
+    def _is_index_literal(node: ast.Constant) -> bool:
+        """添字・スライス・range() の引数。動かすと範囲外参照になるだけで調整にならない。"""
+        child: ast.AST = node
+        parent = parents.get(child)
+        while parent is not None and not isinstance(parent, ast.stmt):
+            if isinstance(parent, ast.Subscript) and parent.slice is child:
+                return True
+            if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "range":
+                return True
+            child, parent = parent, parents.get(parent)
+        return False
+
     def _record(node: ast.Constant, parent_kind: str) -> None:
         v = node.value
         if not isinstance(v, (bool, int, float)):
             return
         if node.end_lineno is None or node.end_col_offset is None:
             return
-        if _is_structural_type_step_literal(node):
+        if _is_structural_type_step_literal(node) or _is_index_literal(node):
             return
         candidates.append(
             Candidate(
@@ -373,7 +385,9 @@ def run(
     max_count = len(candidates_for_sample)
     requested_count = count
     if random_count:
-        actual_count = rng.randint(1, max_count)
+        # count は上限。全候補数を上限にすると数百個を同時に変え、
+        # どの候補も数手で例外落ちして比較にならない。
+        actual_count = rng.randint(1, min(count, max_count))
     else:
         actual_count = min(count, max_count)
     chosen = rng.sample(candidates_for_sample, actual_count)

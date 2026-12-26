@@ -978,7 +978,7 @@ while true; do
 		_is_improve_running && _improve_running_now=1
 	fi
 
-	if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running; then
+	if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running && ! _wildcard_takes_over_main; then
 		# 代打とメインが同じcommands経路を奪い合わないよう、代打だけを停止する。
 		if command -v soren91_is_running >/dev/null 2>&1 && soren91_is_running 2>/dev/null; then
 			log "[IMPROVE] 継続プレイへ切替: soren91代打を停止"

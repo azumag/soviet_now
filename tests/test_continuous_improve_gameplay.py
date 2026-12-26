@@ -84,7 +84,7 @@ strategy_runtime_atomic_apply_bundle \
     def test_main_loop_does_not_pause_for_improvement_in_continuous_mode(self):
         loop = (REPO_ROOT / "soren_loop.sh").read_text(encoding="utf-8")
         running_branch = loop.split(
-            'if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running; then',
+            'if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running && ! _wildcard_takes_over_main; then',
             1,
         )[1].split('elif [ "$_improve_running_now" -eq 1 ]; then', 1)[0]
         self.assertNotRegex(running_branch, re.compile(r"^\s*continue\s*$", re.MULTILINE))
@@ -101,11 +101,11 @@ strategy_runtime_atomic_apply_bundle \
     def test_continuous_mode_keeps_parallel_evaluation_non_blocking(self):
         improve = (REPO_ROOT / "eloop_improve.sh").read_text(encoding="utf-8")
         self.assertIn(
-            '_improve_keep_main_game_running && main_loop_arg="--no-block-main-loop"',
+            '_wildcard_trial_keeps_main_running && main_loop_arg="--no-block-main-loop"',
             improve,
         )
         self.assertIn(
-            '_improve_keep_main_game_running && wildcard_main_loop_arg="--no-block-main-loop"',
+            '_wildcard_trial_keeps_main_running && wildcard_main_loop_arg="--no-block-main-loop"',
             improve,
         )
         lifecycle = (REPO_ROOT / "strategy/improve.sh").read_text(encoding="utf-8")

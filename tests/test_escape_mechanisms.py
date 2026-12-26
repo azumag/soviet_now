@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -3126,8 +3127,8 @@ class TestWildcardPerturbPreservesComments(unittest.TestCase):
             self.assertIn("enabled = False", out.read_text())
             self.assertIn("disabled = True", out.read_text())
 
-    def test_random_count_uses_available_candidate_pool(self):
-        """--random-count は変更可能候補を数え、そのプール内で変更数を乱数決定する。"""
+    def test_random_count_is_capped_by_requested_count(self):
+        """--random-count は 1〜--count の範囲で変更数を乱数決定する。"""
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             sample = td / "strategy.py"
@@ -3162,8 +3163,22 @@ class TestWildcardPerturbPreservesComments(unittest.TestCase):
             self.assertEqual(4, payload["available_candidates"])
             self.assertEqual(4, payload["sample_pool_candidates"])
             self.assertEqual(1, payload["requested_count"])
-            self.assertEqual(4, payload["selected_count"])
-            self.assertEqual(4, len(payload["applied"]))
+            self.assertEqual(1, payload["selected_count"])
+            self.assertEqual(1, len(payload["applied"]))
+
+    def test_index_and_range_literals_are_not_perturbed(self):
+        """添字・スライス・range() の数値は候補にしない。"""
+        import wildcard_perturb as perturb
+        tree = ast.parse(textwrap.dedent('''\
+            def decide(game_state, analysis):
+                first = analysis[1]
+                tail = analysis[2:3]
+                total = sum(range(4))
+                weight = 5.0
+                return {"x": weight, "reason": "DIRECT"}
+        '''))
+        values = [c.value for c in perturb._collect_candidates(tree, perturb._find_decide_func(tree))]
+        self.assertEqual([5.0], values)
 
     def test_normal_ratio_reports_scale_and_outlier(self):
         """摂動比率は値の大きさでスケールし、正規乱数の外れ値も記録する。"""

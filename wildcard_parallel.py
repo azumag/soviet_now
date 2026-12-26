@@ -233,6 +233,12 @@ def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dic
     return out
 
 
+def wildcard_candidates_on_screen(environ: dict[str, str] | None = None) -> bool:
+    """候補を配信画面へ出す明示設定 (WILDCARD_PARALLEL_HEADLESS=0) か。"""
+    source = os.environ if environ is None else environ
+    return str(source.get("WILDCARD_PARALLEL_HEADLESS") or "").strip().lower() in {"0", "false", "no", "off"}
+
+
 def compute_six_split_tiles(
     count: int = 6,
     overlay_width: int | None = None,
@@ -1567,6 +1573,8 @@ def render_overlay(status_path: Path, html_path: Path, payload: dict) -> None:
     if str(payload.get("phase") or "") not in ("restored",):
         payload.setdefault("controller_pid", os.getpid())
     payload["updated_at"] = now_epoch
+    on_screen = wildcard_candidates_on_screen()
+    payload["candidates_on_screen"] = on_screen
     candidates = payload.get("candidates") or []
     display_candidates = overlay_visible_candidates(candidates)
     generated = time.strftime("%H:%M:%S")
@@ -1652,8 +1660,8 @@ def render_overlay(status_path: Path, html_path: Path, payload: dict) -> None:
         if part
     )
     # Compact top-strip cells: one per slot showing SLOT, rank, comp, games(試行).
-    # The strip is the ONLY opaque region; the area below is transparent so the
-    # higher-layer candidate window tiles are never hidden by the overlay.
+    # 候補を画面へ出すときは、止めている本線を下で隠す背景を敷く。候補ウィンドウは
+    # X11 でこの overlay より前面にあるため隠れない。headless のときは透過のまま。
     strip_h = _int(os.environ.get("WILDCARD_PARALLEL_OVERLAY_STRIP_H"), 200)
     cur_game = max(
         (_int(c.get("games"), 0) for c in display_candidates if not c.get("score_baseline")),
@@ -1686,6 +1694,10 @@ def render_overlay(status_path: Path, html_path: Path, payload: dict) -> None:
             </div>
             """
         )
+    gx, gy, gw, gh = WILDCARD_GAME_AREA
+    pstage_html = (
+        '<div class="pstage">WILDCARD 候補の試合</div>' if on_screen else ""
+    )
     if not pcells:
         pcells.append('<div class="pcell run"><div class="pcell-head"><span class="pslot">-</span><span class="pstatus">waiting</span></div></div>')
     pcell_cols = max(1, len(pcells))
@@ -1704,6 +1716,20 @@ html, body {{
   background: transparent;
   color: #eaf2ff;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}}
+.pstage {{
+  position: fixed;
+  left: {gx}px;
+  top: {strip_h}px;
+  width: {gw}px;
+  height: {max(0, gy + gh - strip_h)}px;
+  box-sizing: border-box;
+  padding-top: 26px;
+  background: #03080d;
+  color: #93c5fd;
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
 }}
 .pstrip {{
   position: fixed;
@@ -2096,6 +2122,7 @@ ul {{
 </style>
 </head>
 <body>
+{pstage_html}
 <div class="pstrip">
   <div class="phead">
     <div class="ptitle">{html.escape(title)}</div>

@@ -124,6 +124,17 @@ _improve_keep_main_game_running() {
 	[ "${IMPROVE_KEEP_MAIN_GAME_RUNNING:-0}" = "1" ]
 }
 
+# WILDCARD 候補を配信画面へ出す設定か。出すときは本線を隠すので、継続プレイ設定でも
+# WILDCARD の間だけは本線を止める (見えない本線へ CPU を使わない)。
+_wildcard_candidates_on_screen() {
+	case "${WILDCARD_PARALLEL_HEADLESS:-}" in 0|false|no|off) return 0 ;; esac
+	return 1
+}
+
+_wildcard_trial_keeps_main_running() {
+	_improve_keep_main_game_running && ! _wildcard_candidates_on_screen
+}
+
 _runtime_toggle_stat_mtime() {
 	local path="$1" mtime
 	mtime=$(stat -f %m "$path" 2>/dev/null) \

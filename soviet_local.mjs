@@ -37,6 +37,7 @@ import { nextGameInstanceId } from './lib/jev_game_nonce.mjs';
 import { resolveDropPieceId } from './lib/jev_drop_piece.mjs';
 import { GameObservationWriter } from './lib/game_observation.mjs';
 import { readBroadcastYieldState } from './lib/broadcast_yield.mjs';
+import { wildcardOwnsScreen } from './lib/wildcard_screen.mjs';
 import {
   parseUnityVolume,
   unityRestoreVolumes,
@@ -3144,6 +3145,8 @@ async function runLocalController() {
   let lastMuteFlagCheckAt = 0;
   let lastYieldAudioCheckAt = 0;
   let yieldAudioSyncPending = false;
+  let wildcardRenderPaused = false;
+  let lastWildcardScreenCheckAt = 0;
   let lastAudioRouteHealAt = 0;
   let lastAudioWatchdogAt = 0;
   let lastUnityAudioRecoverAt = 0;
@@ -3338,6 +3341,27 @@ async function runLocalController() {
       isMuted = false;
       lastYieldAudioCheckAt = 0;
       yieldAudioSyncPending = true;
+    }
+
+    // WILDCARD 候補が画面を占有する間は、隠れている本線の描画を休ませる。
+    // soren91 も同じフラグを使うため、自分で止めたときだけ解除する。
+    if (Date.now() - lastWildcardScreenCheckAt >= 1000) {
+      lastWildcardScreenCheckAt = Date.now();
+      const pauseRender = wildcardOwnsScreen()
+        && readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) === null;
+      if (pauseRender || wildcardRenderPaused) {
+        try {
+          await withTimeout(page.evaluate((paused) => {
+            window.__sorenRenderPaused = paused;
+          }, pauseRender), 3000, 'wildcard render pause');
+          if (pauseRender !== wildcardRenderPaused) {
+            console.log(`[WILDCARD-SCREEN] main render ${pauseRender ? 'paused' : 'resumed'}`);
+          }
+          wildcardRenderPaused = pauseRender;
+        } catch (e) {
+          console.warn(`[WILDCARD-SCREEN] ${(e && e.message) || e}`);
+        }
+      }
     }
 
     // ADR 0009: yield 中（PiP/裏進行）はゲーム本体の Unity BGM/SE も抑止する。
