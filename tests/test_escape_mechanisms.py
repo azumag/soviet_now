@@ -13118,7 +13118,7 @@ PY
         self.assertIn("set +e\n\t\twildcard_parallel_result=$(python3 wildcard_parallel.py", improve)
         self.assertIn("wildcard_parallel_rc=$?", improve)
         self.assertIn("wildcard_parallel_heartbeat_stop\n\t\tset -e", improve)
-        self.assertIn("wildcard_parallel_restore_once\n\t\t\texit 1", improve)
+        self.assertIn("wildcard_parallel_restore_once\n\t\t\t_wildcard_failure_fallback_to_normal", improve)
         self.assertIn("wildcard_parallel_restore_trap_active=0", improve)
         self.assertIn("trap - EXIT INT TERM", improve)
 
