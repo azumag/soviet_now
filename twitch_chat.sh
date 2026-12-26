@@ -372,6 +372,26 @@ _mirror_puyo_chat_inbox() {
     return 0
 }
 
+# 本文が視聴者コマンド `!rotation` と完全一致する行を除いて出力する。
+# 予定の返信は docich 側 (_mirror_puyo_chat_inbox の先の timetable_chat) が行うため、
+# pending.log に入れると AI のコメント応答が二重に返事をしてしまう。
+# 判定は docich.timetable_chat.is_command と同じ完全一致で、author prefix の剥がし方は
+# _mirror_puyo_chat_inbox と揃える。ミラー対象外の行 (user-id なし等) は落とさない。
+_drop_viewer_command_lines() {
+    awk -F'\t' '
+        {
+            uid = $2; sub(/^user-id=/, "", uid)
+            author = $4; sub(/^display=/, "", author)
+            if (author == "") { author = $3; sub(/^login=/, "", author) }
+            body = $6
+            sub(/^\[BITS\] /, "", body)
+            sub(/^\[EMOTE\] /, "", body)
+            if (NF == 6 && uid != "" && author != "" && body == (author ": !rotation")) next
+            print
+        }
+    ' "$1"
+}
+
 #--- fetch: 前回からの差分を取得してサニタイズ → pending.logに蓄積 ---
 _fetch_nolock() {
     local new_sanitized=""
@@ -531,8 +551,10 @@ _fetch_nolock() {
                 after_count=$(wc -l < "$dedup_tmp" | tr -d ' ')
                 skipped_by_line=$((before_count - after_count))
                 if [ "$after_count" -gt 0 ]; then
-                    cat "$dedup_tmp" >> "$PENDING_LOG"
-                    added_count="$after_count"
+                    # コマンド行は AI 応答へ渡さず、下のミラーにだけ流す。
+                    _drop_viewer_command_lines "$dedup_tmp" > "$scan_tmp"
+                    cat "$scan_tmp" >> "$PENDING_LOG"
+                    added_count=$(wc -l < "$scan_tmp" | tr -d ' ')
                     # docich#3372: ぷよぷよコーナー live 中は同じ正規化済み行を
                     # chat_inbox.jsonl へミラーする。pending.log はコメント応答が
                     # ack/ack-batch/claim で排他 drain する共有キュー、raw.log は

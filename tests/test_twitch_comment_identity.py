@@ -122,6 +122,56 @@ class TwitchCommentIdentityTests(unittest.TestCase):
             self.assertNotEqual(by_id["msg-body"]["login"], "dociai")
             self.assertEqual(by_id["msg-alice"]["flags"], [])
 
+    def test_rotation_command_skips_ai_comments_but_reaches_docich(self):
+        """`!rotation` は docich が予定を返信する。AI のコメント応答には渡さない。"""
+        with tempfile.TemporaryDirectory() as td:
+            temp = Path(td)
+            chat_dir = temp / "chat"
+            chat_dir.mkdir()
+            out = temp / "comments.txt"
+            calls = temp / "calls.txt"
+            cli = temp / "inbox-cli"
+            cli.write_text(f"#!/bin/bash\nprintf '%s\\n' \"$6\" >> '{calls}'\n", encoding="utf-8")
+            cli.chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "TWITCH_CHAT_DIR": str(chat_dir),
+                    "TWITCH_CHAT_OUTFILE": str(out),
+                    "CHAT_INGEST_OVERLAY_NOTIFY": "0",
+                    "DOCICH_PUYO_CHAT_INBOX_CLI": str(cli),
+                }
+            )
+
+            def fetch(raw):
+                (chat_dir / "last_offset").write_text("0\n", encoding="utf-8")
+                (chat_dir / "raw.log").write_text(raw, encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", str(ROOT / "twitch_chat.sh"), "fetch"],
+                    cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            # コマンドだけの取得では AI 用の出力を作らない。
+            fetch("id=c-1\tuser-id=u-1\tlogin=alice\tdisplay=あずまぐ\tflags=\tあずまぐ: !rotation\n")
+            self.assertFalse(out.exists())
+            self.assertEqual(calls.read_text(encoding="utf-8"), "!rotation\n")
+
+            # display が空なら login を使う。完全一致でない本文は通常コメントのまま。
+            fetch(
+                "id=c-2\tuser-id=u-2\tlogin=bob\tdisplay=\tflags=\tbob: !rotation\n"
+                "id=c-3\tuser-id=u-3\tlogin=carol\tdisplay=Carol\tflags=\tCarol: !rotation って何?\n"
+                "id=c-4\tuser-id=u-4\tlogin=dave\tdisplay=Dave\tflags=\tDave: こんにちは\n"
+            )
+            self.assertEqual(
+                out.read_text(encoding="utf-8").splitlines(),
+                ["Carol: !rotation って何?", "Dave: こんにちは"],
+            )
+            self.assertEqual(
+                calls.read_text(encoding="utf-8").splitlines(),
+                ["!rotation", "!rotation", "!rotation って何?", "こんにちは"],
+            )
+
     def test_ack_batch_uses_message_id_across_nfkc_text_changes(self):
         with tempfile.TemporaryDirectory() as td:
             temp = Path(td)
