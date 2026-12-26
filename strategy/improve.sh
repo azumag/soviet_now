@@ -1686,7 +1686,9 @@ with open(rs_file, 'w') as f:
 			elif _scheduled_meriken_time_should_run; then
 				:
 			else
-				if [ -n "${SOREN91_STOPPING_FILE:-}" ]; then
+				# soren91 が無効なら soren91_stop は何もせず戻り、この印を消す者がいない。
+				# 古い stop ファイルが残っているとメインゲームが約15分止まる。
+				if [ -n "${SOREN91_STOPPING_FILE:-}" ] && [ "${SOREN91_ENABLED:-0}" = "1" ]; then
 					touch "$SOREN91_STOPPING_FILE" 2>/dev/null || true
 				fi
 			fi

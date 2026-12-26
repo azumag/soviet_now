@@ -712,9 +712,9 @@ class TestYieldGuard(unittest.TestCase):
 
 
 class TestYieldKeepsImproving(unittest.TestCase):
-    """yield は WILDCARD だけを止め、同じジョブで通常改善へ続ける。"""
+    """yield や WILDCARD の失敗では、同じジョブで通常改善へ続ける。"""
 
-    def _run_wildcard_section(self, *, yield_rc, parallel_reason):
+    def _run_wildcard_section(self, *, yield_rc, parallel_reason, parallel_rc=2):
         text = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")
         traps = text[text.index("_improve_install_default_traps() {"):]
         traps = traps[: traps.index("\n_improve_progress() {")]
@@ -738,11 +738,14 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 "open('calls.txt', 'a').write(' '.join(a[1:2]) + '\\n')\n"
                 "if '--result-file' in a:\n"
                 "    json.dump({'ok': False, 'reason': %r}, open(a[a.index('--result-file') + 1], 'w'))\n"
-                "    sys.exit(2)\n" % parallel_reason,
+                "    sys.exit(%d)\n" % (parallel_reason, parallel_rc),
                 encoding="utf-8",
             )
+            (root / "wildcard_perturb.py").write_text("print('{\"applied\": []}')\n", encoding="utf-8")
             script = "\n".join([
                 "log() { echo \"LOG $*\"; }",
+                "_ensure_strategy_runtime_params() { :; }",
+                "validate_strategy_with_helpers() { return 1; }",
                 "_improve_progress() { echo \"PROGRESS $*\"; }",
                 "_improve_note() { :; }",
                 "_improve_keep_main_game_running() { return 1; }",
@@ -769,7 +772,7 @@ class TestYieldKeepsImproving(unittest.TestCase):
             calls = root / "calls.txt"
             return proc, calls.read_text(encoding="utf-8") if calls.exists() else ""
 
-    def _assert_continued(self, proc):
+    def _assert_continued(self, proc, attempts=1):
         detail = proc.stdout + proc.stderr
         self.assertEqual(proc.returncode, 0, detail)
         # 直前の false で終了しない = errexit が残っていない。
@@ -780,7 +783,7 @@ class TestYieldKeepsImproving(unittest.TestCase):
         # lock に wildcard が残ると、回収処理が通常改善の終了処理を飛ばす。
         self.assertEqual(self.lock_data, {"improve_reason": "normal", "count": 3})
         # 評価が済んでいない試行は連続回数に数えない。
-        self.assertEqual(self.attempts["consecutive_wildcards"], 1)
+        self.assertEqual(self.attempts["consecutive_wildcards"], attempts)
 
     def test_yield_before_start_continues_with_normal_improvement(self):
         proc, calls = self._run_wildcard_section(yield_rc=0, parallel_reason="unused")
@@ -793,12 +796,74 @@ class TestYieldKeepsImproving(unittest.TestCase):
         self.assertIn("--cleanup-sessions", calls)
         self.assertIn("--cleanup-stale", calls)
 
-    def test_other_trial_failure_still_ends_the_job(self):
+    def test_trial_without_winner_continues_with_normal_improvement(self):
         proc, _ = self._run_wildcard_section(yield_rc=1, parallel_reason="no_candidate")
+        # 評価は終わっているので、この試行は連続回数に数える。
+        self._assert_continued(proc, attempts=2)
+
+    def test_infra_failure_and_invalid_direct_fallback_continues(self):
+        for reason in ("infra_failed", "infra_circuit_open"):
+            with self.subTest(reason=reason):
+                proc, _ = self._run_wildcard_section(yield_rc=1, parallel_reason=reason)
+                self._assert_continued(proc)
+                self.assertIn("direct wildcard perturb fallback", proc.stdout)
+                self.assertIn("PROGRESS normal 10 invalid_perturbation", proc.stdout)
+
+    def test_signalled_trial_ends_the_job(self):
+        proc, _ = self._run_wildcard_section(
+            yield_rc=1, parallel_reason="no_candidate", parallel_rc=143)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertNotIn("CONTINUED", proc.stdout)
         self.assertEqual(self.lock_data["improve_reason"], "wildcard")
-        self.assertEqual(self.attempts["consecutive_wildcards"], 2)
+
+
+class TestCandidateTmpDir(unittest.TestCase):
+    """Chrome の SingletonSocket が Unix socket のパス上限に収まること。"""
+
+    PROFILE = ("/home/ubuntu/soren/tmp/wildcard_parallel/run-20261226-113844/"
+               "slot-5/tmp/chromium_profile")
+
+    def test_socket_path_fits_and_is_distinct_per_slot(self):
+        path = wp.candidate_short_tmp_dir(self.PROFILE)
+        socket_path = f"{path}/org.chromium.Chromium.XXXXXX/SingletonSocket"
+        self.assertLess(len(socket_path.encode()), 100)
+        self.assertNotEqual(path, wp.candidate_short_tmp_dir(self.PROFILE.replace("slot-5", "slot-6")))
+
+    def test_dir_is_private_and_removed_by_cleanup(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = str(Path(td) / "chromium_profile")
+            path = Path(wp.ensure_candidate_short_tmp_dir(profile))
+            self.addCleanup(wp.remove_candidate_short_tmp_dir, profile)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            with mock.patch.object(wp, "stop_process"), \
+                    mock.patch.object(wp, "cleanup_chrome_profile_processes"):
+                wp._cleanup_candidate_runtime(None, profile, 19320)
+            self.assertFalse(path.exists())
+
+    def test_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = str(Path(td) / "chromium_profile")
+            link = wp.candidate_short_tmp_dir(profile)
+            link.symlink_to(td)
+            self.addCleanup(link.unlink)
+            with self.assertRaises(RuntimeError):
+                wp.ensure_candidate_short_tmp_dir(profile)
+
+
+class TestSoren91StoppingMarker(unittest.TestCase):
+    def test_marker_only_when_soren91_enabled(self):
+        text = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        start = text.index('if [ -n "${SOREN91_STOPPING_FILE:-}" ]')
+        block = text[start: text.index("\n\t\t\t\tfi\n", start) + 8]
+        for enabled in ("0", "1"):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as td:
+                marker = Path(td) / "stopping"
+                proc = subprocess.run(
+                    ["bash", "-c", block], capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "SOREN91_STOPPING_FILE": str(marker), "SOREN91_ENABLED": enabled},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(marker.exists(), enabled == "1")
 
 
 class TestRejectionStreakTrigger(unittest.TestCase):
