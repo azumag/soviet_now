@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

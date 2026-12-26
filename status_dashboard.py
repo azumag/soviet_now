@@ -21,7 +21,6 @@ from glob import glob
 from pathlib import Path
 
 from lib import reason_tags
-from lib.ai_backoff_status import load_status as load_ai_backoff_status
 from lib.country_names import (
     country_name,
     country_named_reason,
@@ -2098,6 +2097,15 @@ def ai_backoff_rows(ai_backoff, limit=AI_BACKOFF_MAX_ROWS):
         text = f"他{hidden}件 ({len(rows)}/{total} 停止中)"
         out.append((f"        {text}", f"        {DIM}{text}{RST}"))
     return out
+
+
+def load_ai_backoff_status():
+    """Load optional AI backoff state without making dashboard import depend on docich."""
+    try:
+        from lib.ai_backoff_status import load_status
+    except ImportError:
+        return None
+    return load_status()
 
 
 def render_ai_backoff_header():

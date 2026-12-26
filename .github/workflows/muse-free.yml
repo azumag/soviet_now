@@ -23,6 +23,8 @@ on:
       - 'tests/test_opencode_rate_limit_guard.py'
       - 'tests/test_opencode_rate_limit_delegation.py'
       - 'lib/ai_backoff_status.py'
+      - 'tests/fixtures/docich/lib/ai_backoff_status.py'
+      - 'tests/test_ai_backoff_status_delegation.py'
       - 'status_dashboard.py'
       - 'tests/test_ai_generate_backoff.py'
       - 'tests/test_ai_timeout_not_rate_limit.sh'
@@ -51,6 +53,8 @@ on:
       - 'tests/test_opencode_rate_limit_guard.py'
       - 'tests/test_opencode_rate_limit_delegation.py'
       - 'lib/ai_backoff_status.py'
+      - 'tests/fixtures/docich/lib/ai_backoff_status.py'
+      - 'tests/test_ai_backoff_status_delegation.py'
       - 'status_dashboard.py'
       - 'tests/test_ai_generate_backoff.py'
       - 'tests/test_ai_timeout_not_rate_limit.sh'
@@ -68,7 +72,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: python3 -m unittest tests.test_opencode_rate_limit_guard tests.test_opencode_rate_limit_delegation tests.test_ai_generate_backoff
+      - run: python3 -m unittest tests.test_opencode_rate_limit_guard tests.test_opencode_rate_limit_delegation tests.test_ai_generate_backoff tests.test_ai_backoff_status_delegation
       - run: bash tests/test_ai_timeout_not_rate_limit.sh
       - run: bash tests/test_vercel_opencode_backend.sh
       - run: bash tests/test_ai_dispatch_diagnostics.sh
