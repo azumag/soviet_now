@@ -3,6 +3,7 @@
 # deny-by-default gate: role=viewer以外は認証済みtransport(#38)完了まで常にdeny。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/twitch_cmd_registry_test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
@@ -17,7 +18,7 @@ source "$ROOT/lib/twitch_command_registry.sh"
 
 # 1) スキーマ: 期待するcommand全てにrequired_role/side_effect/rate_limit/confirmation/
 #    idempotency/auditの6フィールドが全て非空で登録されている。
-expected_ids="clip stream_start audio_repair pitch tempo voice_style asmr ntrob doushi"
+expected_ids="clip audio_repair pitch tempo voice_style asmr ntrob doushi"
 for id in $expected_ids; do
     twitch_cmd_registered "$id" && ok || ng "registered: $id"
     for field in role side_effect rate_limit confirmation idempotency audit; do
@@ -35,27 +36,26 @@ twitch_cmd_authorize "clip" "" "false" && ok || ng "viewer role allow (no identi
 twitch_cmd_authorize "clip" "999" "true" && ok || ng "viewer role allow (even with mod flag)"
 
 # 4) role!=viewer は未認証transportの間、broadcaster/mod badgeがあっても常にdeny
-twitch_cmd_authorize "stream_start" "111" "true" && ng "stream_start must deny while transport unauthenticated (broadcaster)" || ok
 twitch_cmd_authorize "audio_repair" "111" "true" && ng "audio_repair must deny while transport unauthenticated (broadcaster)" || ok
 twitch_cmd_authorize "pitch" "111" "true" && ng "pitch must deny while transport unauthenticated (mod)" || ok
 twitch_cmd_authorize "tempo" "111" "true" && ng "tempo must deny while transport unauthenticated (mod)" || ok
 
 # 5) spoofed 表示名 / badge文字列を直接authorizeに渡しても関係ない
 #    (authorizeはis_mod_or_broadcasterのbool以外、表示名を一切見ない)
-twitch_cmd_authorize "stream_start" "111" "false" && ng "stream_start must deny for non-mod even if badges text says broadcaster elsewhere" || ok
+twitch_cmd_authorize "audio_repair" "111" "false" && ng "audio_repair must deny for non-mod even if badges text says operator elsewhere" || ok
 
 # 6) 認証済みtransport (#38完了後の想定) では、正しいroleとstable user-idがあれば許可、
-#    無ければ拒否する。
+#    無ければ拒否する。stream_start は廃止済みOBS backend integration撤去後はregistryにも残さない。
 TWITCH_TRANSPORT_AUTHENTICATED=1
-twitch_cmd_authorize "stream_start" "111" "true" && ok || ng "stream_start allow once transport authenticated + broadcaster"
-twitch_cmd_authorize "stream_start" "111" "false" && ng "stream_start deny once transport authenticated but not broadcaster" || ok
-twitch_cmd_authorize "stream_start" "" "true" && ng "stream_start deny without stable user-id even if authenticated" || ok
+twitch_cmd_authorize "audio_repair" "111" "true" && ok || ng "audio_repair allow once transport authenticated + operator"
+twitch_cmd_authorize "audio_repair" "111" "false" && ng "audio_repair deny once transport authenticated but not operator" || ok
+twitch_cmd_authorize "audio_repair" "" "true" && ng "audio_repair deny without stable user-id even if authenticated" || ok
 TWITCH_TRANSPORT_AUTHENTICATED=0
 
 # 7) audit ログに全決定が記録される
 [ -s "$TWITCH_CMD_AUDIT_LOG" ] && ok || ng "audit log written"
 grep -q "cmd=no_such_command" "$TWITCH_CMD_AUDIT_LOG" && ok || ng "audit log contains deny for unregistered command"
-grep -q "cmd=stream_start" "$TWITCH_CMD_AUDIT_LOG" && ok || ng "audit log contains stream_start decisions"
+grep -q "cmd=audio_repair" "$TWITCH_CMD_AUDIT_LOG" && ok || ng "audit log contains audio_repair decisions"
 
 # 8) rate limit ヘルパー
 cd_file="$WORK/cooldown"

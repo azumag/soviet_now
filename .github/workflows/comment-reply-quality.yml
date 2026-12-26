@@ -62,6 +62,12 @@ on:
       - 'tests/test_twitch_tls_transport.sh'
       - 'tests/test_twitch_tls_transport_delegation.py'
       - 'tests/test_twitch_chat_daemon_tls_e2e.sh'
+      - 'lib/twitch_command_registry.sh'
+      - 'tests/fixtures/docich/lib/twitch_command_registry.sh'
+      - 'tests/test_twitch_command_registry.sh'
+      - 'tests/test_twitch_command_registry_delegation.py'
+      - 'tests/test_twitch_command_authz_static.sh'
+      - 'tests/test_twitch_chat_daemon_authz.sh'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -130,6 +136,12 @@ on:
       - 'tests/test_twitch_tls_transport.sh'
       - 'tests/test_twitch_tls_transport_delegation.py'
       - 'tests/test_twitch_chat_daemon_tls_e2e.sh'
+      - 'lib/twitch_command_registry.sh'
+      - 'tests/fixtures/docich/lib/twitch_command_registry.sh'
+      - 'tests/test_twitch_command_registry.sh'
+      - 'tests/test_twitch_command_registry_delegation.py'
+      - 'tests/test_twitch_command_authz_static.sh'
+      - 'tests/test_twitch_chat_daemon_authz.sh'
       - 'workers/chat_worker.sh'
       - 'youtube_chat.sh'
       - 'kick_chat.sh'
@@ -197,6 +209,15 @@ jobs:
           bash -n lib/twitch_tls_transport.sh
           bash tests/test_twitch_tls_transport.sh
           python3 -m unittest -v tests.test_twitch_tls_transport_delegation
+      - name: Twitch command registry delegation regressions
+        env:
+          DOCICH_ROOT: ${{ github.workspace }}/tests/fixtures/docich
+        run: |
+          bash -n lib/twitch_command_registry.sh
+          bash tests/test_twitch_command_registry.sh
+          bash tests/test_twitch_command_authz_static.sh
+          bash tests/test_twitch_chat_daemon_authz.sh
+          python3 -m unittest -v tests.test_twitch_command_registry_delegation
       - name: Raid and country-name regression tests
         run: python3 -m unittest tests.test_raid_research tests.test_country_stage_names
       - name: Shell syntax and comment delivery contracts
