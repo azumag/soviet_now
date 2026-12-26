@@ -33,12 +33,28 @@ def item(title: str, published_ts: int, scope: str = "") -> dict:
 class NewsFreshnessTest(unittest.TestCase):
     def setUp(self):
         self.old_paths = (fetch_news.PAST_NEWS, fetch_news.PAST_NEWS_LINK_HASHES)
+        self.old_filters = (
+            fetch_news.is_low_value_news_title,
+            fetch_news.is_public_interest_news_title,
+        )
         fetch_news.PAST_NEWS = "/dev/null"
         fetch_news.PAST_NEWS_LINK_HASHES = "/dev/null"
         fetch_news.NEWS_MAX_AGE_HOURS = 48
+        # フィルタ実装は docich 正本へ移管済み。ここでは fetch_news が
+        # フィルタ結果を正しく配線することだけを合成スタブで確認する。
+        fetch_news.is_low_value_news_title = lambda title: any(
+            marker in title for marker in ("人気俳優", "新型スマートフォン")
+        )
+        fetch_news.is_public_interest_news_title = lambda title: any(
+            marker in title for marker in ("中央銀行", "政府", "国会")
+        )
 
     def tearDown(self):
         fetch_news.PAST_NEWS, fetch_news.PAST_NEWS_LINK_HASHES = self.old_paths
+        (
+            fetch_news.is_low_value_news_title,
+            fetch_news.is_public_interest_news_title,
+        ) = self.old_filters
 
     def test_rejects_stale_and_unknown_dates(self):
         now = int(time.time())

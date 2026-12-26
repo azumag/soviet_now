@@ -13,6 +13,18 @@ SPEC.loader.exec_module(podcast_build)
 
 
 class PodcastNewsTopicFilterTest(unittest.TestCase):
+    def setUp(self):
+        self.old_filters = (podcast_build.is_low_value_news_title, podcast_build.is_sports_title)
+        # フィルタ実装は docich 正本へ移管済み。ここでは podcast_build が
+        # フィルタ結果を正しく使うことだけを合成スタブで確認する。
+        podcast_build.is_low_value_news_title = lambda text: any(
+            marker in text for marker in ("映画祭", "新製品発表")
+        )
+        podcast_build.is_sports_title = lambda text: "テニス" in text
+
+    def tearDown(self):
+        podcast_build.is_low_value_news_title, podcast_build.is_sports_title = self.old_filters
+
     def test_excludes_entertainment_product_and_sports_news(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
