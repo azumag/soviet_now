@@ -17,6 +17,7 @@ if ! command -v flock >/dev/null 2>&1; then
 	exit 0
 fi
 
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 export OPENCODE_ROTATION_GATE="$TMP/gate.lock"
 export OPENCODE_ROTATION_GATE_WAIT_SEC=1
 # shellcheck source=../lib/opencode_db_retention.sh

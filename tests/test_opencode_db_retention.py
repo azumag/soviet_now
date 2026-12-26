@@ -18,6 +18,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("DOCICH_ROOT", str(ROOT / "tests" / "fixtures" / "docich"))
 SPEC = importlib.util.spec_from_file_location(
     "opencode_db_retention", ROOT / "lib" / "opencode_db_retention.py"
 )
