@@ -44,6 +44,10 @@ on:
       - 'enqueue_audio_trigger.sh'
       - 'workers/audio_worker.sh'
       - 'lib/closed_captions.sh'
+      - 'lib/closed_captions.py'
+      - 'native/ffmpeg/poc.sh'
+      - 'tests/test_closed_captions.py'
+      - 'docs/twitch_closed_captions.md'
       - 'lib/poll_wait.sh'
       - 'lib/normalize_speech_text.py'
       - 'tests/test_docich_audio_delegation.py'
@@ -103,6 +107,10 @@ on:
       - 'enqueue_audio_trigger.sh'
       - 'workers/audio_worker.sh'
       - 'lib/closed_captions.sh'
+      - 'lib/closed_captions.py'
+      - 'native/ffmpeg/poc.sh'
+      - 'tests/test_closed_captions.py'
+      - 'docs/twitch_closed_captions.md'
       - 'lib/poll_wait.sh'
       - 'lib/normalize_speech_text.py'
       - 'tests/test_docich_audio_delegation.py'
@@ -148,11 +156,11 @@ jobs:
       - name: Docich delegation regressions
         run: python3 -m unittest -v tests.test_docich_delegation
       - name: Docich audio delegation regressions
-        run: python3 -m unittest -v tests.test_docich_audio_delegation
+        run: python3 -m unittest -v tests.test_docich_audio_delegation tests.test_closed_captions
       - name: Docich audio delegation syntax
         run: |
           bash -n workers/audio_worker.sh say_enqueue.sh voicevox_tts.sh google_tts.sh coeiroink_tts.sh english_tts.sh bilingual_comment_tts.sh enqueue_audio_trigger.sh lib/closed_captions.sh lib/poll_wait.sh
-          python3 -m py_compile lib/docich_queue_helper.py lib/normalize_speech_text.py lib/weather_audio_consumer.py
+          python3 -m py_compile lib/docich_queue_helper.py lib/normalize_speech_text.py lib/weather_audio_consumer.py lib/closed_captions.py
       - name: Docich radio delegation regressions
         run: python3 -m unittest -v tests.test_docich_radio_delegation
       - name: Docich radio delegation syntax
