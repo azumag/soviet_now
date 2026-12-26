@@ -1,137 +1,56 @@
 #!/usr/bin/env python3
-"""docich#33: viewer bug-report ingestion for the read-only diagnostic pipeline.
+"""viewer bug-report ingestion helper の委譲入口。
 
-Splits every incoming report into two disjoint stores:
-
-- ``events_dir``: long-lived, safe metadata only -- ``event_id / category /
-  time / redacted_context_hash / source``. No raw comment text or viewer
-  identity ever reaches this store.
-- ``spool_dir``: the *restricted* short-TTL spool holding the raw comment
-  text and viewer handle, so an operator can still look at the original
-  report if genuinely needed. Every entry carries ``expires_at`` and is
-  deleted by ``redacted_diag_spool_gc.py`` once it passes -- see that module
-  for the purge logic and its tests for the TTL behaviour.
-
-This module is intentionally NOT wired into ``broadcast/comment.sh`` by this
-change (see docich#33 PR notes): it is a standalone, independently testable
-building block. Wiring a production ingestion call site is a follow-up.
-
-Stdlib only.
+実装の正本は docich の lib/redacted_diag_ingest.py（ADR 0006）。
+既存のdiagnostics/comment呼び出し互換のため、このパスはfail-closedの
+委譲shimとして残す。
 """
-
 from __future__ import annotations
 
-import argparse
-import json
+import importlib.util
 import os
-import stat
-import sys
-import tempfile
-import time
-import uuid
 from pathlib import Path
-from typing import Any
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib import redacted_diag_redact as redact  # noqa: E402
-
-DEFAULT_TTL_SEC = 24 * 3600  # matches the existing 24h dedup window used elsewhere in this repo
+import sys
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any], mode: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=str(path.parent))
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2, sort_keys=True)
-            f.write("\n")
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-def ingest_report(
-    *,
-    category: str,
-    user: str,
-    comment: str,
-    source: str,
-    events_dir: Path,
-    spool_dir: Path,
-    ttl_sec: int = DEFAULT_TTL_SEC,
-    now: int | None = None,
-    event_id: str | None = None,
-) -> dict[str, Any]:
-    """Ingest one raw viewer report; return the safe event record only.
-
-    The caller (and anything downstream of the return value) never sees the
-    raw comment/user -- those are only ever written to ``spool_dir``.
-    """
-    if now is None:
-        now = int(time.time())
-    if event_id is None:
-        event_id = uuid.uuid4().hex
-
-    comment = comment or ""
-    user = user or ""
-    category = category or "unknown"
-
-    event = {
-        "event_id": event_id,
-        "category": category,
-        "time": now,
-        "redacted_context_hash": redact.redacted_context_hash(category, comment),
-        "source": source or "unknown",
-    }
-    _atomic_write_json(Path(events_dir) / f"{event_id}.json", event, 0o644)
-
-    restricted = {
-        "event_id": event_id,
-        "user": user,
-        "comment": comment,
-        "category": category,
-        "source": source or "unknown",
-        "ingested_at": now,
-        "expires_at": now + int(ttl_sec),
-    }
-    restricted_path = Path(spool_dir) / f"{event_id}.json"
-    _atomic_write_json(restricted_path, restricted, 0o600)
-    try:
-        os.chmod(spool_dir, stat.S_IRWXU)
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
     except OSError:
-        pass
-
-    return event
+        return None
 
 
-def _main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--category", required=True)
-    p.add_argument("--user", default="")
-    p.add_argument("--comment", required=True)
-    p.add_argument("--source", default="unknown")
-    p.add_argument("--events-dir", required=True)
-    p.add_argument("--spool-dir", required=True)
-    p.add_argument("--ttl-sec", type=int, default=DEFAULT_TTL_SEC)
-    args = p.parse_args(argv)
-
-    event = ingest_report(
-        category=args.category,
-        user=args.user,
-        comment=args.comment,
-        source=args.source,
-        events_dir=Path(args.events_dir),
-        spool_dir=Path(args.spool_dir),
-        ttl_sec=args.ttl_sec,
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
     )
-    print(json.dumps(event, ensure_ascii=False, sort_keys=True))
-    return 0
 
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-if __name__ == "__main__":
-    raise SystemExit(_main())
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/redacted_diag_ingest.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)
