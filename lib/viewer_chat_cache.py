@@ -1,68 +1,56 @@
-"""Refresh ChatObs only when its successfully read source snapshot changes."""
+#!/usr/bin/env python3
+"""viewer_chat_cache.py の委譲入口。
 
-import json
+実装の正本は docich の lib/viewer_chat_cache.py（ADR 0006）。
+既存の viewer chat monitor/overlay 呼び出し互換のため、このパスは fail-closed の
+委譲 shim として残す。
+"""
+from __future__ import annotations
+
+import importlib.util
 import os
-import subprocess
+from pathlib import Path
+import sys
 
 
-def source_snapshot(stat):
-    """Use input identity, not the later JSON publication time, as the watermark."""
-    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
-
-
-def monitor_lookback(value):
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        return max(20, int(value))
-    except (TypeError, ValueError):
-        return 200
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
 
 
-def _valid_cache(payload, source_file, snapshot, lookback):
-    return (
-        isinstance(payload, dict)
-        and payload.get("source") == source_file
-        and "source_snapshot" in payload
-        and payload["source_snapshot"] == snapshot
-        and payload.get("lookback") == lookback
-        and isinstance(payload.get("epoch"), int)
-        and isinstance(payload.get("latest"), str)
-        and isinstance(payload.get("recent"), list)
-        and all(isinstance(line, str) for line in payload["recent"])
-        and isinstance(payload.get("count"), int)
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
     )
 
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-def refresh_viewer_chat_monitor_if_changed(source_file, monitor_file, lookback=200):
-    """Keep failed reads retryable and leave the previous summary intact.
-
-    This runs in the HTML renderer's existing Python process, so an unchanged
-    source does not launch a stat command or another Python interpreter.
-    """
-    source_file = os.fspath(source_file)
-    monitor_file = os.fspath(monitor_file)
-    lookback = monitor_lookback(lookback)
-    try:
-        snapshot = source_snapshot(os.stat(source_file))
-    except FileNotFoundError:
-        snapshot = None
-    except OSError:
-        return False
-    try:
-        with open(monitor_file, encoding="utf-8") as stream:
-            payload = json.load(stream)
-        if _valid_cache(payload, source_file, snapshot, lookback):
-            return False
-    except (OSError, ValueError):
-        # Absent input and absent cache need no producer. A removed input with
-        # an existing summary still refreshes to an empty, valid snapshot.
-        if snapshot is None and not os.path.exists(monitor_file):
-            return False
-    env = dict(os.environ, VIEWER_CHAT_MONITOR_SOURCE=source_file,
-               VIEWER_CHAT_MONITOR_FILE=monitor_file,
-               VIEWER_CHAT_MONITOR_LOOKBACK=str(lookback))
-    try:
-        result = subprocess.run(["./viewer_chat_monitor.sh", "json"], env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    return result.returncode == 0
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/viewer_chat_cache.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)

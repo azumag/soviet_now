@@ -6,13 +6,15 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Exercise the real producer and the in-process gate, without a watcher or VM.
-mkdir -p "$TMP/lib"
+mkdir -p "$TMP/lib" "$TMP/docich-fixture/lib"
 cp "$REPO_ROOT/lib/viewer_chat_cache.py" "$TMP/lib/"
+cp "$REPO_ROOT/lib/docich_queue_helper.py" "$TMP/lib/"
+cp "$REPO_ROOT/tests/fixtures/docich/lib/viewer_chat_cache.py" "$TMP/docich-fixture/lib/"
 cp "$REPO_ROOT/viewer_chat_monitor.sh" "$TMP/"
 printf 'ELOOP_LIB_DIR="$PWD"\n' >"$TMP/eloop_lib.sh"
 chmod +x "$TMP/viewer_chat_monitor.sh"
 cd "$TMP"
-python3 - <<'PY'
+DOCICH_ROOT="$TMP/docich-fixture" python3 - <<'PY'
 import json
 from pathlib import Path
 

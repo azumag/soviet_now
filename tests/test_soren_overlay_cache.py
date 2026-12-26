@@ -104,6 +104,11 @@ class SorenOverlayCacheTests(unittest.TestCase):
         (self.root / "lib").mkdir()
         shutil.copyfile(ROOT / "lib/viewer_chat_cache.py",
                         self.root / "lib/viewer_chat_cache.py")
+        shutil.copyfile(ROOT / "lib/docich_queue_helper.py",
+                        self.root / "lib/docich_queue_helper.py")
+        docich_helper = self.root / "docich-fixture" / "lib" / "viewer_chat_cache.py"
+        docich_helper.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "tests/fixtures/docich/lib/viewer_chat_cache.py", docich_helper)
         shutil.copyfile(ROOT / "viewer_chat_monitor.sh",
                         self.root / "viewer_chat_monitor.sh")
         (self.root / "viewer_chat_monitor.sh").chmod(0o755)
@@ -121,6 +126,7 @@ class SorenOverlayCacheTests(unittest.TestCase):
             "PATH": str(entry_dir) + os.pathsep + os.environ.get("PATH", os.defpath),
             "HOME": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
+            "DOCICH_ROOT": str(self.root / "docich-fixture"),
             "VIEWER_CHAT_MONITOR_SOURCE": str(self.source),
             "VIEWER_CHAT_MONITOR_FILE": str(self.monitor),
             "VIEWER_CHAT_MONITOR_LOOKBACK": "200",

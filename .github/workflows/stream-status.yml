@@ -24,6 +24,8 @@ on:
       - 'viewer_chat_monitor.sh'
       - 'lib/viewer_chat_cache.py'
       - 'tests/test_soren_overlay_cache.py'
+      - 'tests/test_viewer_chat_cache_delegation.py'
+      - 'tests/fixtures/docich/lib/viewer_chat_cache.py'
       - 'tests/test_soren_overlay_fail_open.py'
       - 'tests/test_soren_overlay_viewer_refresh.sh'
       - 'tests/test_soren_overlay_idle_cpu.py'
@@ -67,6 +69,8 @@ on:
       - 'viewer_chat_monitor.sh'
       - 'lib/viewer_chat_cache.py'
       - 'tests/test_soren_overlay_cache.py'
+      - 'tests/test_viewer_chat_cache_delegation.py'
+      - 'tests/fixtures/docich/lib/viewer_chat_cache.py'
       - 'tests/test_soren_overlay_fail_open.py'
       - 'tests/test_soren_overlay_viewer_refresh.sh'
       - 'tests/test_soren_overlay_idle_cpu.py'
@@ -124,6 +128,7 @@ jobs:
           tests.test_soren_overlay_idle_cpu
           tests.test_soren_overlay_render
           tests.test_soren_overlay_cache tests.test_soren_overlay_fail_open
+          tests.test_viewer_chat_cache_delegation
           tests.test_event_overlay_renderer tests.test_show_status_builtin_read tests.test_status_snapshot
           tests.test_escape_mechanisms
       - run: python3 -m unittest tests.test_cpu_idle_paths
