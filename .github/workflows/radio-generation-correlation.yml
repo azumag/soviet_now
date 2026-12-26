@@ -5,18 +5,22 @@ on:
     paths:
       - 'lib/ai_generate.sh'
       - 'lib/ai_queue_observability.sh'
+      - 'tests/fixtures/docich/lib/ai_queue_observability.sh'
       - 'broadcast/radio_engine.sh'
       - 'broadcast/radio_state.sh'
       - 'tests/test_ai_queue_observability.sh'
+      - 'tests/test_ai_queue_observability_delegation.sh'
       - '.github/workflows/radio-generation-correlation.yml'
   push:
     branches: [main]
     paths:
       - 'lib/ai_generate.sh'
       - 'lib/ai_queue_observability.sh'
+      - 'tests/fixtures/docich/lib/ai_queue_observability.sh'
       - 'broadcast/radio_engine.sh'
       - 'broadcast/radio_state.sh'
       - 'tests/test_ai_queue_observability.sh'
+      - 'tests/test_ai_queue_observability_delegation.sh'
       - '.github/workflows/radio-generation-correlation.yml'
 
 permissions:
@@ -31,4 +35,5 @@ jobs:
         with:
           persist-credentials: false
       - run: bash tests/test_ai_queue_observability.sh
+      - run: bash tests/test_ai_queue_observability_delegation.sh
       - run: bash -n lib/ai_generate.sh lib/ai_queue_observability.sh broadcast/radio_engine.sh broadcast/radio_state.sh
