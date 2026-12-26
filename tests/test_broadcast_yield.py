@@ -18,6 +18,16 @@ import unittest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def write_yield_docich(root):
+    target = os.path.join(root, "lib", "broadcast_yield.sh")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copy2(
+        os.path.join(REPO, "tests", "fixtures", "docich", "lib", "broadcast_yield.sh"),
+        target,
+    )
+    return root
+
+
 def run(args, env_extra=None, cwd=REPO, timeout=20):
     env = dict(os.environ)
     env.pop("EXPLORE_MODE", None)
@@ -36,11 +46,13 @@ class YieldEnv:
         test.addCleanup(self.tmp.cleanup)
         self.state = os.path.join(self.tmp.name, "broadcast_yield.json")
         self.audit = os.path.join(self.tmp.name, "audit.jsonl")
+        self.docich = write_yield_docich(os.path.join(self.tmp.name, "docich"))
 
     def env(self):
         return {
             "BROADCAST_YIELD_STATE_FILE": self.state,
             "BROADCAST_YIELD_AUDIT_FILE": self.audit,
+            "DOCICH_ROOT": self.docich,
         }
 
     def activate(self, corner="weather", ttl=3600):
@@ -85,6 +97,7 @@ class TestControl(unittest.TestCase):
             env = {k: v for k, v in os.environ.items()
                    if k not in ("BROADCAST_YIELD_STATE_FILE", "PYTEST_CURRENT_TEST")}
             env["SOREN_PROD_ROOT"] = root
+            env["DOCICH_ROOT"] = write_yield_docich(os.path.join(root, "docich"))
             command = ["bash", os.path.join(root, "broadcast_yield_control.sh"), "deactivate"]
             refused = subprocess.run(
                 command, env={**env, "PYTEST_CURRENT_TEST": "x (call)"},
