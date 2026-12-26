@@ -88,6 +88,8 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
         )
         viewer_cache = docich / "lib" / "viewer_chat_cache.py"
         shutil.copy2(ROOT / "tests/fixtures/docich/lib/viewer_chat_cache.py", viewer_cache)
+        background_priority = docich / "lib" / "background_priority.sh"
+        shutil.copy2(ROOT / "tests/fixtures/docich/lib/background_priority.sh", background_priority)
         # These two shell entrypoints are deliberately side-effect-free stubs.
         (self.root / "eloop_lib.sh").write_text(
             'ELOOP_LIB_DIR="$PWD"\n', encoding="utf-8"
