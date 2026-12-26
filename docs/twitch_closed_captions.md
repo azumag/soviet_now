@@ -9,7 +9,7 @@ VOICEVOXで再生する日本語発話を短い英語へ翻訳し、OBSや字幕
 ## 構成
 
 1. `say_enqueue.sh` がVOICEVOX用の日本語チャンクを確定します。Deferred radioの事前生成では、結合WAVだけでなく、同じ境界の個別WAV・日本語チャンクをprivate bundleとして保存します。
-2. `lib/closed_captions.py` がローカルのOpenAI互換endpointへ一括翻訳を依頼します。モデル応答は `{"translations":[...]}` のJSONだけを受理し、thinking、tool trace、Markdown、説明文が前後に付いた応答は字幕計画ごと破棄します。配列の件数が音声チャンクより少ない場合は利用できる先頭分だけ字幕化し、余分な翻訳は無視します。
+2. 互換入口 `lib/closed_captions.py` がdocich正本 `src/docich/captions.py` へ委譲し、正本がローカルのOpenAI互換endpointへ一括翻訳を依頼します。モデル応答は `{"translations":[...]}` のJSONだけを受理し、thinking、tool trace、Markdown、説明文が前後に付いた応答は字幕計画ごと破棄します。配列の件数が音声チャンクより少ない場合は利用できる先頭分だけ字幕化し、余分な翻訳は無視します。
 3. 英文を保守的なASCIIへ正規化し、1行32文字、最大2行、1チャンク1ページへ制限します。
 4. `lib/closed_captions.sh` が翻訳とVOICEVOX合成を並行させ、再生中に次チャンクを `prepare`、音声境界で `commit`、発話終了時に `clear` します。事前生成ラジオもbundleの個別WAVを同じ順で再生するため、結合WAVを一括再生して字幕境界を失うことはありません。
 5. FFmpegの `docichcc` filterが0600のUnix socketからNDJSONを受け、libcaptionでCC1 pop-on字幕へ変換します。`AV_FRAME_DATA_A53_CC` をFFmpegの `ccfifo` でフレームレートに合わせて配り、libx264の `-a53cc 1` がH.264 SEIへ格納します。
@@ -54,6 +54,8 @@ DOCICH_FFMPEG_CONFIGURE_ARGS="--enable-libpulse --enable-gnutls" \
 DOCICH_CC_FFMPEG_BIN=/home/ubuntu/build/docich-cc/ffmpeg-install/bin/ffmpeg \
   ./native/ffmpeg/poc.sh /tmp/docich-cc-poc.ts
 ```
+
+このPoCの `lib/closed_captions.py` はdocich正本へのfail-closed委譲なので、本番配置と同じくdocich checkoutが必要です。
 
 成功時は `prepared`、`committed`、`cleared` に加え、A/53 payloadの存在と、埋め込んだ固定英文をlibcaptionで再復号できたことを示す `"verified":true` が出ます。
 
