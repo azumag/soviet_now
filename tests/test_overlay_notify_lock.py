@@ -17,6 +17,8 @@ def prepare_root(root, source=SOURCE):
     (root / "core").mkdir(parents=True)
     for name in ("overlay_notify.sh", "generate_event_overlay.py", "core/config.sh"):
         shutil.copyfile(source / name, root / name)
+    fixture = source / "tests" / "fixtures" / "docich"
+    shutil.copytree(fixture, root / "docich")
     # Core config migrations are outside the writer under test.
     (root / "tmp/state").mkdir(parents=True)
     (root / "tmp/state/.migrated").touch()
@@ -26,6 +28,7 @@ def native_env(root, events=None):
     return dict(os.environ, EXPLORE_MODE="0", EVENT_OVERLAY_KEEP_EVENTS="500",
                 EVENT_OVERLAY_EVENTS_FILE=str(events or root / "tmp/state/overlay_events.jsonl"),
                 EVENT_OVERLAY_HTML_FILE=str(root / "tmp/state/event_overlay.html"),
+                DOCICH_ROOT=str(root / "docich"),
                 OVERLAY_NOTIFY_OBS_SHOW="0")
 
 
@@ -90,7 +93,7 @@ class TestNativeOverlayLock(unittest.TestCase):
             prepare_root(root)
             docich = root / "docich"
             renderer = docich / "src/docich/broadcast_event_overlay.py"
-            renderer.parent.mkdir(parents=True)
+            renderer.parent.mkdir(parents=True, exist_ok=True)
             renderer.write_text(
                 "import sys\n"
                 "from pathlib import Path\n"
@@ -113,7 +116,7 @@ class TestNativeOverlayLock(unittest.TestCase):
             prepare_root(root)
             docich = root / "docich"
             renderer = docich / "src/docich/broadcast_event_overlay.py"
-            renderer.parent.mkdir(parents=True)
+            renderer.parent.mkdir(parents=True, exist_ok=True)
             renderer.write_text("import sys; sys.exit(17)\n", encoding="utf-8")
             env = dict(native_env(root), DOCICH_ROOT=str(docich))
             result = subprocess.run(native_command(root, "fallback"), env=env,

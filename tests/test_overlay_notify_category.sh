@@ -11,6 +11,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+export DOCICH_ROOT="$repo_root/tests/fixtures/docich"
 export EVENT_OVERLAY_EVENTS_FILE="$test_root/overlay_events.jsonl"
 export EVENT_OVERLAY_KEEP_EVENTS=10
 export EVENT_OVERLAY_HTML_FILE="$test_root/overlay.html"
@@ -29,7 +30,7 @@ for category in game worker chat radio prediction rollback system deadline; do
 	"$repo_root/overlay_notify.sh" "$category" "t-$category" "b" "info" >/dev/null 2>&1
 done
 for category in game worker chat radio prediction rollback system deadline; do
-	grep -q "\"category\":\"$category\"" "$test_root/overlay_events.jsonl"
+	grep -Eq "\"category\":[[:space:]]*\"$category\"" "$test_root/overlay_events.jsonl"
 done
 
 echo "overlay notify category tests passed"

@@ -1,10 +1,10 @@
 name: Overlay notify category gate
 on:
   pull_request:
-    paths: ['overlay_notify.sh', 'tests/test_overlay_notify_category.sh', '.github/workflows/overlay-notify-category.yml']
+    paths: ['overlay_notify.sh', 'tests/test_overlay_notify_category.sh', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', '.github/workflows/overlay-notify-category.yml']
   push:
     branches: [main]
-    paths: ['overlay_notify.sh', 'tests/test_overlay_notify_category.sh', '.github/workflows/overlay-notify-category.yml']
+    paths: ['overlay_notify.sh', 'tests/test_overlay_notify_category.sh', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', '.github/workflows/overlay-notify-category.yml']
 permissions:
   contents: read
 jobs:
