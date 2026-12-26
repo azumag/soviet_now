@@ -835,7 +835,7 @@ json.dump(d,open(f,'w'))
 
 	# バージョン保存・ベスト判定・履歴アーカイブ
 	save_strategy_version "$LAST_SCORE"
-	update_best "$LAST_SCORE" && _create_twitch_clip "🏆 NEW HIGH SCORE: ${LAST_SCORE}! (Game #${game_num_display})" "$game_num_display"
+	update_best "$LAST_SCORE" && _create_twitch_clip "[ソ連ゲーム] 🏆 NEW HIGH SCORE: ${LAST_SCORE}! (Game #${game_num_display})" "$game_num_display"
 	LAST_CREATED_ARCHIVE_FILE=""
 	archive_history "$LAST_SCORE" || true
 
@@ -1120,7 +1120,7 @@ extra = f" | {extra}" if extra else ""
 print(f"[{count}/{cycle}] score={raw}{bonus_str} | {raw_avg_str}eval_avg={eval_avg}{russia_str}{soviet_str}{extra} (あと{remain}試合)")
 PY
 		)
-		enqueue_chat_message "${pred_progress}" "eloop"
+		enqueue_chat_message "${pred_progress:+[ソ連ゲーム] ${pred_progress}}" "eloop"
 	fi
 
 	# 毎試合の git commit は廃止: 改善終了時 (eloop_improve.sh) と粛清時 (regression.sh) の

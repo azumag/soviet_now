@@ -283,7 +283,7 @@ _improve_flow_notify() {
 		./overlay_notify.sh worker "$full_title" "$body" "$level" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$chat" ] && [ "${IMPROVE_FLOW_CHAT_ENABLED:-0}" = "1" ]; then
-		enqueue_chat_message "$chat" "improve_flow" 4 || true
+		enqueue_chat_message "[ソ連ゲーム] $chat" "improve_flow" 4 || true
 	fi
 }
 
@@ -1818,7 +1818,7 @@ PY
 				if [ ! -f "$_handover_guard" ]; then
 					touch "$_handover_guard"
 					enqueue_audio_text "戦略改善終了。交代します" "soren91_handover" "${SOREN91_VOICEVOX_SPEAKER:-46}"
-					enqueue_chat_message "戦略改善終了。交代します" "improve"
+					enqueue_chat_message "[ソ連ゲーム] 戦略改善終了。交代します" "improve"
 				else
 					log "[IMPROVE] 交代アナウンス重複スキップ (guard存在)"
 				fi
@@ -2218,7 +2218,7 @@ PY
 		./overlay_notify.sh worker "中華AI 早期改善を決断 (game ${GAME_NUM:-?})" "直近${_fresh_n}試合は最高${_fresh_country}でロシア建国0。建国実績のある安定版に追いつけていないため、通常の${MIN_GAMES_BEFORE_IMPROVE:-12}試合を待たず戦略を練り直します。" "warn" >/dev/null 2>&1 || true
 	fi
 	if command -v enqueue_chat_message >/dev/null 2>&1; then
-		enqueue_chat_message "中華AI、戦略を早期見直し！直近${_fresh_n}試合は最高${_fresh_country}でロシア建国に届かず。建国実績のある安定版に追いつけていないので、通常の${MIN_GAMES_BEFORE_IMPROVE:-12}試合を待たずに改善を始めます" "fresh_objective" 4 || true
+		enqueue_chat_message "[ソ連ゲーム] 中華AI、戦略を早期見直し！直近${_fresh_n}試合は最高${_fresh_country}でロシア建国に届かず。建国実績のある安定版に追いつけていないので、通常の${MIN_GAMES_BEFORE_IMPROVE:-12}試合を待たずに改善を始めます" "fresh_objective" 4 || true
 	fi
 	_clear_accumulated_data
 	return 0
@@ -3380,7 +3380,7 @@ _start_improvement_job() {
 			soren91_start
 			if command -v soren91_is_running >/dev/null 2>&1 && soren91_is_running 2>/dev/null; then
 				# Twitch チャットに戦略改善開始を通知
-				enqueue_chat_message "中華AIが戦略を改善中。その間、メリケンAIがソ連ゲーム91で同志を迎え撃ちます。挑戦お待ちしています ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "improve"
+				enqueue_chat_message "[ソ連ゲーム] 中華AIが戦略を改善中。その間、メリケンAIがソ連ゲーム91で同志を迎え撃ちます。挑戦お待ちしています ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "improve"
 			else
 				log "[IMPROVE] soren91 は停止処理中のため起動通知をスキップ"
 			fi

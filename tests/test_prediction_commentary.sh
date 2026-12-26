@@ -38,7 +38,7 @@ if [ "$(grep -c 'enqueue_chat_message' "$SRC")" = "8" ]; then
 else
 	not_ok "chat告知数が不正: $(grep -c 'enqueue_chat_message' "$SRC")"
 fi
-if grep -Fq 'enqueue_chat_message "チャネルポイント予想スタート' "$SRC"; then
+if grep -Fq 'enqueue_chat_message "[ソ連ゲーム] チャネルポイント予想スタート' "$SRC"; then
 	ok "開始定型文のchat投稿あり"
 else
 	not_ok "開始定型文のchat投稿なし"
@@ -49,7 +49,7 @@ fi
 source <(sed -n '/^_is_card_gacha_result_message()/,/^}/p;/^_is_prediction_announce_message()/,/^}/p;/^_is_ignored_author()/,/^}/p' "$DAEMON")
 export TWITCH_IGNORE_AUTHORS="${TWITCH_IGNORE_AUTHORS:-azumagdev azumagbanjo あずまぐ}"
 
-if _is_prediction_announce_message 'チャネルポイント予想スタート！「次の48試合で建国できる？」投票受付中（8分）。'; then
+if _is_prediction_announce_message '[ソ連ゲーム] チャネルポイント予想スタート！「次の48試合で建国できる？」投票受付中（8分）。'; then
 	ok "開始告知を素通し対象に"
 else
 	not_ok "開始告知が素通し対象外"
@@ -64,7 +64,7 @@ if _is_prediction_announce_message '予想結果：「粛清」！試してい�
 else
 	not_ok "粛清結果が素通し対象外"
 fi
-if _is_prediction_announce_message '予想結果：「不成立」賭けが成立しなかったため、予想をキャンセルしました。投票ポイントは全額返却されます。'; then
+if _is_prediction_announce_message '[ソ連ゲーム] 予想結果：「不成立」賭けが成立しなかったため、予想をキャンセルしました。投票ポイントは全額返却されます。'; then
 	ok "不成立キャンセルを素通し対象に"
 else
 	not_ok "不成立キャンセルが素通し対象外"
