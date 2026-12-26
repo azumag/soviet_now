@@ -340,7 +340,9 @@ class DocichCornerStatsTest(unittest.TestCase):
         output = self.root / "overlay.html"
         subprocess.run([sys.executable, "-", str(output), "560", "820"],
                        input=python, text=True, cwd=REPO_ROOT, check=True,
-                       env={**os.environ, "STATUS_OVERLAY_RAW": raw})
+                       env={**os.environ,
+                            "DOCICH_ROOT": str(REPO_ROOT / "tests" / "fixtures" / "docich"),
+                            "STATUS_OVERLAY_RAW": raw})
         return output.read_text()
 
     def test_html_does_not_hide_corner_graph_after_closed_backoff_box(self):
