@@ -6,6 +6,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/tmp/state" "$TMP/lib" "$TMP/docich/lib"
 cp "$ROOT/tests/fixtures/docich/lib/curl_secure.sh" "$TMP/docich/lib/curl_secure.sh"
+cp "$ROOT/tests/fixtures/docich/twitch_polls.sh" "$TMP/docich/twitch_polls.sh"
 export DOCICH_ROOT="$TMP/docich"
 cp "$ROOT/twitch_polls.sh" "$TMP/twitch_polls.sh"
 cp "$ROOT/lib/curl_secure.sh" "$TMP/lib/curl_secure.sh"
@@ -69,6 +70,13 @@ assert_json "$invalid" 'not d["ok"] and d["error"] == "invalid_draft"' "不正�
 
 disabled=$(cd "$TMP" && TWITCH_POLLS_ENABLED=0 ./twitch_polls.sh status)
 assert_json "$disabled" 'not d["ok"] and d["error"] == "disabled"' "無効時はAPI操作しない"
+
+mv "$TMP/docich/twitch_polls.sh" "$TMP/docich/twitch_polls.sh.saved"
+missing_out=$(cd "$TMP" && ./twitch_polls.sh status 2>"$TMP/missing.err")
+missing_rc=$?
+mv "$TMP/docich/twitch_polls.sh.saved" "$TMP/docich/twitch_polls.sh"
+if [ "$missing_rc" -eq 78 ] && [ -z "$missing_out" ] && grep -q 'local implementation removed' "$TMP/missing.err"; then
+  ok "canonical target欠損時はrc78でfail closed"; else not_ok "canonical target欠損時はrc78でfail closed rc=$missing_rc out=$missing_out"; fi
 
 worker="$ROOT/workers/poll_worker.sh"
 config="$ROOT/core/config.sh"

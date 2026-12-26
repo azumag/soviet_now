@@ -30,6 +30,7 @@ TMP="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/docich/lib"
 cp "$ROOT/tests/fixtures/docich/lib/curl_secure.sh" "$TMP/docich/lib/curl_secure.sh"
+cp "$ROOT/tests/fixtures/docich/twitch_polls.sh" "$TMP/docich/twitch_polls.sh"
 export DOCICH_ROOT="$TMP/docich"
 
 ok=0
