@@ -278,7 +278,7 @@ fi
 
 printf '%s\n' "$text" >"$explanation_file"
 COMMENT_AUDIO_DEDUP_TTL_SEC="${BATCH_COMMENTARY_AUDIO_DEDUP_TTL_SEC:-86400}" \
-  enqueue_audio_text "$text" "batch_commentary" "${BATCH_COMMENTARY_SPEAKER:-}" || {
+  enqueue_audio_text "ソ連ゲーム。$text" "batch_commentary" "${BATCH_COMMENTARY_SPEAKER:-}" || {
     _log "audio enqueue failed: batch=$batch_id"
     exit 1
   }

@@ -728,7 +728,7 @@ PY
 	if [ "${IMPROVE_AUDIO_SUMMARY_SPOKEN:-0}" != "1" ]; then
 		IMPROVE_AUDIO_SUMMARY_SPOKEN=1
 		text="戦略改善の進捗です。フェーズは ${phase:-unknown}、進捗 ${progress:-0} パーセント。${detail:-処理中です}。中華AIはソ連建国に向けて、直近ゲームの失敗パターンを読み、改善案を検証しています。"
-		enqueue_audio_text "$text" "improve_progress" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+		enqueue_audio_text "ソ連ゲーム。$text" "improve_progress" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
 	fi
 	if [ -x ./overlay_notify.sh ]; then
 		./overlay_notify.sh worker "改善進捗 ${phase:-unknown} (${IMPROVE_REASON:-normal})" "reason=${IMPROVE_REASON:-normal} phase=${phase:-unknown} progress=${progress:-0}% detail=${detail:-}" "info" >/dev/null 2>&1 || true

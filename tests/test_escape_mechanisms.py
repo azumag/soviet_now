@@ -12904,7 +12904,7 @@ PY
         self.assertIn("WILDCARD_PROGRESS_AUDIO_STATE_FILE", config)
         self.assertIn("WILDCARD_PROGRESS_AUDIO_MILESTONES", config)
         self.assertIn("WILDCARD_PROGRESS_AUDIO_MIN_DELTA", config)
-        self.assertIn("enqueue_audio_text \"$message\" \"wildcard_progress\"", reporter)
+        self.assertIn("enqueue_audio_text \"ソ連ゲーム。$message\" \"wildcard_progress\"", reporter)
         self.assertIn("wildcard_progress_report.env.tmp", reporter)
         self.assertIn("WILDCARD_PARALLEL_STATUS_FILE", reporter)
         self.assertIn("parallel_failure", reporter)
