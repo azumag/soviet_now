@@ -179,7 +179,7 @@ notify_rank1_hot_streak_extension() {
 	if [ -x ./overlay_notify.sh ]; then
 		./overlay_notify.sh worker "$title" "$body" "info" >/dev/null 2>&1 || true
 	fi
-	enqueue_chat_message "$chat_msg" "hot_streak" 4 || true
+	enqueue_chat_message "[ソ連ゲーム] $chat_msg" "hot_streak" 4 || true
 	mkdir -p "$(dirname "$marker_file")" 2>/dev/null || true
 	printf '%s\n' "$marker_key" >"$marker_file" 2>/dev/null || true
 }
@@ -434,7 +434,7 @@ json.dump(d,open(f,'w'))
 		./overlay_notify.sh worker "早期脱出ロック queued (game ${GAME_NUM:-?})" "停滞 ${_stag_count}/${WILDCARD_TRIGGER_STAGNATION:-3}・回帰 ${_rstreak_count}/${WILDCARD_REGRESSION_STREAK:-2}・蓄積 ${_cycle_acc_count}/${MIN_GAMES_BEFORE_IMPROVE} で通常満了前に改善へ。最終モードは改善側で判定" "warn" >/dev/null 2>&1 || true
 	fi
 	if [ "${IMPROVE_FLOW_CHAT_ENABLED:-0}" = "1" ]; then
-		enqueue_chat_message "改善フロー: early escape queued。停滞 ${_stag_count}/${WILDCARD_TRIGGER_STAGNATION:-3}・回帰 ${_rstreak_count}/${WILDCARD_REGRESSION_STREAK:-2}・蓄積 ${_cycle_acc_count}/${MIN_GAMES_BEFORE_IMPROVE} のため、通常満了を待たず改善ロックを作成します。最終モードは改善側で判定します。" "improve_flow" 4 || true
+		enqueue_chat_message "[ソ連ゲーム] 改善フロー: early escape queued。停滞 ${_stag_count}/${WILDCARD_TRIGGER_STAGNATION:-3}・回帰 ${_rstreak_count}/${WILDCARD_REGRESSION_STREAK:-2}・蓄積 ${_cycle_acc_count}/${MIN_GAMES_BEFORE_IMPROVE} のため、通常満了を待たず改善ロックを作成します。最終モードは改善側で判定します。" "improve_flow" 4 || true
 	fi
 	_clear_accumulated_data
 	return 0
@@ -493,7 +493,7 @@ _evolution_flow_notify() {
 		;;
 	esac
 	if [ -n "$chat" ] && [ "${IMPROVE_FLOW_CHAT_ENABLED:-0}" = "1" ]; then
-		enqueue_chat_message "$chat" "improve_flow" 4 || true
+		enqueue_chat_message "[ソ連ゲーム] $chat" "improve_flow" 4 || true
 	fi
 }
 
@@ -1093,7 +1093,7 @@ print('pause_detail=' + shlex.quote(str(data.get('detail') or '')))
 		if [ "${MERIKEN_SCHEDULED_TIME_ENABLED:-1}" = "1" ] && command -v _soren91_enabled >/dev/null 2>&1 && _soren91_enabled; then
 			# soren91は既に動いているのでstartは不要。アナウンスのみ
 			enqueue_audio_text "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
-			enqueue_chat_message "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
+			enqueue_chat_message "[ソ連ゲーム] 20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
 			_run_scheduled_meriken_time_window \
 				"improve_complete" \
 				"[MERIKEN_TIME] 改善完了→20時台: メリケンAIタイム開始"
@@ -1441,7 +1441,7 @@ json.dump(d,open(f,'w'))
 			soren91_start 2>/dev/null || true
 			# メリケンAIタイム専用アナウンス (読み上げ + Twitch投稿)
 			enqueue_audio_text "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
-			enqueue_chat_message "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
+			enqueue_chat_message "[ソ連ゲーム] 20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
 			_run_scheduled_meriken_time_window \
 				"cycle_boundary" \
 				"[MERIKEN_TIME] サイクル区切り+20時台: メリケンAIタイム開始"

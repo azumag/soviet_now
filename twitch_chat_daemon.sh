@@ -93,6 +93,8 @@ _is_prediction_announce_message() {
     local text="$1"
     [ -n "$text" ] || return 1
     case "$text" in
+    "[ソ連ゲーム] "チャネルポイント予想スタート！*|"[ソ連ゲーム] "予想結果：「*) return 0 ;;
+    # タグ導入前の形式 (送信キューに残った分)
     チャネルポイント予想スタート！*|予想結果：「*) return 0 ;;
     esac
     return 1

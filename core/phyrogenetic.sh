@@ -382,7 +382,7 @@ EOF
 			chat_text="${chat_text}: ${tree_url}"
 		fi
 	fi
-	enqueue_chat_message "$chat_text" "phyrogenetic"
+	enqueue_chat_message "[ソ連ゲーム] $chat_text" "phyrogenetic"
 	mkdir -p "$(dirname "$LAST_PHYROGENETIC_CHAT_COMMIT_FILE")" 2>/dev/null || true
 	printf '%s\n' "$head_commit" >"$LAST_PHYROGENETIC_CHAT_COMMIT_FILE"
 	_append_phyrogenetic_chat_post_log "QUEUED" "commit=${head_commit:0:8} event=$event_type" "$chat_text"
@@ -405,7 +405,7 @@ _post_pending_phyrogenetic_tree_link_to_chat_if_any() {
 _post_cc_text_to_chat() {
 	local cc_text="$1"
 	[ -n "$cc_text" ] || return 0
-	enqueue_chat_message "$cc_text" "phyrogenetic_cc"
+	enqueue_chat_message "[ソ連ゲーム] $cc_text" "phyrogenetic_cc"
 	_append_cc_post_log "QUEUED" "" "$cc_text"
 }
 

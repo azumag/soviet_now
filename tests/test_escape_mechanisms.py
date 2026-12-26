@@ -3584,7 +3584,7 @@ class TestRankOneHotStreakExtension(unittest.TestCase):
         self.assertIn("_is_rank1_hot_streak", loop)
         self.assertIn("notify_rank1_hot_streak_extension", loop)
         self.assertIn("rank1 hot streak 延長", loop)
-        self.assertIn('enqueue_chat_message "$chat_msg" "hot_streak"', loop)
+        self.assertIn('enqueue_chat_message "[ソ連ゲーム] $chat_msg" "hot_streak"', loop)
         self.assertIn("hot_streak_prediction_pending", prediction)
         self.assertIn("延長突入", prediction)
         self.assertIn("次改善まで新規予想停止", prediction)
@@ -12294,7 +12294,7 @@ _prune_expired_rejected_hashes
         self.assertIn("ロシア建国ルート喪失の粛清連鎖", loop)
         self.assertIn("復帰先にロシア進捗あり", loop)
         self.assertIn("_evolution_flow_notify", loop)
-        self.assertIn("enqueue_chat_message \"$chat\" \"improve_flow\" 4", loop)
+        self.assertIn("enqueue_chat_message \"[ソ連ゲーム] $chat\" \"improve_flow\" 4", loop)
         self.assertIn("game_finished | regression_check | no_rollback | twelve_game_improve", loop)
         self.assertIn("${ROLLING_SCORES_FILE:-tmp/state/rolling_scores.json}", improve)
         self.assertIn("rolling_current = rolling.get(current_hash) if current_hash else {}", improve)
@@ -12411,7 +12411,7 @@ _prune_expired_rejected_hashes
             overlay = Path(td, "overlay.log").read_text(encoding="utf-8").splitlines()
             self.assertEqual(overlay, ["改善フロー: title|body", "改善フロー: title|body"])
             chat = Path(td, "chat.log").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(chat, ["flow chat"])
+            self.assertEqual(chat, ["[ソ連ゲーム] flow chat"])
 
 
     def test_improve_hang_is_bounded_by_watchdog(self):

@@ -556,12 +556,12 @@ PY
 )
 			[ -n "${_stale_regression_detail}" ] || _stale_regression_detail=""
 			if [ -n "${_stale_regression_detail}" ]; then
-				enqueue_chat_message "予想結果：「${_stale_label}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。${_stale_regression_detail}" "predictions"
+				enqueue_chat_message "[ソ連ゲーム] 予想結果：「${_stale_label}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。${_stale_regression_detail}" "predictions"
 			else
-				enqueue_chat_message "予想結果：「${_stale_label}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。" "predictions"
+				enqueue_chat_message "[ソ連ゲーム] 予想結果：「${_stale_label}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。" "predictions"
 			fi
 		else
-			enqueue_chat_message "予想結果：「${_stale_label}」でした！" "predictions"
+			enqueue_chat_message "[ソ連ゲーム] 予想結果：「${_stale_label}」でした！" "predictions"
 		fi
 	else
 		_log "STALE: resolve failed, prediction may need manual cleanup"
@@ -686,9 +686,9 @@ _cancel_prediction_no_contest() {
 		_record_canceled_prediction_handoff "$cancel_response_file"
 		rm -f "$cancel_response_file"
 		# 不成立キャンセルを視聴者へ告知する。既存の結果告知と同じ
-		# 「予想結果：「…」」prefix で daemon の trusted-prediction 対象にする。
+		# 「[ソ連ゲーム] 予想結果：「…」」prefix で daemon の trusted-prediction 対象にする。
 		# chat worker が pause 中でも cancel 自体は成功のまま扱う。
-		enqueue_chat_message "予想結果：「不成立」賭けが成立しなかったため、予想をキャンセルしました。投票ポイントは全額返却されます。" "predictions" || true
+		enqueue_chat_message "[ソ連ゲーム] 予想結果：「不成立」賭けが成立しなかったため、予想をキャンセルしました。投票ポイントは全額返却されます。" "predictions" || true
 		rm -f "$PREDICTION_STATE_FILE" "$PREDICTION_WINDOW_CHECK_FILE"
 		_prediction_retry_clear resolve
 		# no-contest cancel は全額返却で settle 済みの確定的終了なので、
@@ -1031,7 +1031,7 @@ PY
 	else
 		_window_display="${PREDICTION_WINDOW_SEC}秒"
 	fi
-	enqueue_chat_message "チャネルポイント予想スタート！「次の${PREDICTION_MAX_GAMES}試合で建国できる？」投票受付中（${_window_display}）。${_prediction_display}。募集前から進行中の試合は対象外です。 ※ソ連建国・粛清は即確定。ロシア建国は${PREDICTION_MAX_GAMES}試合終了時にソ連不成立なら的中。" "predictions"
+	enqueue_chat_message "[ソ連ゲーム] チャネルポイント予想スタート！「次の${PREDICTION_MAX_GAMES}試合で建国できる？」投票受付中（${_window_display}）。${_prediction_display}。募集前から進行中の試合は対象外です。 ※ソ連建国・粛清は即確定。ロシア建国は${PREDICTION_MAX_GAMES}試合終了時にソ連不成立なら的中。" "predictions"
 
 	# azumagdev ボットがランダムに1票入れる（GQL API）
 	# 独立した再実行可能なサブコマンドとして起動し、親シェル終了の影響を受けにくくする。
@@ -1159,12 +1159,12 @@ PY
 )
 		[ -n "${_regression_detail}" ] || _regression_detail=""
 		if [ -n "${_regression_detail}" ]; then
-			enqueue_chat_message "予想結果：「${OUTCOME_LABEL}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。${_regression_detail}" "predictions"
+			enqueue_chat_message "[ソ連ゲーム] 予想結果：「${OUTCOME_LABEL}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。${_regression_detail}" "predictions"
 		else
-			enqueue_chat_message "予想結果：「${OUTCOME_LABEL}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。" "predictions"
+			enqueue_chat_message "[ソ連ゲーム] 予想結果：「${OUTCOME_LABEL}」！試していた新戦略が前より成績を落としたので、安定版に戻しました。" "predictions"
 		fi
 	else
-		enqueue_chat_message "予想結果：「${OUTCOME_LABEL}」でした！" "predictions"
+		enqueue_chat_message "[ソ連ゲーム] 予想結果：「${OUTCOME_LABEL}」でした！" "predictions"
 	fi
 	rm -f "$PREDICTION_STATE_FILE"
 	printf '{"ok":true,"status":"resolved","outcome_index":%s,"outcome_label":"%s"}\n' "$OUTCOME_INDEX" "$OUTCOME_LABEL"
