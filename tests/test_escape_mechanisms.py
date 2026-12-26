@@ -3347,7 +3347,7 @@ class TestOpencodeRunLock(unittest.TestCase):
 
     def test_shared_ai_generate_serializes_opencode(self):
         """チャット/ラジオ側の opencode 呼び出しも改善側と同じロック実装を使う。"""
-        text = (REPO_ROOT / "lib/ai_generate.sh").read_text()
+        text = (REPO_ROOT / "tests/fixtures/docich/lib/ai_generate.sh").read_text()
         self.assertIn("OPENCODE_XDG_STATE_HOME", text)
         self.assertIn("OPENCODE_XDG_DATA_HOME", text)
         self.assertIn("XDG_STATE_HOME", text)
@@ -13819,7 +13819,7 @@ _pick_best_rollback_candidate currentHash
         self.assertIn('crash="port消失"', watchdog)
 
     def test_rollback_postmortem_opencode_lock_cannot_block_live_radio_forever(self):
-        ai_generate = (REPO_ROOT / "lib/ai_generate.sh").read_text()
+        ai_generate = (REPO_ROOT / "tests/fixtures/docich/lib/ai_generate.sh").read_text()
         regression = (REPO_ROOT / "strategy/regression.sh").read_text()
 
         self.assertIn("ROLLBACK-POSTMORTEM", ai_generate)

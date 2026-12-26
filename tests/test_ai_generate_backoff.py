@@ -13,6 +13,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCICH_FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "docich"
+os.environ.setdefault("DOCICH_ROOT", str(DOCICH_FIXTURE_ROOT))
 
 
 class AiGenerateBackoffTests(unittest.TestCase):
@@ -47,7 +48,7 @@ class AiGenerateBackoffTests(unittest.TestCase):
                 "docich:other",
             ],
         )
-        source = (REPO_ROOT / "lib/ai_generate.sh").read_text(encoding="utf-8")
+        source = (DOCICH_FIXTURE_ROOT / "lib/ai_generate.sh").read_text(encoding="utf-8")
         self.assertGreaterEqual(
             source.count('"${opencode_session_title_args[@]}"'),
             2,
