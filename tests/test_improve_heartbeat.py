@@ -67,6 +67,20 @@ class HeartbeatLifecycle(unittest.TestCase):
                         pass
                     parent.wait(timeout=3)
 
+    def test_polling_workers_defer_signal_handlers(self):
+        # docich#8266: bash aborts when a trap runs $(...) inside `read -t`.
+        root = Path(__file__).resolve().parents[1]
+        names = [f'workers/{name}.sh' for name in (
+            'kick_worker', 'youtube_worker', 'poll_worker', 'prediction_worker', 'stream_noon_audit')]
+        for name in names + ['soviet_watchdog.sh']:
+            with self.subTest(worker=name):
+                lines = (root / name).read_text().splitlines()
+                traps = [line for line in lines if line.startswith("trap '") and not line.endswith(' EXIT')
+                         and not line.endswith(' PIPE')]
+                self.assertTrue(traps)
+                for line in traps:
+                    self.assertTrue(line.startswith("trap 'docich_poll_trap "), line)
+
     def test_daemon_direct_log_lines_include_date(self):
         source = (Path(__file__).resolve().parents[1] / 'improve_daemon.sh').read_text()
         self.assertIn("_improve_daemon_log() {", source)

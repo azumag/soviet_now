@@ -8,6 +8,7 @@ cd "$SCRIPT_DIR"
 [ -f .env ] && set -a && . ./.env && set +a
 source ./eloop_lib.sh
 source ./lib/poll_wait.sh 2>/dev/null || docich_poll_sleep() { sleep "${1:-1}" 2>/dev/null || true; }
+declare -F docich_poll_trap >/dev/null 2>&1 || docich_poll_trap() { "$@"; }
 
 WORKER_NAME="poll_worker"
 PID_FILE="tmp/state/${WORKER_NAME}.pid"
@@ -49,8 +50,8 @@ _reload_runtime() {
 	_log "reload complete (interval=${POLL_INTERVAL}s enabled=${TWITCH_POLLS_ENABLED:-0})"
 }
 trap '_cleanup' EXIT
-trap '_handle_signal' INT TERM
-trap '_request_reload' HUP USR1
+trap 'docich_poll_trap _handle_signal' INT TERM
+trap 'docich_poll_trap _request_reload' HUP USR1
 
 if [ -f "$PAUSE_FILE" ]; then _log "paused by $PAUSE_FILE → exit"; exit 0; fi
 if [ -f "$PID_FILE" ]; then
