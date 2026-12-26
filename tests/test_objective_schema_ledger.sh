@@ -11,6 +11,7 @@
 # _update_current_strategy_run) を subprocess で呼んで実際のファイルを検証します。
 set -u
 cd "$(dirname "$0")/.." || exit 1
+export DOCICH_ROOT="$PWD/tests/fixtures/docich"
 fail=0
 t() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1: expected [$3] got [$2]"; fail=1; fi; }
 

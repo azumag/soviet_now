@@ -12405,7 +12405,7 @@ _prune_expired_rejected_hashes
                 capture_output=True,
                 text=True,
                 timeout=60,
-                env={**os.environ, "IMPROVE_FLOW_CHAT_ENABLED": ""},
+                env={**os.environ, "IMPROVE_FLOW_CHAT_ENABLED": "", "DOCICH_ROOT": str(REPO_ROOT / "tests" / "fixtures" / "docich")},
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
             overlay = Path(td, "overlay.log").read_text(encoding="utf-8").splitlines()

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "check_shadow_diff_gate.py"
+
+
+def write_yield_docich(root: Path) -> Path:
+    target = root / "lib" / "broadcast_yield.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "tests" / "fixtures" / "docich" / "lib" / "broadcast_yield.sh", target)
+    return root
 
 
 def _ref_comp(scores, z=1.28, weights=(0.55, 0.30, 0.15)):
@@ -762,11 +770,14 @@ record_completed_game_for_adaptive_improvement later.jsonl 100 false
 grep -q '^A ' current.log
 [ ! -e reset.log ]
 '''
+            env = dict(os.environ)
+            env["DOCICH_ROOT"] = str(write_yield_docich(workdir / "docich"))
             result = subprocess.run(
                 ["bash", "-c", script, "test", str(workdir), str(ROOT)],
                 capture_output=True,
                 text=True,
                 timeout=30,
+                env=env,
             )
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 

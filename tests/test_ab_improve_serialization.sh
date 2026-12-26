@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -9,12 +10,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 class ImproveRetryReliabilityTests(unittest.TestCase):
     def run_bash(self, script: str, *args: str) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["DOCICH_ROOT"] = str(REPO_ROOT / "tests" / "fixtures" / "docich")
         return subprocess.run(
             ["bash", "-c", script, "bash", *args],
             cwd=REPO_ROOT,
             text=True,
             capture_output=True,
             check=False,
+            env=env,
         )
 
     def test_active_backoff_preserves_retry_lock_but_orphan_cleanup_still_works(self):
