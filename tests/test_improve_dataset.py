@@ -81,8 +81,8 @@ class ImproveDatasetTests(unittest.TestCase):
         ab_rows = [
             jrow(idx=0, arm="A", hash="h1", archive="other_a.jsonl", eval=100, score=10, tainted=False),
             jrow(idx=1, arm="B", hash="h2", archive="b.jsonl", eval=120, score=5, tainted=False),
-            jrow(idx=2, arm="A", hash="h1", archive="other_a.jsonl", eval=80, score=10, tainted=False),
-            jrow(idx=3, arm="B", hash="h2", archive="b.jsonl", eval=140, score=5, tainted=False),
+            jrow(idx=2, arm="A", hash="h1", archive="other_a.jsonl", eval=80, score=30, tainted=False),
+            jrow(idx=3, arm="B", hash="h2", archive="b.jsonl", eval=140, score=65, tainted=False),
             jrow(idx=4, arm="B", hash="h2", archive="b.jsonl", eval=9999, score=5, tainted=True),
             jrow(idx=0, arm="A", hash="h1", archive="other_a.jsonl", eval=777, score=10, tainted=False),
         ]
@@ -116,7 +116,7 @@ class ImproveDatasetTests(unittest.TestCase):
 
     def test_builds_turns_games_ab_and_readme(self):
         self.write_fixtures()
-        p = self.run_tool("--current-file", "a.jsonl")
+        p = self.run_tool("--current-file", "a.jsonl", "--current-hash", "h1")
         self.assertEqual(p.returncode, 0, p.stderr)
         turns = self.read_csv("turns.csv")
         self.assertEqual(len(turns), 4)
@@ -128,6 +128,9 @@ class ImproveDatasetTests(unittest.TestCase):
         self.assertEqual(first["turns_to_end"], "1")
         self.assertEqual(first["strategy_hash"], "h1")
         self.assertEqual(first["decision_reason"], "merge_match")
+        self.assertEqual(first["reason_main"], "merge_match")
+        self.assertEqual([r["current_policy"] for r in turns], ["1", "1", "0", "0"])
+        self.assertEqual(first["runtime_safety_override"], "0")
         self.assertEqual(first["merge_available"], "1")
         self.assertEqual(first["board"], "3:-1.0,0.0 4:2.0,1.3")
         self.assertEqual(first["score_delta"], "10")
@@ -147,14 +150,17 @@ class ImproveDatasetTests(unittest.TestCase):
         exp = ab["ab_20260101_000000"]
         self.assertEqual(exp["a_n"], "2")
         self.assertEqual(exp["b_n"], "2")
-        self.assertEqual(float(exp["a_mean"]), 90.0)
-        self.assertEqual(float(exp["b_mean"]), 130.0)
-        self.assertEqual(float(exp["a_median"]), 90.0)
-        self.assertEqual(float(exp["b_median"]), 130.0)
+        self.assertEqual(exp["metric"], "score")
+        self.assertEqual(float(exp["a_mean"]), 20.0)
+        self.assertEqual(float(exp["b_mean"]), 35.0)
+        self.assertEqual(float(exp["a_median"]), 20.0)
+        self.assertEqual(float(exp["b_median"]), 35.0)
         self.assertAlmostEqual(float(exp["a_stdev"]), 14.1421, places=3)
-        self.assertAlmostEqual(float(exp["b_stdev"]), 14.1421, places=3)
-        self.assertAlmostEqual(float(exp["diff"]), 40.0, places=3)
-        self.assertAlmostEqual(float(exp["se"]), 14.1421, places=3)
+        self.assertAlmostEqual(float(exp["b_stdev"]), 42.4264, places=3)
+        self.assertAlmostEqual(float(exp["diff"]), 15.0, places=3)
+        self.assertAlmostEqual(float(exp["se"]), 31.6228, places=3)
+        self.assertAlmostEqual(float(exp["eval_diff"]), 40.0, places=3)
+        self.assertAlmostEqual(float(exp["eval_se"]), 14.1421, places=3)
         self.assertEqual(exp["decision"], "rejected")
         self.assertEqual(exp["reason"], "negative")
         self.assertEqual(exp["source"], "tmp/history/ab_20260101_000000_games.jsonl")

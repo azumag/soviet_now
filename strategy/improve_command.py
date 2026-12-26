@@ -27,7 +27,7 @@ FIELD = re.compile(r'([A-Za-z_][A-Za-z0-9_.]*)=("(?:\\.|[^"\\])*"|[^\s]+)')
 RATE = re.compile(r'\brate[ _-]?limit(?:ed|ing|_error|error)?\b|\btoo many requests\b|\b429\b', re.I)
 DSH_PROTOCOL = 'dsh-0.2.2-rc.5-ndjson/v1'
 DSH_TRUNCATE_CHARS = 2000
-USAGE_KEYS = ('input', 'output', 'cacheRead')
+USAGE_KEYS = ('inputTokens', 'outputTokens', 'cacheReadTokens')
 
 
 def load_redaction_secrets():
@@ -92,19 +92,11 @@ def normalize_error_code(error, reason=None):
 
 
 def _usage_candidate(event):
-    for key in ('usage',):
-        value = event.get(key)
-        if isinstance(value, dict) and any(k in value for k in USAGE_KEYS):
-            return value
-    for key in ('status', 'data', 'result'):
-        nested = event.get(key)
-        if isinstance(nested, dict):
-            value = nested.get('usage')
-            if isinstance(value, dict) and any(k in value for k in USAGE_KEYS):
-                return value
-    if event.get('type') == 'status' and any(k in event for k in USAGE_KEYS):
-        return event
-    return None
+    # DSH 0.2.2-rc.5 reports usage on `status` / `step_end` events only.
+    if event.get('type') != 'status':
+        return None
+    value = event.get('usage')
+    return value if isinstance(value, dict) else None
 
 
 class DshEvents:
@@ -470,6 +462,7 @@ def execute(args):
         write_receipt(args.receipt, receipt)
         print(f'\n[IMPROVE_GUARD] reason={reason} rc={rc}', file=sys.stderr)
     return rc
+
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);sub=ap.add_subparsers(dest='action',required=True)

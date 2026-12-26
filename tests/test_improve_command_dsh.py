@@ -47,8 +47,8 @@ class DshCommandTests(unittest.TestCase):
         big = "x" * 5000
         events = [
             event(type="session", sessionId="sess-1"),
-            event(type="status", phase="step_end", usage={"input": 10, "output": 20, "cacheRead": 5}),
-            event(type="status", phase="step_end", usage={"input": 1, "output": 2, "cacheRead": 3}),
+            event(type="status", phase="step_end", usage={"inputTokens": 10, "outputTokens": 20, "cacheReadTokens": 5}),
+            event(type="status", phase="step_end", usage={"inputTokens": 1, "outputTokens": 2, "cacheReadTokens": 3}),
             event(type="thinking", text="hidden thinking " + SECRET),
             event(type="tool_call", tool="bash", input={"cmd": big}),
             event(type="tool_result", status="ok", result="R" * 5000 + SECRET),
@@ -68,7 +68,7 @@ class DshCommandTests(unittest.TestCase):
         self.assertEqual(data["native_protocol"], "dsh-0.2.2-rc.5-ndjson/v1")
         self.assertEqual(data["session_bindings"], 1)
         self.assertIsNone(data["error_code"])
-        self.assertEqual(data["usage"], {"input": 11, "output": 22, "cacheRead": 8})
+        self.assertEqual(data["usage"], {"inputTokens": 11, "outputTokens": 22, "cacheReadTokens": 8})
         self.assertNotIn("hidden thinking", p.stdout)
         self.assertNotIn(SECRET, p.stdout)
         self.assertNotIn(SECRET, p.stderr)

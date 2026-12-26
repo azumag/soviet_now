@@ -24,22 +24,23 @@ DEFAULT_MAX_AB_FILES = 1000
 DANGER_MAX_Y = 2.0
 
 TURN_COLUMNS = [
-    "file", "turn", "turns_to_end", "strategy_hash", "score", "score_delta",
+    "file", "turn", "turns_to_end", "strategy_hash", "current_policy", "score", "score_delta",
     "max_y", "top_edge_y", "deadline_y", "deadline_margin", "deadline_crossed",
-    "next_type", "next_next_type", "decision_x", "decision_reason",
+    "next_type", "next_next_type", "decision_x", "reason_main", "decision_reason", "runtime_safety_override",
     "merge_available", "best_merge_grade", "deadline_safe_candidate_count",
     "deadline_clean_candidate_count", "piece_count", "danger_piece_count",
     "decision_crosses_deadline", "reactor_reactive_pairs",
     "danger_merge_available", "board",
 ]
 GAME_COLUMNS = [
-    "file", "hash", "score", "turns", "max_type", "max_count_by_type",
+    "file", "hash", "current_policy", "score", "turns", "max_type", "max_count_by_type",
     "final_max_y", "danger_first_turn", "deadline_crossed_first_turn",
     "ab_arm", "ab_experiment", "current_batch",
 ]
 AB_COLUMNS = [
     "experiment", "a_hash", "b_hash", "metric", "a_n", "a_mean", "a_median",
     "a_stdev", "b_n", "b_mean", "b_median", "b_stdev", "diff", "se",
+    "eval_diff", "eval_se",
     "winner", "decision", "reason", "finished_at", "source",
 ]
 
@@ -205,6 +206,22 @@ def _arm_stats(values):
     return n, round(mean, 4), round(median, 4), (round(stdev, 4) if stdev != "" else "")
 
 
+def _arm_diff(a_values, b_values):
+    if not a_values or not b_values:
+        return "", ""
+    diff = round(statistics.mean(b_values) - statistics.mean(a_values), 4)
+    if len(a_values) < 2 or len(b_values) < 2:
+        return diff, ""
+    var = statistics.variance(a_values) / len(a_values) + statistics.variance(b_values) / len(b_values)
+    return diff, round(math.sqrt(var), 4)
+
+
+def _reason_main(row):
+    tags = row.get("reason_tags")
+    main = tags.get("main") if isinstance(tags, dict) else None
+    return str(main or row.get("decision_reason") or "")
+
+
 def _build_ab_rows(experiments, history_by_ts, history_rows):
     out = []
     seen_ts = set()
@@ -224,28 +241,22 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
                 seen_idx.add(idx)
             clean.append(row)
         arms = {"A": [], "B": []}
+        evals = {"A": [], "B": []}
         for row in clean:
             arm = row.get("arm")
             if arm not in arms:
                 continue
-            value = row.get("eval")
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
-                value = row.get("score")
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                arms[arm].append(value)
-        metric = "eval"
-        if not any(isinstance(r.get("eval"), (int, float)) and not isinstance(r.get("eval"), bool) for r in clean):
-            metric = "score"
+            # score is the current verdict metric; eval stays a separate column
+            # so the two scales are never mixed inside one arm.
+            for key, target in (("score", arms), ("eval", evals)):
+                value = row.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    target[arm].append(value)
+        metric = "score"
         a_n, a_mean, a_median, a_sd = _arm_stats(arms["A"])
         b_n, b_mean, b_median, b_sd = _arm_stats(arms["B"])
-        diff = ""
-        se = ""
-        if a_n and b_n:
-            diff = round(b_mean - a_mean, 4)
-            if a_n >= 2 and b_n >= 2:
-                var_a = float(a_sd) ** 2
-                var_b = float(b_sd) ** 2
-                se = round(math.sqrt(var_a / a_n + var_b / b_n), 4)
+        diff, se = _arm_diff(arms["A"], arms["B"])
+        eval_diff, eval_se = _arm_diff(evals["A"], evals["B"])
         ts = experiment[len("ab_") :] if experiment.startswith("ab_") else experiment
         hist = history_by_ts.get(ts)
         if hist:
@@ -265,6 +276,8 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
         finished_at = (hist or {}).get("finished_at") or ""
         if experiment == "current":
             decision = "in_progress"
+        elif experiment.endswith("_selection"):
+            decision = "selection_stage"
         elif winner == "B":
             decision = "adopted"
         elif winner == "A":
@@ -288,6 +301,8 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
             "b_stdev": b_sd,
             "diff": diff,
             "se": se,
+            "eval_diff": eval_diff,
+            "eval_se": eval_se,
             "winner": winner,
             "decision": decision,
             "reason": reason,
@@ -314,7 +329,7 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
             "metric": "",
             "a_n": 0, "a_mean": "", "a_median": "", "a_stdev": "",
             "b_n": 0, "b_mean": "", "b_median": "", "b_stdev": "",
-            "diff": "", "se": "",
+            "diff": "", "se": "", "eval_diff": "", "eval_se": "",
             "winner": winner,
             "decision": decision,
             "reason": hist.get("reason") or "",
@@ -330,6 +345,7 @@ def build(args):
     state_dir = Path(args.ab_state_dir)
     ab_history_dir = Path(args.ab_history_dir)
     current_batch = set()
+    current_hash = args.current_hash or ""
     for item in args.current_file or []:
         if item:
             current_batch.add(os.path.basename(item))
@@ -472,6 +488,7 @@ def build(args):
                 "turn": turn_no,
                 "turns_to_end": max_turn - turn_no if max_turn else 0,
                 "strategy_hash": row.get("strategy_hash", "") or "",
+                "current_policy": _bool_int(current_hash and row.get("strategy_hash") == current_hash),
                 "score": _fmt_num(row.get("score")),
                 "score_delta": _fmt_num(row.get("score_delta")),
                 "max_y": _fmt_num(row.get("max_y")),
@@ -482,7 +499,10 @@ def build(args):
                 "next_type": _fmt_num(row.get("next_type")),
                 "next_next_type": _fmt_num(row.get("next_next_type")),
                 "decision_x": _fmt_num(row.get("decision_x")),
+                "reason_main": _reason_main(row),
                 "decision_reason": row.get("decision_reason", "") or "",
+                "runtime_safety_override": _bool_int(
+                    "RUNTIME_DEADLINE_SAFETY_OVERRIDE" in str(row.get("decision_reason") or "")),
                 "merge_available": _bool_int(row.get("merge_available")),
                 "best_merge_grade": row.get("best_merge_grade", "") or "",
                 "deadline_safe_candidate_count": _fmt_num(row.get("deadline_safe_candidate_count")),
@@ -524,6 +544,7 @@ def build(args):
         game_rows.append({
             "file": entry.name,
             "hash": file_hash,
+            "current_policy": _bool_int(current_hash and file_hash == current_hash),
             "score": _fmt_num(final_score),
             "turns": len(turns),
             "max_type": max_type,
@@ -580,10 +601,12 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "- `turn`: ターン番号",
         "- `turns_to_end`: その試合の最終ターンまでの距離 (0 が最終ターン)",
         "- `strategy_hash`: そのターンを打った戦略の hash",
+        "- `current_policy`: 現行方針 (A 腕) の hash で打ったターンなら 1。現行の成績はこの列で絞る",
         "- `score` / `score_delta`: スコアと前ターンからの増分",
         "- `max_y` / `top_edge_y` / `deadline_y` / `deadline_margin` / `deadline_crossed`: 高さと期限情報 (bool は 1/0)",
         "- `next_type` / `next_next_type`: 次と次々のピース type",
-        "- `decision_x` / `decision_reason`: 実際に選んだ x と理由",
+        "- `decision_x` / `reason_main` / `decision_reason`: 実際に選んだ x、理由の主分類、理由の全文 (集計は reason_main を使う)",
+        "- `runtime_safety_override`: 理由に runtime の期限安全弁による上書き印があれば 1",
         "- `merge_available` / `best_merge_grade`: 併合可否と grade",
         "- `deadline_safe_candidate_count` / `deadline_clean_candidate_count`: 期限安全な候補数",
         "- `piece_count` / `danger_piece_count` / `reactor_reactive_pairs` / `danger_merge_available`: 補助指標",
@@ -591,7 +614,7 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "",
         "## games.csv の列",
         "- `file`: 元の game_history ファイル名",
-        "- `hash`: その試合の strategy_hash",
+        "- `hash` / `current_policy`: その試合の strategy_hash と、それが現行方針か",
         "- `score`: 最終スコア (match_end があればその値)",
         "- `turns`: ターン数",
         "- `max_type`: 到達した最高 type",
@@ -605,12 +628,13 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "## ab_experiments.csv の列",
         "- `experiment`: 実験名 (`ab_YYYYMMDD_HHMMSS` または進行中の `current`)",
         "- `a_hash` / `b_hash`: 両腕の戦略 hash",
-        "- `metric`: 集計に使った指標 (`eval` が記録されていれば `eval`、無ければ `score`)",
+        "- `metric`: `a_*` / `b_*` / `diff` / `se` の指標。採否の主指標と同じ `score`",
         "- `a_n` / `a_mean` / `a_median` / `a_stdev`: A 腕の件数・平均・中央値・標準偏差 (tainted と重複 idx は除外)",
         "- `b_n` / `b_mean` / `b_median` / `b_stdev`: B 腕の同じ統計",
         "- `diff`: `b_mean - a_mean`",
         "- `se`: 差の標準誤差 `sqrt(a_stdev^2/a_n + b_stdev^2/b_n)` (両腕 n>=2 のとき)",
-        "- `winner` / `decision` / `reason` / `finished_at`: `ab_history.jsonl` から分かる採否 (`winner=B` は `adopted`、`winner=A` は `rejected`)",
+        "- `eval_diff` / `eval_se`: 盤面ボーナス込みの eval で見た差と標準誤差 (補助)",
+        "- `winner` / `decision` / `reason` / `finished_at`: `ab_history.jsonl` から分かる採否 (`winner=B` は `adopted`、`winner=A` は `rejected`、`_selection` は確認試験前の選抜段階で最終採否ではない)",
         "- `source`: 元の ledger パス",
         "",
         "## 注意",
@@ -625,12 +649,11 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "python3 - <<'PY'",
         "import csv, collections",
         "rows = list(csv.DictReader(open('tmp/improve_dataset/turns.csv', encoding='utf-8')))",
-        "cur = rows[-1]['strategy_hash'] if rows else ''",
         "agg = collections.defaultdict(lambda: [0, 0.0])",
         "for r in rows:",
-        "    if r['strategy_hash'] != cur:",
+        "    if r['current_policy'] != '1':",
         "        continue",
-        "    key = r['decision_reason']",
+        "    key = r['reason_main']",
         "    agg[key][0] += 1",
         "    try:",
         "        agg[key][1] += float(r['score_delta'] or 0)",
@@ -647,7 +670,7 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "rows = list(csv.DictReader(open('tmp/improve_dataset/turns.csv', encoding='utf-8')))",
         "for label, pred in (('last10', lambda r: int(r['turns_to_end']) < 10),",
         "                    ('max_y>=2.0', lambda r: float(r['max_y'] or 0) >= 2.0)):",
-        "    c = collections.Counter(r['decision_reason'] for r in rows if pred(r))",
+        "    c = collections.Counter(r['reason_main'] for r in rows if r['current_policy'] == '1' and pred(r))",
         "    print(label, c.most_common(10))",
         "PY",
         "```",
@@ -672,6 +695,7 @@ def main(argv=None):
     parser.add_argument("--ab-state-dir", default="tmp/state")
     parser.add_argument("--ab-history-dir", default="tmp/history")
     parser.add_argument("--current-file", action="append", default=[])
+    parser.add_argument("--current-hash", default="")
     parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     parser.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)

@@ -91,7 +91,8 @@ cleanup() {
 			mv "$BACKUP_DIR" "$TARGET_ROOT" 2>/dev/null || true
 		fi
 	fi
-	if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+	# Never delete the only surviving copy when the restore itself failed.
+	if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] && [ -e "$TARGET_ROOT" ]; then
 		rm -rf "$BACKUP_DIR" 2>/dev/null || true
 	fi
 	if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then

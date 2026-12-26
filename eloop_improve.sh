@@ -3569,7 +3569,7 @@ done
 # 失敗しても改善サイクルは止めず警告だけにして従来どおり進める。
 IMPROVE_DATASET_DIR="tmp/improve_dataset"
 rm -rf "$IMPROVE_DATASET_DIR" 2>/dev/null || true
-_dataset_args=(--history-dir "$HOST_ROOT/game_history" --output-dir "$IMPROVE_DATASET_DIR" --ab-state-dir "$HOST_ROOT/tmp/state" --ab-history-dir "$HOST_ROOT/tmp/history")
+_dataset_args=(--history-dir "$HOST_ROOT/game_history" --output-dir "$IMPROVE_DATASET_DIR" --ab-state-dir "$HOST_ROOT/tmp/state" --ab-history-dir "$HOST_ROOT/tmp/history" --current-hash "${HASH_BEFORE:-}")
 for _hf in $HISTORY_FILES; do
 	[ -n "$_hf" ] && _dataset_args+=(--current-file "$_hf")
 done
@@ -3725,14 +3725,16 @@ python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
   --root-helpers "$SANDBOX_DIR/tmp/state/.baseline_strategy_helpers" \
   --cand-strategy "$SANDBOX_DIR/strategy.py.staging" \
   --cand-helpers "$SANDBOX_DIR/strategy_helpers" \
-  --min-turns "\${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
-  --limit "\${IMPROVE_SHADOW_DIFF_LIMIT:-1200}" \
-  --min-diff-ratio "\${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
-  --delta-eps "\${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
+  --min-turns "${IMPROVE_SHADOW_DIFF_MIN_TURNS:-200}" \
+  --limit 400 \
+  --min-diff-ratio "${IMPROVE_MIN_SHADOW_DIFF_RATIO:-0.005}" \
+  --delta-eps "${IMPROVE_SHADOW_DIFF_DELTA_EPS:-1e-4}" \
   --fallback-dir "$SANDBOX_DIR/game_history" \
   --report "$SANDBOX_DIR/tmp/shadow_diff_report.json"
 \`\`\`
 
+- 本番と同じ CPU を使うため 1〜2分かかる。**bash の timeout を 600000ms にして 1 回ずつ実行する** (既定の 120 秒では打ち切られる。並列実行しない)。
+- これは 400 ターンの抽出による自己点検。ホスト側の本番ゲートは ${IMPROVE_SHADOW_DIFF_LIMIT:-1200} ターンで判定するので、下限ぎりぎりでは終えない。
 - 終了コード: 0=通過 (または --min-turns 未満で skip)、2=実手変化率不足、3=候補側の評価例外、4=ハーネス/隔離エラー。
 - \`tmp/shadow_diff_report.json\` には有効ターン数 \`n\`、\`final\` (最終手の変化率)、\`decide\` (decide 段階の変化率)、\`masked\` (decide では変わったが最終手は同じ率)、\`safety_override\` (各腕の安全弁上書き率)、\`bands\` (all / last10 / max_y_ge_2)、\`examples\` (変化ターンの例 最大50件: file, turn, root_x, cand_x, 上書き有無) が入る。
 - \`--report\` を外すと従来の出力・終了コードのまま。
@@ -3744,14 +3746,13 @@ python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
 python3 - <<'PY'
 import csv, collections
 rows = list(csv.DictReader(open('tmp/improve_dataset/turns.csv', encoding='utf-8')))
-cur = rows[-1]['strategy_hash'] if rows else ''
 agg = collections.defaultdict(lambda: [0, 0.0])
 for r in rows:
-    if r['strategy_hash'] != cur:
+    if r['current_policy'] != '1':
         continue
-    agg[r['decision_reason']][0] += 1
+    agg[r['reason_main']][0] += 1
     try:
-        agg[r['decision_reason']][1] += float(r['score_delta'] or 0)
+        agg[r['reason_main']][1] += float(r['score_delta'] or 0)
     except ValueError:
         pass
 for reason, (n, total) in sorted(agg.items(), key=lambda kv: (-kv[1][0], kv[1][1]))[:20]:
@@ -3768,6 +3769,7 @@ PY
 \`\`\`
 
 注意:
+- turns.csv には今回のバッチ以外の試合も入る。サンドボックスに無い試合の元 JSONL は \`$HOST_ROOT/game_history/\` を読み取り専用で読む。ただし analysis_contract の根拠に引用できるのは今回のバッチ (\`current_batch=1\`) の試合だけ。
 - hash の違う試合を現行方針の成績として混ぜない。
 - 棄却された B 腕は失敗例であり現行の成績ではない。
 - 標準誤差 (se) や効果量なしで「棄却が多いから効かない」と断定しない。
