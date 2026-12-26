@@ -55,7 +55,11 @@ class V747EndgameMergeTests(unittest.TestCase):
             x, reason, chosen, an = _pipeline(_gs(fx))
             self.assertIn("DEADLINE_GUARD_DIRECT_MERGE_CROSSING", reason, name)
             self.assertIn("RUNTIME_DEADLINE_SAFETY_OVERRIDE", reason, name)
-            self.assertIn("avoid_merge_result_deadline", reason, name)
+            # くさび込み天井を持つレーンの merge 格付けは enforcement 内で NO へ
+            # 平準化される (docich#7420 turn57) ため、turn141/149 の壁クランプ
+            # DIRECT レーンは avoid_merge_result_deadline ではなく headroom 経路で
+            # 処理される。最終着手 (x=0.0 / x=3.0) と安全性は平準化前と同一で、
+            # パス表記だけが変わるため挙動は残りの assertion で固定する。
             self.assertNotEqual(chosen.get("merge_grade"), "DIRECT", name)
             self.assertFalse(chosen.get("crosses_deadline"), name)
             self.assertFalse(chosen.get("merge_result_crosses_deadline"), name)

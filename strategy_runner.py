@@ -1131,6 +1131,25 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     if not results or not isinstance(decision, dict):
         return decision
 
+    # docich#7420 (soren-deadline-2bbae083, turn57): a merge grade on a lane
+    # that carries a wall-wedge ceiling is not trustworthy anywhere in this
+    # pass.  The piece can wedge against the wall and a tall neighbour before
+    # it reaches the contact the grade counted on — turn57 wedged at
+    # x=2.26/y=2.27, the piece count stayed 29→29 (no merge) and the bare
+    # crossing killed the board while 97 clean candidates sat unused.  This
+    # distrust must cover every merge-preserving pool (the DIRECT exemption,
+    # the urgent_direct/urgent_merge keeps and the merge candidate fallbacks),
+    # so wedge lanes are treated as NO-grade for the whole pass rather than
+    # gating each consumer.
+    results = [
+        dict(r, merge_grade="NO")
+        if isinstance(r, dict)
+        and r.get("wall_hang_top_y") is not None
+        and r.get("merge_grade", "NO") in ("DIRECT", "NEAR")
+        else r
+        for r in results
+    ]
+
     chosen_x = float(decision.get("x", 0.0) or 0.0)
     chosen = min(results, key=lambda r: abs(float(r.get("x", 0.0) or 0.0) - chosen_x))
     deadline_y = float(chosen.get("deadline_y", 3.38) or 3.38)
@@ -2922,6 +2941,8 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         # risky contact immediately. Older runtime safety could downgrade this
         # to a generic NO safe landing whenever such a landing existed, which
         # helped survival but starved the high-type merge route needed for type16.
+        # (Wedge-ceiling lanes never reach this exemption: their merge grade is
+        # already flattened to NO at the top of this pass — see turn57 note.)
         return decision
 
     if chosen_headroom_replacement is not None:
