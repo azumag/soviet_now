@@ -1,78 +1,56 @@
-"""Private durable receipt for Create Clip; no credentials or HTTP payloads."""
+#!/usr/bin/env python3
+"""clip_receipt.py の委譲入口。
+
+実装の正本は docich の tools/clip_receipt.py（ADR 0006）。
+既存の receipt CLI / import 互換のため fail-closed shim として残す。
+"""
 from __future__ import annotations
 
-import json
+import importlib.util
 import os
 from pathlib import Path
-import re
 import sys
-import tempfile
-import time
-from urllib.parse import urlparse
-
-PHASES = {"creating", "accepted", "ready", "unknown", "retryable", "rejected",
-          "expired", "disabled", "unconfirmed"}
 
 
-def read(path):
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parents[1] / "lib" / "docich_queue_helper.py"
     try:
-        row = json.loads(Path(path).read_text())
-    except FileNotFoundError:
-        return {}
-    if (not isinstance(row, dict) or row.get("schema") != 1 or row.get("phase") not in PHASES
-            or not re.fullmatch(r"[A-Za-z0-9_-]{0,256}", row.get("clip_id", ""))):
-        raise ValueError("invalid clip receipt")
-    if row.get("phase") in {"accepted", "ready", "unconfirmed"} and not row["clip_id"]:
-        raise ValueError("missing accepted clip ID")
-    url = row.get("clip_url", "")
-    if url:
-        parsed = urlparse(url)
-        if (parsed.scheme != "https" or parsed.hostname not in {"clips.twitch.tv", "www.twitch.tv"}
-                or parsed.username or parsed.password):
-            raise ValueError("invalid public clip URL")
-    if row.get("phase") == "ready" and not url:
-        raise ValueError("missing ready URL")
-    return row
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
 
 
-def write(path, phase, clip_id="", clip_url=""):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    old = read(path)
-    row = {"schema": 1, "phase": phase, "clip_id": clip_id or old.get("clip_id", ""),
-           "clip_url": clip_url or old.get("clip_url", ""),
-           "created_at": old.get("created_at", time.time()), "updated_at": time.time(),
-           "post_attempts": old.get("post_attempts", 0) + (1 if phase == "creating" else 0)}
-    fd, name = tempfile.mkstemp(prefix=".receipt-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump(row, stream, ensure_ascii=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        # Reuse the read validator before publishing any resumed ID or URL.
-        read(name)
-        os.replace(name, path)
-        parent_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(parent_fd)
-        finally:
-            os.close(parent_fd)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-    return row
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+_DOCICH_TARGET_NAME = "clip_receipt.py"
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        _DOCICH_TARGET_NAME,
+        local_file=Path(__file__).resolve(),
+        subdir=("tools",),
+    )
 
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-if __name__ == "__main__":
-    try:
-        path, command, *args = sys.argv[1:]
-        if command == "read":
-            row = read(path)
-            print(row.get("phase", ""))
-            print(row.get("clip_id", ""))
-        else:
-            write(path, command, *args)
-    except Exception:
-        # Never print malformed input or arbitrary exception text.
-        print("clip receipt unavailable", file=sys.stderr)
-        sys.exit(1)
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "tools/clip_receipt.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)
