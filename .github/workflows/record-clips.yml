@@ -1,10 +1,10 @@
 name: Record clip delivery
 on:
   pull_request:
-    paths: ['twitch_clip.sh', 'workers/chat_worker.sh', 'lib/chat_clip_queue.sh', 'eloop_lib.sh', 'tools/clip_receipt.py', 'tools/record_clip_queue.py', 'tests/test_twitch_clip_delivery.py', 'tests/test_record_clip_queue.py', 'tests/fixtures/record-clips/**', 'tests/fixtures/docich/lib/chat_clip_queue.sh', 'tests/test_chat_clip_queue_delegation.sh', '.github/workflows/record-clips.yml']
+    paths: ['twitch_clip.sh', 'workers/chat_worker.sh', 'lib/chat_clip_queue.sh', 'eloop_lib.sh', 'tools/clip_receipt.py', 'tools/record_clip_queue.py', 'tests/test_twitch_clip_delivery.py', 'tests/test_record_clip_queue.py', 'tests/fixtures/record-clips/**', 'tests/fixtures/docich/lib/chat_clip_queue.sh', 'tests/fixtures/docich/tools/**', 'tests/test_chat_clip_queue_delegation.sh', 'tests/test_record_clip_delegation.py', '.github/workflows/record-clips.yml']
   push:
     branches: [main]
-    paths: ['twitch_clip.sh', 'workers/chat_worker.sh', 'lib/chat_clip_queue.sh', 'eloop_lib.sh', 'tools/clip_receipt.py', 'tools/record_clip_queue.py', 'tests/test_twitch_clip_delivery.py', 'tests/test_record_clip_queue.py', 'tests/fixtures/record-clips/**', 'tests/fixtures/docich/lib/chat_clip_queue.sh', 'tests/test_chat_clip_queue_delegation.sh', '.github/workflows/record-clips.yml']
+    paths: ['twitch_clip.sh', 'workers/chat_worker.sh', 'lib/chat_clip_queue.sh', 'eloop_lib.sh', 'tools/clip_receipt.py', 'tools/record_clip_queue.py', 'tests/test_twitch_clip_delivery.py', 'tests/test_record_clip_queue.py', 'tests/fixtures/record-clips/**', 'tests/fixtures/docich/lib/chat_clip_queue.sh', 'tests/fixtures/docich/tools/**', 'tests/test_chat_clip_queue_delegation.sh', 'tests/test_record_clip_delegation.py', '.github/workflows/record-clips.yml']
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: python3 -m unittest tests.test_twitch_clip_delivery tests.test_record_clip_queue
+      - run: python3 -m unittest tests.test_twitch_clip_delivery tests.test_record_clip_queue tests.test_record_clip_delegation
       - run: bash tests/test_chat_clip_queue_delegation.sh
       - run: bash -n twitch_clip.sh workers/chat_worker.sh lib/chat_clip_queue.sh eloop_lib.sh tests/test_chat_clip_queue_delegation.sh
