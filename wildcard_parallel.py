@@ -19,6 +19,7 @@ import re
 import shutil
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2230,6 +2231,9 @@ def cleanup_wildcard_session_dirs(
         if _safe_resolve(path) in keep_resolved:
             continue
         cleanup_wildcard_chrome_processes(session_dir=path)
+        # 途中で kill された試行の短い TMPDIR もここで回収する。
+        for profile in path.glob("*/tmp/chromium_profile"):
+            remove_candidate_short_tmp_dir(str(_safe_resolve(profile)))
         try:
             shutil.rmtree(path)
         except Exception:
@@ -3340,6 +3344,32 @@ def stop_process(proc: subprocess.Popen | None) -> None:
             pass
 
 
+def candidate_short_tmp_dir(profile_dir: str) -> Path:
+    """候補 Chrome 用の短い TMPDIR。
+
+    Chrome は TMPDIR 直下に SingletonSocket を作る。Unix socket のパス上限
+    (Linux は 108 バイト) を超えると起動直後に SIGTRAP で落ちるため、
+    session_dir 配下ではなく /tmp 直下に置く。
+    """
+    digest = hashlib.sha1(str(profile_dir).encode("utf-8")).hexdigest()[:12]
+    return Path("/tmp") / f"swc-{os.getuid()}-{digest}"
+
+
+def ensure_candidate_short_tmp_dir(profile_dir: str) -> str:
+    path = candidate_short_tmp_dir(profile_dir)
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    # /tmp は共有なので、他人が先に置いたディレクトリやリンクは使わない。
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError(f"unsafe candidate tmp dir: {path}")
+    return str(path)
+
+
+def remove_candidate_short_tmp_dir(profile_dir: str) -> None:
+    # rmtree はリンクを辿らず、他人の所有物は権限で消せない。
+    shutil.rmtree(candidate_short_tmp_dir(profile_dir), ignore_errors=True)
+
+
 def _cleanup_candidate_runtime(bridge, profile_dir: str, cdp_port: int) -> None:
     """bridge と Chrome を独立に後始末する。片方の失敗でもう片方を飛ばさない。"""
     try:
@@ -3350,6 +3380,7 @@ def _cleanup_candidate_runtime(bridge, profile_dir: str, cdp_port: int) -> None:
         cleanup_chrome_profile_processes(profile_dir, cdp_port)
     except Exception:
         pass
+    remove_candidate_short_tmp_dir(profile_dir)
 
 
 def evaluate_real(
@@ -3484,6 +3515,8 @@ def evaluate_real(
             "SOREN_SE_VOLUME": os.environ.get("WILDCARD_PARALLEL_SE_VOLUME", "1.5"),
         }
     )
+    if sys.platform != "darwin":
+        env["TMPDIR"] = ensure_candidate_short_tmp_dir(candidate.profile_dir)
     # 候補専用の小 viewport / 低 fps / 無音。本線の既定は変えない。
     env.update(wildcard_candidate_display_env())
     if str(env.get("SOREN_CHROME_HEADLESS", "")).strip().lower() not in {"1", "true", "yes", "on"}:

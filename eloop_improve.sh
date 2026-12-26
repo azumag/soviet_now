@@ -1202,10 +1202,26 @@ _improve_progress "summary" "5" "building_batch_summary"
 # 通常AI改善へ切り替える。WILDCARD 区間は errexit を有効にし、終了時に既定の
 # trap を外すため、通常改善が前提とする状態 (errexit 無効・AI後始末 trap) へ戻す。
 _wildcard_yield_fallback_to_normal() {
-	local detail="$1"
+	_wildcard_switch_to_normal "$1" "broadcast yield"
+}
+
+# WILDCARD が候補を出せずに終わったときも通常改善へ進む。A/B連続棄却の回数は
+# 候補がA/Bへ渡るまで消えないため、ここで終了すると次回も必ず WILDCARD が
+# 選ばれ、通常改善へ二度と戻れない。
+_wildcard_failure_fallback_to_normal() {
+	# 基盤障害で候補を1つも評価できていない試行は、連続回数に数えない。
+	if [ "${wildcard_parallel_fallback_direct:-0}" = "1" ] && [ -n "${wildcard_adapt_json:-}" ]; then
+		_wildcard_forget_interrupted_attempt
+	fi
+	rm -f "strategy.py.staging"
+	_wildcard_switch_to_normal "$1" "wildcard 失敗"
+}
+
+_wildcard_switch_to_normal() {
+	local detail="$1" cause="$2"
 	set +e
 	_improve_install_default_traps
-	log "[WILDCARD] broadcast yield (${detail}) → wildcard を止めて通常AI改善へ続行"
+	log "[WILDCARD] ${cause} (${detail}) → wildcard を止めて通常AI改善へ続行"
 	IMPROVE_REASON="normal"
 	export IMPROVE_REASON
 	# state だけ normal にすると、回収処理が lock の wildcard を正として復元し
@@ -1233,8 +1249,8 @@ PY
 }
 
 # F: wildcard モードの場合は AI を介さずパラメータ摂動で staging を作る
-# 完了・失敗の経路はすべて exit するため繰り返さない。yield で通常改善へ
-# 切り替えたときだけ、continue で条件を再評価してこの区間を抜ける。
+# 完了の経路は exit する。yield や失敗で通常改善へ切り替えたときは
+# IMPROVE_REASON が normal になり、continue で条件を再評価してこの区間を抜ける。
 while [ "${IMPROVE_REASON:-normal}" = "wildcard" ]; do
 	if command -v broadcast_yield_active >/dev/null 2>&1 && broadcast_yield_active; then
 		_wildcard_yield_fallback_to_normal "wildcard_skipped_yield"
@@ -1580,6 +1596,13 @@ except Exception:
 print(data.get("reason") or "")
 PY
 )
+				# シグナルで止められた (rc=128+番号) ときは、続きの改善を始めずに終わる。
+				if [ "$wildcard_parallel_rc" -ge 128 ]; then
+					_improve_progress "wildcard_no_candidate" "100" "parallel_interrupted"
+					wildcard_parallel_cleanup_sessions
+					wildcard_parallel_restore_once
+					exit 1
+				fi
 				if { [ "${wildcard_parallel_fail_reason:-}" = "infra_failed" ] || [ "${wildcard_parallel_fail_reason:-}" = "infra_circuit_open" ]; } && [ "${WILDCARD_PARALLEL_INFRA_FALLBACK_DIRECT:-1}" = "1" ]; then
 					# #868: infra_circuit_open は同日同シグネチャの infra_failed 反復で
 					# wildcard_parallel.py 側がスロット起動を抑止したケース。脱出自体は
@@ -1597,10 +1620,10 @@ PY
 					_wildcard_yield_fallback_to_normal "wildcard_stopped_yield"
 					continue
 				else
-					_improve_progress "wildcard_no_candidate" "100" "parallel_${wildcard_parallel_fail_reason:-no_candidate}"
 					wildcard_parallel_cleanup_sessions
 					wildcard_parallel_restore_once
-					exit 1
+					_wildcard_failure_fallback_to_normal "parallel_${wildcard_parallel_fail_reason:-no_candidate}"
+					continue
 				fi
 			fi
 		fi
@@ -1629,17 +1652,17 @@ PY
 			log "[WILDCARD] parallel winner strategy missing: ${wildcard_winner_path:-empty}"
 			_import_wildcard_parallel_game_stats "$wildcard_result" "" || true
 			wildcard_parallel_cleanup_sessions
-			_improve_progress "wildcard_no_candidate" "100" "parallel_winner_missing"
 			wildcard_parallel_restore_once
-			exit 1
+			_wildcard_failure_fallback_to_normal "parallel_winner_missing"
+			continue
 		}
 		if ! validate_strategy_with_helpers "$wildcard_winner_path" "strategy_helpers"; then
 			log "[WILDCARD] parallel winner validation failed → no apply"
 			_import_wildcard_parallel_game_stats "$wildcard_result" "" || true
 			wildcard_parallel_cleanup_sessions
-			_improve_progress "wildcard_validate_fail" "100" "parallel_winner_invalid"
 			wildcard_parallel_restore_once
-			exit 1
+			_wildcard_failure_fallback_to_normal "parallel_winner_invalid"
+			continue
 		fi
 		if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
 			if _emit_wildcard_winner_to_ab_gate "$wildcard_winner_path" "wildcard-parallel"; then
@@ -1652,9 +1675,9 @@ PY
 			log "[WILDCARD] parallel winner AB emit failed → no direct apply"
 			_import_wildcard_parallel_game_stats "$wildcard_result" "" || true
 			wildcard_parallel_cleanup_sessions
-			_improve_progress "wildcard_validate_fail" "100" "ab_gate_emit_failed"
 			wildcard_parallel_restore_once
-			exit 1
+			_wildcard_failure_fallback_to_normal "ab_gate_emit_failed"
+			continue
 		fi
 		if _improve_promote_via_pr_record "$wildcard_winner_path" "wildcard-parallel"; then
 			strategy_runtime_atomic_apply_then \
@@ -1790,6 +1813,7 @@ except Exception:
 	wildcard_seed=$(date +%s)
 	wildcard_random_count_args=()
 	[ "${WILDCARD_PERTURB_RANDOM_COUNT:-1}" = "1" ] && wildcard_random_count_args=(--random-count)
+	wildcard_rc=0
 	wildcard_result=$(python3 wildcard_perturb.py \
 		--input "$STRATEGY_FILE" \
 		--output "strategy.py.staging" \
@@ -1800,21 +1824,19 @@ except Exception:
 		--exclude-lines "$wildcard_exclude_lines" \
 		--prefer-lines "$wildcard_prefer_lines" \
 		--explore-rate "$wildcard_explore_rate" \
-		--seed "$wildcard_seed" 2>&1)
-		wildcard_rc=$?
+		--seed "$wildcard_seed" 2>&1) || wildcard_rc=$?
 		if [ "$wildcard_rc" -ne 0 ]; then
 			log "[WILDCARD] FAILED rc=$wildcard_rc: $wildcard_result"
-			_improve_progress "wildcard_fail" "100" "perturb_failed"
-			exit 1
+			_wildcard_failure_fallback_to_normal "perturb_failed"
+			continue
 		fi
 		_ensure_strategy_runtime_params "strategy.py.staging"
 		log "[WILDCARD] perturbation produced: $(echo "$wildcard_result" | python3 -c "import json,sys; d=json.load(sys.stdin); print(', '.join(f\"L{a['lineno']} {a['old']}→{a['new']}\" for a in d['applied']))" 2>/dev/null)"
 		# バリデーション (sandbox なしで実行)
 	if ! validate_strategy_with_helpers "strategy.py.staging" "strategy_helpers"; then
 		log "[WILDCARD] validation failed → revert"
-		rm -f "strategy.py.staging"
-		_improve_progress "wildcard_validate_fail" "100" "invalid_perturbation"
-		exit 1
+		_wildcard_failure_fallback_to_normal "invalid_perturbation"
+		continue
 	fi
 	# 摂動結果を適用 (AB ゲート有効時は勝者を候補 B として投入する)
 	if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
@@ -1824,9 +1846,8 @@ except Exception:
 			exit 0
 		fi
 		log "[WILDCARD] direct winner AB emit failed → no direct apply"
-		rm -f "strategy.py.staging"
-		_improve_progress "wildcard_validate_fail" "100" "ab_gate_emit_failed"
-		exit 1
+		_wildcard_failure_fallback_to_normal "ab_gate_emit_failed"
+		continue
 	fi
 	if _improve_promote_via_pr_record "strategy.py.staging" "wildcard-direct"; then
 		strategy_runtime_atomic_apply_then \
