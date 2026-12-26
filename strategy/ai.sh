@@ -1,5 +1,21 @@
 # Guard source is host-owned; generated candidate code cannot select it.
 _IMPROVE_COMMAND_GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/improve_command.py"
+_IMPROVE_DSH_ADAPTER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/improve_dsh.py"
+
+_run_cmd_dsh_check_reason() {
+	local model="$1" reason rc=0
+	if [ ! -f "$_IMPROVE_DSH_ADAPTER" ]; then
+		printf 'adapter_missing'
+		return 1
+	fi
+	reason=$(python3 "$_IMPROVE_DSH_ADAPTER" check --model "$model" 2>/dev/null) || rc=$?
+	if [ "$rc" -eq 0 ] && [ "$reason" = "ok" ]; then
+		printf 'ok'
+		return 0
+	fi
+	printf '%s' "${reason:-check_failed}"
+	return 1
+}
 
 _improve_budget_check() {
     [ "${RUN_AI_IMPROVEMENT_MODE:-0}" = "1" ] || return 0
@@ -381,6 +397,27 @@ run_cmd() {
 	fi
 	if [ -n "$timeout_sec" ]; then timeout_label="${timeout_sec}s"; else timeout_label="none"; fi
 
+	# Harness selection: managed improvement on opencode-go uses DSH by default,
+	# with an immediate emergency rollback via IMPROVE_AGENT_HARNESS=opencode.
+	# Any check failure (missing node/DSH/auth, unsupported model) falls back to
+	# the legacy opencode path and records the reason in logs.
+	local harness="opencode"
+	local dsh_fallback_reason=""
+	[ "$type" = "codex" ] && harness="codex"
+	if [ "$managed_improve" -eq 1 ] && [ "$type" = "opencode-go" ]; then
+		local _dsh_harness_mode="${IMPROVE_AGENT_HARNESS:-dsh}"
+		local _dsh_check_reason=""
+		if [ "$_dsh_harness_mode" = "opencode" ]; then
+			dsh_fallback_reason="harness_disabled"
+		elif [ "$_dsh_harness_mode" != "dsh" ]; then
+			dsh_fallback_reason="harness_invalid"
+		elif _dsh_check_reason=$(_run_cmd_dsh_check_reason "$resolved_model"); then
+			harness="dsh"
+		else
+			dsh_fallback_reason="${_dsh_check_reason:-check_failed}"
+		fi
+	fi
+
 	local prompt_file
 	if [ -n "${RUN_CMD_TMP_DIR:-}" ]; then
 		mkdir -p "$RUN_CMD_TMP_DIR" 2>/dev/null || true
@@ -394,9 +431,15 @@ run_cmd() {
 		mkdir -p "$(dirname "$cmd_log_file")" 2>/dev/null || true
 		_trim_log_file "$cmd_log_file" "$IMPROVE_AI_LOG_KEEP_LINES" "$IMPROVE_AI_LOG_TRIM_LINES"
 		if [ -n "$resume_session" ]; then
-			printf '[%s] [AI:%s] START spec=%s target=%s model=%s timeout=%s continue_session=%s\n' "$(date '+%H:%M:%S')" "$cmd_log_tag" "$spec" "$target" "$resolved_model" "$timeout_label" "$resume_session" >>"$cmd_log_file" 2>/dev/null || true
+			printf '[%s] [AI:%s] START spec=%s target=%s model=%s harness=%s timeout=%s continue_session=%s\n' "$(date '+%H:%M:%S')" "$cmd_log_tag" "$spec" "$target" "$resolved_model" "$harness" "$timeout_label" "$resume_session" >>"$cmd_log_file" 2>/dev/null || true
 		else
-			printf '[%s] [AI:%s] START spec=%s target=%s model=%s timeout=%s\n' "$(date '+%H:%M:%S')" "$cmd_log_tag" "$spec" "$target" "$resolved_model" "$timeout_label" >>"$cmd_log_file" 2>/dev/null || true
+			printf '[%s] [AI:%s] START spec=%s target=%s model=%s harness=%s timeout=%s\n' "$(date '+%H:%M:%S')" "$cmd_log_tag" "$spec" "$target" "$resolved_model" "$harness" "$timeout_label" >>"$cmd_log_file" 2>/dev/null || true
+		fi
+	fi
+	if [ -n "$dsh_fallback_reason" ]; then
+		log "[CMD] DSH unavailable (reason=$dsh_fallback_reason) → opencode fallback model=$resolved_model"
+		if [ -n "$cmd_log_file" ]; then
+			printf '[%s] [AI:%s] DSH_FALLBACK reason=%s model=%s\n' "$(date '+%H:%M:%S')" "$cmd_log_tag" "$dsh_fallback_reason" "$resolved_model" >>"$cmd_log_file" 2>/dev/null || true
 		fi
 	fi
 
@@ -465,7 +508,7 @@ run_cmd() {
 	local opencode_had_xdg_data_home=0
 	[ "${XDG_STATE_HOME+x}" = "x" ] && opencode_had_xdg_state_home=1
 	[ "${XDG_DATA_HOME+x}" = "x" ] && opencode_had_xdg_data_home=1
-	if [ "$opencode_cli" -eq 1 ] || [ "$type" = "glm" ] || [ "$type" = "opencode" ]; then
+	if [ "$harness" != "dsh" ] && { [ "$opencode_cli" -eq 1 ] || [ "$type" = "glm" ] || [ "$type" = "opencode" ]; }; then
         _opencode_run_lock_enter "$cmd_log_tag:$target" || {
             if [ -n "$improve_queue_token" ]; then
                 _ai_generation_queue_leave "$improve_queue_token" "$improve_queue_label"
@@ -493,7 +536,10 @@ run_cmd() {
 	local cmd_pid
     if [ "$managed_improve" -eq 1 ]; then
         local -a bounded_command
-        if [ "$opencode_cli" -eq 1 ]; then
+        if [ "$harness" = "dsh" ]; then
+            guard_args+=(--dsh-events)
+            bounded_command=(python3 "$_IMPROVE_DSH_ADAPTER" exec --model "$resolved_model" -- --profile headless --permission-mode workspace-write --approval-policy never --json -)
+        elif [ "$opencode_cli" -eq 1 ]; then
             local opencode_bin="${OPENCODE_BIN:-}"
             [ -n "$opencode_bin" ] || { if [ -x /snap/bin/opencode ]; then opencode_bin=/snap/bin/opencode; else opencode_bin=opencode; fi; }
             guard_args+=(--opencode-events)
@@ -579,7 +625,7 @@ run_cmd() {
 	# 出力ファイルを後処理でログへ追記するため一時ファイルパスを保存。
 	RUN_CMD_CODEX_OUT_FILE="$codex_out_file"
 	local cmd_pid=$!
-	if [ "$opencode_cli" -eq 1 ]; then
+	if [ "$opencode_cli" -eq 1 ] && [ "$harness" != "dsh" ]; then
 		if [ "$opencode_had_xdg_state_home" -eq 1 ]; then
 			export XDG_STATE_HOME="$opencode_prev_xdg_state_home"
 		else
@@ -611,7 +657,7 @@ run_cmd() {
 	local prev_int_trap interrupted
 	prev_int_trap=$(trap -p INT || true)
 	interrupted=0
-	trap 'interrupted=1; _run_cmd_stop_expected_file_watchdog; _run_cmd_stop_heartbeat; stop_spinner; _stop_loop_descendants "$cmd_pid"; kill "$cmd_pid" 2>/dev/null; wait "$cmd_pid" 2>/dev/null; _opencode_run_lock_leave "$opencode_lock_token" "$cmd_log_tag"; opencode_lock_token=""; if command -v _ai_generation_queue_leave >/dev/null 2>&1; then _ai_generation_queue_leave "$improve_queue_token" "$improve_queue_label"; fi; improve_queue_token=""; RUN_CMD_ACTIVE_PID=0; log "Interrupted"' INT
+	trap 'interrupted=1; _run_cmd_stop_expected_file_watchdog; _run_cmd_stop_heartbeat; stop_spinner; _stop_loop_descendants "$cmd_pid"; kill "$cmd_pid" 2>/dev/null; wait "$cmd_pid" 2>/dev/null; if [ -n "$opencode_lock_token" ]; then _opencode_run_lock_leave "$opencode_lock_token" "$cmd_log_tag"; fi; opencode_lock_token=""; if command -v _ai_generation_queue_leave >/dev/null 2>&1; then _ai_generation_queue_leave "$improve_queue_token" "$improve_queue_label"; fi; improve_queue_token=""; RUN_CMD_ACTIVE_PID=0; log "Interrupted"' INT
 
 	wait "$cmd_pid" 2>/dev/null
 	local ret=$?
@@ -626,7 +672,9 @@ run_cmd() {
 	[ -n "${RUN_CMD_CODEX_OUT_FILE:-}" ] && rm -f "$RUN_CMD_CODEX_OUT_FILE" 2>/dev/null || true
 	RUN_CMD_CODEX_OUT_FILE=""
 	_run_cmd_stop_heartbeat
-	_opencode_run_lock_leave "$opencode_lock_token" "$cmd_log_tag"
+	if [ -n "$opencode_lock_token" ]; then
+		_opencode_run_lock_leave "$opencode_lock_token" "$cmd_log_tag"
+	fi
 	opencode_lock_token=""
 	if [ -n "$improve_queue_token" ]; then
 		_ai_generation_queue_leave "$improve_queue_token" "$improve_queue_label"
@@ -661,7 +709,7 @@ run_cmd() {
 	fi
 	# 空応答検出: 極短時間かつログが空 → モデルが実質的な応答を返していない
 	# (ファイル変更の有無ではなくログ内容で判定 — バリデーション等の短時間タスクを誤検出しない)
-	if [ "$ret" -eq 0 ] && [ "${_cmd_elapsed:-999}" -le 3 ]; then
+	if [ "$ret" -eq 0 ] && [ "${_cmd_elapsed:-999}" -le 3 ] && [ "$harness" != "dsh" ]; then
 		_log_has_content=false
 		if [ -n "$cmd_log_file" ] && [ -s "$cmd_log_file" ]; then
 			_log_bytes=$(wc -c < "$cmd_log_file" 2>/dev/null || echo 0)
@@ -674,7 +722,7 @@ run_cmd() {
 			ret=78
 		fi
 	fi
-	if [ "$opencode_cli" -eq 1 ] || [ "$original_type" = "glm" ] || [ "$original_type" = "zai" ]; then
+	if [ "$harness" != "dsh" ] && { [ "$opencode_cli" -eq 1 ] || [ "$original_type" = "glm" ] || [ "$original_type" = "zai" ]; }; then
 		if [ "$ret" -eq 77 ] || [ "$ret" -eq 78 ]; then
 			# トークン超過 or 空応答時はセッションを保存しない（次回は新規セッション）
 			local meta_file
