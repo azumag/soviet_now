@@ -147,14 +147,15 @@ class DshCommandTests(unittest.TestCase):
         # Build JSON manually so the secret spans writes without a newline.
         line = ('{"type":"text","text":"' + SECRET + '"}').encode("utf-8")
         cut = line.index(split.encode("utf-8")) + len(split)
-        oversize = (b'{"type":"text","text":"' + (b"z" * 300000) + SECRET.encode() + b'"}\n')
         code = (
             "import sys,time\n"
             f"line={line!r}\n"
             f"cut={cut!r}\n"
             "sys.stdout.buffer.write(line[:cut]); sys.stdout.buffer.flush(); time.sleep(0.1)\n"
             "sys.stdout.buffer.write(line[cut:]+b'\\n'); sys.stdout.buffer.flush()\n"
-            f"sys.stdout.buffer.write({oversize!r}); sys.stdout.buffer.flush()\n"
+            # Built inside the child: one argv entry is limited to 128 KiB on Linux.
+            f"oversize=b'{{\"type\":\"text\",\"text\":\"'+b'z'*300000+{SECRET.encode()!r}+b'\"}}\\n'\n"
+            "sys.stdout.buffer.write(oversize); sys.stdout.buffer.flush()\n"
             "sys.stdout.write('{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"},\"text\":\"ok\"}\\n'); sys.stdout.flush()\n"
         )
         p = self.run_code(code, timeout=8)

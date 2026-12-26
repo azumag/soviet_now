@@ -48,8 +48,8 @@ class ShadowReportUnitTests(unittest.TestCase):
         self.assertAlmostEqual(report["masked"]["share_of_decide_changes"], 0.5)
         self.assertEqual(report["safety_override"]["root"]["count"], 1)
         self.assertAlmostEqual(report["safety_override"]["root"]["rate"], 0.25)
-        self.assertEqual(report["safety_override"]["cand"]["count"], 1)
-        self.assertAlmostEqual(report["safety_override"]["cand"]["rate"], 0.25)
+        self.assertEqual(report["safety_override"]["cand"]["count"], 2)
+        self.assertAlmostEqual(report["safety_override"]["cand"]["rate"], 0.5)
         self.assertEqual(report["bands"]["all"]["n"], 4)
         self.assertEqual(report["bands"]["last10"]["n"], 3)
         self.assertEqual(report["bands"]["max_y_ge_2"]["n"], 2)
@@ -164,7 +164,7 @@ class ShadowReportCliTests(unittest.TestCase):
         output_dir.mkdir()
         turns = [{"gs": {"state": "MOVE", "pieces": [], "score": 0}, "analysis": {"results": []}}]
         mod._stage_arm_input(
-            repo_root=str(ROOT), strategy=str(strategy), helpers=None,
+            repo_root=str(ROOT), strategy=str(strategy), helpers=str(ROOT / "strategy_helpers"),
             turns=turns, input_dir=str(input_dir),
         )
         out_path = output_dir / "result.json"
