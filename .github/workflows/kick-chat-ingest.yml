@@ -10,6 +10,8 @@ on:
       - 'show_status.sh'
       - 'lib/kick_daemon_state.py'
       - 'tests/test_kick_chat_daemon.mjs'
+      - 'tests/test_kick_daemon_state.py'
+      - 'tests/fixtures/docich/lib/kick_daemon_state.py'
       - '.github/workflows/kick-chat-ingest.yml'
   push:
     branches: [main]
@@ -21,6 +23,8 @@ on:
       - 'show_status.sh'
       - 'lib/kick_daemon_state.py'
       - 'tests/test_kick_chat_daemon.mjs'
+      - 'tests/test_kick_daemon_state.py'
+      - 'tests/fixtures/docich/lib/kick_daemon_state.py'
       - '.github/workflows/kick-chat-ingest.yml'
 
 permissions:
@@ -43,3 +47,4 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zsh
       - run: node --check kick_chat_daemon.mjs
       - run: node tests/test_kick_chat_daemon.mjs
+      - run: python3 -m unittest -v tests.test_kick_daemon_state
