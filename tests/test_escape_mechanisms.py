@@ -1989,7 +1989,10 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('"SOREN_CHROME_OPEN_FALLBACK_APP_PATHS"', parallel)
         self.assertIn('"WILDCARD_PARALLEL_CHROME_FALLBACK_EXECUTABLE_PATHS"', parallel)
         self.assertIn('"SOREN_CHROME_FALLBACK_EXECUTABLE_PATHS"', parallel)
-        self.assertIn('default_headless = "0" if sys.platform == "darwin" else "1"', parallel)
+        import wildcard_parallel
+        for platform, expected in (("darwin", "0"), ("linux", "1")):
+            with mock.patch.object(wildcard_parallel.sys, "platform", platform):
+                self.assertEqual(expected, wildcard_parallel.wildcard_headless_value({}))
         self.assertIn('"HOME": str((workdir / "tmp" / "chrome_home").resolve())', parallel)
         self.assertIn('"SOREN_CHROME_USE_REAL_HOME": os.environ.get("WILDCARD_PARALLEL_USE_REAL_CHROME_HOME", "0")', parallel)
         self.assertIn('"SOREN_CHROME_SET_CFFIXED_HOME": os.environ.get("WILDCARD_PARALLEL_SET_CFFIXED_HOME", "1")', parallel)
