@@ -18,6 +18,12 @@ make_docich_stub_root() {
 	root="$(mktemp -d)/docich"
 	local paths="
 lib/closed_captions.sh
+lib/background_priority.sh
+lib/broadcast_yield.sh
+lib/curl_secure.sh
+lib/opencode_db_retention.sh
+lib/opencode_rotation_gate_exec.sh
+lib/stream_owner_commands.sh
 lib/fetch_google_headlines.py
 lib/jiji_breaking_archive.py
 lib/news_filter.py
@@ -29,6 +35,8 @@ lib/radio_theme_history.py
 lib/radio_mixed_language.py
 lib/radio_parser.py
 lib/sports_filter.py
+lib/twitch_command_registry.sh
+lib/twitch_tls_transport.sh
 scripts/audio/audio_worker.sh
 scripts/audio/bilingual_comment_tts.sh
 scripts/audio/coeiroink_tts.sh

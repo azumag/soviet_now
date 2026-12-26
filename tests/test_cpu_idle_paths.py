@@ -70,7 +70,8 @@ class StatusFilterTests(unittest.TestCase):
     def filter(self, data, fallback=False):
         return subprocess.check_output(
             ['perl', str(ROOT / 'lib/status_ai_output_filter.pl'), str(int(fallback))],
-            input=data, timeout=10)
+            input=data, timeout=10,
+            env={**os.environ, 'DOCICH_ROOT': str(ROOT / 'tests' / 'fixtures' / 'docich')})
 
     def old_filter(self, data, fallback):
         # Independent reference: the pre-change display pipeline.
