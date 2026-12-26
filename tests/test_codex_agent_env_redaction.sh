@@ -124,6 +124,21 @@ export SOREN_TEST_TWITCH_OAUTH_TOKEN="$SENTINEL"
 source "$ROOT/tests/docich_stub_fixture.sh"
 export DOCICH_ROOT="$(make_docich_stub_root)"
 
+# secret_redactor 本体は docich 正本。ここでは dispatcher 配線だけを検証する
+# ため、credentialらしい名前の値を固定マーカーへ伏せる最小の canonical stub を
+# 委譲先へ置く（正本の語彙・境界テストは docich 側）。
+cat >"$DOCICH_ROOT/lib/secret_redactor.py" <<'EOF'
+#!/usr/bin/env python3
+import os
+import sys
+
+text = sys.stdin.read()
+for name, value in sorted(os.environ.items(), key=lambda item: len(item[1]), reverse=True):
+    if len(value) >= 6 and any(marker in name.upper() for marker in ("TOKEN", "SECRET", "PASSWORD", "OAUTH", "COOKIE")):
+        text = text.replace(value, "[REDACTED:" + name + "]")
+sys.stdout.write(text)
+EOF
+
 export CODEX_BUG_QUEUE_DIR="$QUEUE_DIR"
 export CODEX_BUG_QUARANTINE_DIR="$QUEUE_DIR/quarantined"
 export CODEX_BUG_QUARANTINE_NOTICE_FILE="$TMP/quarantine_notice.log"
