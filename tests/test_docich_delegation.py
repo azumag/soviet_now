@@ -201,6 +201,8 @@ class RadioHelperDelegationTests(unittest.TestCase):
         "fetch_google_headlines.py",
         "jiji_breaking_archive.py",
         "radio_theme_history.py",
+        "radio_parser.py",
+        "radio_mixed_language.py",
     )
 
     def test_import_delegates_each_radio_helper_to_docich_lib(self):
@@ -257,6 +259,8 @@ class RadioHelperDelegationTests(unittest.TestCase):
             "fetch_google_headlines.py": ("RSS_URLS", "def fetch_feed"),
             "jiji_breaking_archive.py": ("def append_record",),
             "radio_theme_history.py": ("def catalog_entries",),
+            "radio_parser.py": ("def score_segment", "marker_positions"),
+            "radio_mixed_language.py": ("def find_spans", "def validate_replacement"),
             "sports_filter.py": ("def is_sports_title",),
             "news_topic_filter.py": ("def is_low_value_news_title",),
         }
