@@ -1549,7 +1549,7 @@ with open(out, "a", encoding="utf-8") as f:
 PY
 				if _stop_improve_pid_if_running "$pid" "improve_wall_timeout"; then
 					pid_alive=false
-					enqueue_audio_text "通常改善が上限時間を超えたため、改善プロセスを回収して中華AIの進行を優先します。" "improve_wall_timeout" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+					enqueue_audio_text "ソ連ゲーム。通常改善が上限時間を超えたため、改善プロセスを回収して中華AIの進行を優先します。" "improve_wall_timeout" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
 				else
 					log "[IMPROVE] wall timeout harvest: PID=$pid の停止に失敗したためrunning扱いを維持"
 				fi
@@ -1585,7 +1585,7 @@ with open(out, "a", encoding="utf-8") as f:
 PY
 					if _stop_improve_pid_if_running "$pid" "improve_hung"; then
 						pid_alive=false
-						enqueue_audio_text "通常改善が無音で固まったため、改善プロセスを回収して中華AIの進行を優先します。" "improve_hung" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+						enqueue_audio_text "ソ連ゲーム。通常改善が無音で固まったため、改善プロセスを回収して中華AIの進行を優先します。" "improve_hung" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
 					else
 						log "[IMPROVE] hung harvest: PID=$pid の停止に失敗したためrunning扱いを維持"
 					fi
@@ -1773,7 +1773,7 @@ PY
 				# ここまで来たときだけ「適用可能な戦略変更を出せなかった」と確定する。
 				# A/B 候補として回収できた場合は上の candidate_ready 分岐で成功扱いになる。
 				log "[IMPROVE] failed_no_apply: 戦略変更なし (phase=${prev_phase:-?}, progress=${prev_progress:-0}, detail=${prev_detail:-})"
-				enqueue_audio_text "中華AI改善は適用可能な戦略変更を出せず終了しました。ロックを残してバックオフし、通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+				enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず終了しました。ロックを残してバックオフし、通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
 				# failed_no_apply タイムスタンプを記録 (連続再試行防止用)
 				date +%s > "$TMP_STATE_DIR/last_improve_failed_at"
 			fi
@@ -1817,7 +1817,7 @@ PY
 				local _handover_guard="$TMP_STATE_DIR/handover_announced"
 				if [ ! -f "$_handover_guard" ]; then
 					touch "$_handover_guard"
-					enqueue_audio_text "戦略改善終了。交代します" "soren91_handover" "${SOREN91_VOICEVOX_SPEAKER:-46}"
+					enqueue_audio_text "ソ連ゲーム。戦略改善終了。交代します" "soren91_handover" "${SOREN91_VOICEVOX_SPEAKER:-46}"
 					enqueue_chat_message "[ソ連ゲーム] 戦略改善終了。交代します" "improve"
 				else
 					log "[IMPROVE] 交代アナウンス重複スキップ (guard存在)"

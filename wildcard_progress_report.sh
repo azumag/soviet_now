@@ -214,7 +214,7 @@ env_file="${TMP_STATE_DIR:-tmp/state}/wildcard_progress_report.env.tmp"
 rm -f "$env_file" 2>/dev/null || true
 
 if [ -n "${message:-}" ]; then
-	enqueue_audio_text "$message" "wildcard_progress" "${SYSTEM_PROGRESS_AUDIO_SPEAKER:-${SOREN91_VOICEVOX_SPEAKER:-46}}" || true
+	enqueue_audio_text "ソ連ゲーム。$message" "wildcard_progress" "${SYSTEM_PROGRESS_AUDIO_SPEAKER:-${SOREN91_VOICEVOX_SPEAKER:-46}}" || true
 fi
 if [ -x ./overlay_notify.sh ] && [ -n "${title:-}" ]; then
 	./overlay_notify.sh worker "$title" "${detail:-}" "info" >/dev/null 2>&1 || true

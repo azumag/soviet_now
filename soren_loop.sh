@@ -1092,7 +1092,7 @@ print('pause_detail=' + shlex.quote(str(data.get('detail') or '')))
 		MERIKEN_TIME_PENDING=0
 		if [ "${MERIKEN_SCHEDULED_TIME_ENABLED:-1}" = "1" ] && command -v _soren91_enabled >/dev/null 2>&1 && _soren91_enabled; then
 			# soren91は既に動いているのでstartは不要。アナウンスのみ
-			enqueue_audio_text "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
+			enqueue_audio_text "ソ連ゲーム。20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
 			enqueue_chat_message "[ソ連ゲーム] 20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
 			_run_scheduled_meriken_time_window \
 				"improve_complete" \
@@ -1440,7 +1440,7 @@ json.dump(d,open(f,'w'))
 		if [ "${MERIKEN_SCHEDULED_TIME_ENABLED:-1}" = "1" ] && command -v _soren91_enabled >/dev/null 2>&1 && _soren91_enabled; then
 			soren91_start 2>/dev/null || true
 			# メリケンAIタイム専用アナウンス (読み上げ + Twitch投稿)
-			enqueue_audio_text "20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
+			enqueue_audio_text "ソ連ゲーム。20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております" "meriken_time" "${SOREN91_VOICEVOX_SPEAKER:-46}"
 			enqueue_chat_message "[ソ連ゲーム] 20時から21時はメリケンAIによるソ連91対戦部門になりました。皆様の挑戦お待ちしております 【91人対戦】ソ連ゲーム91 - たアケイク https://unityroom.com/games/sorengame91" "soren_loop"
 			_run_scheduled_meriken_time_window \
 				"cycle_boundary" \
