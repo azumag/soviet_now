@@ -381,6 +381,14 @@ class TestShadowDiffGate(unittest.TestCase):
             rc, out, calls = self._run_with_mock_isolation(mod, cache, None, moved)
         self.assertEqual((rc, [call["label"] for call in calls]), (0, ["cand"]), out)
         self.assertEqual(calls[0]["turns"], json.loads(json.dumps(turns)))
+        # root が変わった・壊れた・書けないときは、古い結果を使わず測り直す
+        self._write_strategy(self.tmp / "root.py", "0.5")
+        _, out, calls = self._run_with_mock_isolation(mod, cache, same, moved)
+        self.assertEqual([call["label"] for call in calls], ["root", "cand"], out)
+        (self.tmp / "cache.json").write_text("{", encoding="utf-8")
+        with mock.patch.object(mod, "_write_private", side_effect=OSError("disk full")):
+            rc, out, calls = self._run_with_mock_isolation(mod, cache, same, moved)
+        self.assertEqual((rc, [call["label"] for call in calls]), (0, ["root", "cand"]), out)
 
     def test_staging_extension_and_copy_helpers_only(self):
         mod = self._load_tool()

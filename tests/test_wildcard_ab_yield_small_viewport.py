@@ -1169,6 +1169,23 @@ class TestCandidateMoves(unittest.TestCase):
         for expected_calls in (1, 0):
             result, rerolled, calls = self._ensure([(4, "no bwrap")], args=args)
             self.assertEqual((result.status, rerolled, calls), ("pending", [], expected_calls))
+        self.assertEqual(wp.wildcard_parallel_params(args)["min_move_change_ratio"], 0.01)
+
+    def test_running_gate_is_ended_by_a_stop_request_or_its_time_limit(self):
+        real_popen = subprocess.Popen
+        for limit, stop, expected in ((300, True, "stopped"), (0, False, "timed out")):
+            started = []
+
+            def popen(_cmd, **kwargs):
+                started.append(real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs))
+                if stop:
+                    wp._STOP_EVENT.set()
+                return started[0]
+
+            with self.subTest(expected), mock.patch.object(wp.subprocess, "Popen", side_effect=popen), \
+                    mock.patch.object(wp, "_MOVE_GATE_TIMEOUT_SEC", limit):
+                self.assertEqual(wp._run_move_gate(self._candidate(), self._args(), Path("session")), (4, expected))
+                self.assertIsNotNone(started[0].returncode)
 
     def test_baseline_is_not_checked(self):
         for kwargs in ({"baseline": True}, {"score_baseline": True}):
@@ -1176,8 +1193,9 @@ class TestCandidateMoves(unittest.TestCase):
             self.assertEqual((rerolled, calls), ([], 0))
 
     def test_gate_compares_with_the_current_strategy(self):
-        done = subprocess.CompletedProcess([], 2, "noise\nchanged/n=0/200\n", "")
-        with mock.patch.object(wp.subprocess, "run", return_value=done) as run:
+        done = mock.Mock(returncode=2)
+        done.communicate.return_value = ("noise\nchanged/n=0/200\n", "")
+        with mock.patch.object(wp.subprocess, "Popen", return_value=done) as run:
             verdict = wp._run_move_gate(self._candidate("cand/strategy.py"), self._args(), Path("session"))
         self.assertEqual(verdict, (2, "changed/n=0/200"))
         cmd = run.call_args.args[0]

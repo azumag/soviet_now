@@ -2557,6 +2557,7 @@ def run_perturb(args: argparse.Namespace, index: int, session_dir: Path, generat
 
 _MOVE_GATE_LOCK = Lock()
 _MOVE_GATE_MAX_ATTEMPTS = 8
+_MOVE_GATE_TIMEOUT_SEC = 300
 
 
 def _run_move_gate(candidate: CandidateResult, args: argparse.Namespace, session_dir: Path) -> tuple[int, str]:
@@ -2578,10 +2579,25 @@ def _run_move_gate(candidate: CandidateResult, args: argparse.Namespace, session
         if _stop_now():
             return 4, "stopped"
         try:
-            proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
-        except (OSError, subprocess.SubprocessError) as err:
+            proc = subprocess.Popen(cmd, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as err:
             return 4, f"{type(err).__name__}: {err}"
-    lines = (proc.stdout.strip() or proc.stderr.strip()).splitlines()
+        limit = time.monotonic() + _MOVE_GATE_TIMEOUT_SEC
+        while True:
+            try:
+                out, err_out = proc.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                if _stop_now() or time.monotonic() >= limit:
+                    # SIGTERM なら関門が一時ディレクトリを片づけて終わる。隔離側は親と一緒に終わる。
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                    return 4, "stopped" if _stop_now() else "timed out"
+    lines = (out.strip() or err_out.strip()).splitlines()
     return proc.returncode, lines[-1][-300:] if lines else f"rc={proc.returncode}"
 
 
@@ -2591,19 +2607,21 @@ def ensure_moves_change(candidate: CandidateResult, args: argparse.Namespace, se
     数値を少し変えただけの候補は 4 割が 1 手も変わらず (2026-12-26 に本番の 519 局面で
     実測)、そのまま試すと現行戦略と同じものに枠を使う。判定できないときは止めずに通す。
     """
-    if getattr(args, "min_move_change_ratio", 0) <= 0 or candidate.baseline or candidate.score_baseline:
+    if getattr(args, "min_move_change_ratio", 0) <= 0 or getattr(args, "move_gate_broken", False):
+        return candidate
+    if candidate.baseline or candidate.score_baseline:
         return candidate
     attempt = 0
     while candidate.status == "pending" and not _stop_now():
         rc, candidate.move_gate = _run_move_gate(candidate, args, session_dir)
         if rc not in (2, 3):  # 2=変わる手が足りない / 3=候補が例外を出す
-            if rc != 0:
-                args.min_move_change_ratio = 0  # 環境のせいなので、この試行では以後確かめない
+            if rc != 0 and not _stop_now():
+                args.move_gate_broken = True  # 環境のせいなので、この試行では以後確かめない
             break
         attempt += 1
         if attempt >= _MOVE_GATE_MAX_ATTEMPTS:
             candidate.status = "failed"
-            candidate.error = f"moves unchanged after {attempt} perturbations: {candidate.move_gate}"
+            candidate.error = f"move gate rejected {attempt} perturbations: {candidate.move_gate}"
             break
         candidate = run_perturb(args, candidate.index, session_dir, candidate.generation, attempt)
     return candidate

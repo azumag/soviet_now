@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -647,12 +649,25 @@ def _report_payload(status, args, n, xs_root, xs_cand, decide_root, decide_cand,
     return report
 
 
-def _load_cache(path: str | None) -> tuple[list[dict] | None, dict | None]:
-    if not path or not os.path.isfile(path):
-        return None, None
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
-    return data["turns"], data["root"]
+def _cache_key(root_strategy: str, root_helpers: str | None, history_files: list[str], limit: int) -> str:
+    """root・履歴・件数のどれかが違えば変わる値。違う条件の結果を使い回さないために保存する。"""
+    digest = hashlib.sha256(json.dumps([history_files, limit]).encode())
+    helpers = sorted(glob.glob(os.path.join(root_helpers, "**", "*.py"), recursive=True)) if root_helpers else []
+    for path in [root_strategy, *helpers]:
+        with open(path, "rb") as fh:
+            digest.update(hashlib.sha256(fh.read()).digest())
+    return digest.hexdigest()
+
+
+def _load_cache(path: str | None, key: str) -> tuple[list[dict] | None, dict | None]:
+    try:
+        with open(path or "", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if data["key"] == key:
+            return data["turns"], data["root"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # 無い・壊れているときは測り直す
+    return None, None
 
 
 def _write_report(path: str, data: dict) -> None:
@@ -661,7 +676,7 @@ def _write_report(path: str, data: dict) -> None:
 
 def _write_private(path: str, text: str) -> None:
     if os.path.islink(path):
-        raise ValueError("report must not be a symlink")
+        raise ValueError("output must not be a symlink")
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True, mode=0o700)
     fd, temp = tempfile.mkstemp(prefix=".shadow-report-", dir=parent)
@@ -731,7 +746,8 @@ def main(argv: list[str] | None = None) -> int:
     history_files = _collect_history_files(args, repo_root)
 
     try:
-        turns, root_data = _load_cache(args.cache)
+        cache_key = _cache_key(root_strategy, root_helpers, history_files, args.limit) if args.cache else ""
+        turns, root_data = _load_cache(args.cache, cache_key)
         if turns is None:
             turns = _precompute_turns(repo_root, history_files, args.limit)
     except Exception as exc:
@@ -790,7 +806,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"shadow diff gate root 実行例外: {root_err or 'unknown error'}")
             return EXIT_HARNESS_ERROR
         if args.cache:
-            _write_private(args.cache, json.dumps({"turns": turns, "root": root_data}))
+            try:
+                _write_private(args.cache, json.dumps({"key": cache_key, "turns": turns, "root": root_data}))
+            except (OSError, ValueError) as exc:
+                print(f"shadow diff gate cache 書き込み失敗: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     cand_data, cand_err = _run_arm_isolated(
         run_isolated=run_isolated,
@@ -862,4 +881,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # 止められたときも finally を通し、一時ディレクトリを残さない。
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     sys.exit(main())

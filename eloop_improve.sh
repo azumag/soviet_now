@@ -1889,6 +1889,8 @@ except Exception:
 		_wildcard_failure_fallback_to_normal "moves_unchanged"
 		continue
 		;;
+	0) ;;
+	*) log "[WILDCARD] shadow diff gate を判定できないため通す (rc=$wildcard_gate_rc): $_SHADOW_GATE_MSG" ;;
 	esac
 	# 摂動結果を適用 (AB ゲート有効時は勝者を候補 B として投入する)
 	if command -v _ab_gate_enabled >/dev/null 2>&1 && _ab_gate_enabled; then
