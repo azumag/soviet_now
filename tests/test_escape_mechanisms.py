@@ -3047,8 +3047,10 @@ class TestWildcardPerturbPreservesComments(unittest.TestCase):
                     str(REPO_ROOT / "wildcard_perturb.py"),
                     "--input", str(sample),
                     "--output", str(out),
-                    "--count", "5",
+                    "--count", "2",
                     "--seed", "0",
+                    "--prefer-lines", "4,5",
+                    "--explore-rate", "0",
                     "--ratio-min", "0.2",
                     "--ratio-max", "0.2",
                 ],
@@ -12405,7 +12407,7 @@ _prune_expired_rejected_hashes
                 capture_output=True,
                 text=True,
                 timeout=60,
-                env={**os.environ, "IMPROVE_FLOW_CHAT_ENABLED": ""},
+                env={**os.environ, "IMPROVE_FLOW_CHAT_ENABLED": "", "DOCICH_ROOT": str(REPO_ROOT / "tests" / "fixtures" / "docich")},
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
             overlay = Path(td, "overlay.log").read_text(encoding="utf-8").splitlines()

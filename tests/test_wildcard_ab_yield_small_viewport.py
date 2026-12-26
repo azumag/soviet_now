@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,6 +27,16 @@ spec = importlib.util.spec_from_file_location(
 )
 ars = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ars)
+
+
+def write_yield_docich(root: Path) -> Path:
+    target = root / "lib" / "broadcast_yield.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO / "tests" / "fixtures" / "docich" / "lib" / "broadcast_yield.sh",
+        target,
+    )
+    return root
 
 
 class TestSmallViewportEnv(unittest.TestCase):
@@ -672,6 +683,7 @@ class TestYieldGuard(unittest.TestCase):
     def _guard(self, state_file):
         env = dict(os.environ)
         env["BROADCAST_YIELD_STATE_FILE"] = str(state_file)
+        env["DOCICH_ROOT"] = str(write_yield_docich(Path(state_file).parent / "docich"))
         script = (
             "source lib/broadcast_yield.sh && "
             "if broadcast_yield_active; then echo blocked; else echo allowed; fi"
@@ -687,6 +699,7 @@ class TestYieldGuard(unittest.TestCase):
             state = Path(td) / "broadcast_yield.json"
             env = dict(os.environ)
             env["BROADCAST_YIELD_STATE_FILE"] = str(state)
+            env["DOCICH_ROOT"] = str(write_yield_docich(Path(td) / "docich"))
             for pip_mode in ("show", "hidden"):
                 subprocess.run(
                     ["./broadcast_yield_control.sh", "activate", "weather", "3600", pip_mode, "256x144@992,560"],

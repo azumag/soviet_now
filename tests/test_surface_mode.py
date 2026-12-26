@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import time
 import sys
@@ -11,6 +12,17 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "strategy"))
+
+
+def write_yield_docich(root):
+    target = os.path.join(root, "lib", "broadcast_yield.sh")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copy2(
+        os.path.join(REPO, "tests", "fixtures", "docich", "lib", "broadcast_yield.sh"),
+        target,
+    )
+    return root
+
 import ab_surface_gate  # noqa: E402
 
 _surface = ab_surface_gate._surface
@@ -33,12 +45,14 @@ class SurfaceEnv:
         test.addCleanup(self.tmp.cleanup)
         self.yield_state = os.path.join(self.tmp.name, "broadcast_yield.json")
         self.start_file = os.path.join(self.tmp.name, "start.json")
+        self.docich = write_yield_docich(os.path.join(self.tmp.name, "docich"))
 
     def env(self):
         env = {
             "BROADCAST_YIELD_STATE_FILE": self.yield_state,
             "BROADCAST_YIELD_AUDIT_FILE": os.path.join(self.tmp.name, "audit.jsonl"),
             "SURFACE_MODE_START_FILE": self.start_file,
+            "DOCICH_ROOT": self.docich,
         }
         env.pop("SOREN_SURFACE_MODE", None)
         return env
