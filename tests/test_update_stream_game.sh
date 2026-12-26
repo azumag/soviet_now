@@ -6,10 +6,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 TEST_ROOT="$TMP/soren"
-mkdir -p "$TMP/bin" "$TMP/games" "$TEST_ROOT/lib"
+mkdir -p "$TMP/bin" "$TMP/games" "$TEST_ROOT/lib" "$TMP/docich/lib"
 cp "$ROOT/update_stream_game.sh" "$TEST_ROOT/update_stream_game.sh"
 cp "$ROOT/lib/stream_title_sync.py" "$TEST_ROOT/lib/stream_title_sync.py"
 cp "$ROOT/lib/stream_title_public.py" "$TEST_ROOT/lib/stream_title_public.py"
+cp "$ROOT/lib/docich_queue_helper.py" "$TEST_ROOT/lib/docich_queue_helper.py"
+cp "$ROOT/tests/fixtures/docich/lib/stream_title_public.py" "$TMP/docich/lib/stream_title_public.py"
+export DOCICH_ROOT="$TMP/docich"
 chmod +x "$TEST_ROOT/update_stream_game.sh"
 (
   cd "$TEST_ROOT"
