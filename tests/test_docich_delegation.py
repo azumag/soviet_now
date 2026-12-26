@@ -252,6 +252,13 @@ class RadioHelperDelegationTests(unittest.TestCase):
                 self.assertEqual((cli.returncode, cli.stdout), (78, ""))
                 self.assertIn(filename, cli.stderr)
 
+    def test_radio_game_context_stays_out_of_this_repository(self):
+        self.assertFalse((ROOT / "lib" / "radio_game_context.py").exists())
+        self.assertNotIn(
+            "radio_game_context.py",
+            (ROOT / "broadcast" / "radio_engine.sh").read_text(encoding="utf-8"),
+        )
+
     def test_radio_helper_implementations_stay_out_of_this_repository(self):
         checks = {
             "news_filter.py": ("def event_tokens", "def filter_unread"),
