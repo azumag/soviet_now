@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import stat
+import sys
 from types import ModuleType
 from typing import Mapping
 
@@ -97,7 +98,15 @@ def load_docich_module(target: Path, *, module_name: str) -> ModuleType:
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load docich helper: {target}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # dataclasses and typing helpers inspect sys.modules[cls.__module__]
+    # during class creation.  Register the module for the duration of exec,
+    # while preserving this loader's existing fresh-copy semantics.
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if sys.modules.get(module_name) is module:
+            sys.modules.pop(module_name, None)
     return module
 
 

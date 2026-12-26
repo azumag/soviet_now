@@ -49,7 +49,13 @@ class TitleDayTest(unittest.TestCase):
             self.last_skip_log = ""
             self.last_patch_log = ""
             (p / "lib").mkdir()
+            (p / "docich" / "lib").mkdir(parents=True)
             shutil.copy(ROOT / "lib/stream_title_public.py", p / "lib/stream_title_public.py")
+            shutil.copy(ROOT / "lib/docich_queue_helper.py", p / "lib/docich_queue_helper.py")
+            shutil.copy(
+                ROOT / "tests/fixtures/docich/lib/stream_title_public.py",
+                p / "docich" / "lib" / "stream_title_public.py",
+            )
             (p / "lib/stream_title_sync.py").write_text(
                 "\n".join([
                     "import os, sys",
@@ -105,6 +111,7 @@ esac
                 "TEST_CHANNEL_FAILURE": "1" if channel_failure else "0",
                 "SYNC_SKIP_LOG": str(skip_log),
                 "PATCH_LOG": str(patch_log),
+                "DOCICH_ROOT": str(p / "docich"),
             }
             result = subprocess.run(
                 ["bash", str(p / "update_stream_title_day.sh"), mode],
