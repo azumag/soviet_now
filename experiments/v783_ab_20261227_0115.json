@@ -1,0 +1,86 @@
+{
+  "experiment": "v783_REACHABLE_SURFACE_DIVERSITY_vs_root",
+  "hypothesis": "v763 の露出型多様性は採用済みだが、relief>1.0 の露出型は次供給が来ても物理的に届きにくい。prompts/improve_strategy.md の実測では併合成功率が relief<0.5 で79%、0.5〜1.0で59%、>1.0で20%だった。したがって merge_grade==NO の候補では、raw の露出型評価と relief<=1.0 で届く露出型評価へ半分ずつ配分し直すのがよいはず。届く型は従来どおり満点、届かない型は半点になる再配分であり、v763 の重みを単純に増やす候補ではない。実際に使える併合対象が増え merges_per_turn が増えるかは未実証なので A/B で検証する。",
+  "design_note": "B腕は candidates/strategy_v783_reachable_surface_diversity.py — 現 root (decide 6843501dee4d) からのコピーに以下を変更。v763 raw surface diversity は DIRECT/NEAR/FAR では従来どおり使い、NO 候補では raw 0.5 + reachable 0.5 へ配分し直す。届く露出型の満点は従来の 260/型のまま、届かない露出型は 130/型、壁回転リスク時は正の reach 加点だけ v736 と同じ 0.6 倍にする。負の reach 差分の罰則は弱めない。reachable 項の落下位置は x+drift_x (raw 項は従来互換のため x)。DIRECT/NEAR/FAR では post-merge を簡易モデルに入れない。helper/analyzer/runner/game rule/env は不変で、root strategy.py も変更しない。",
+  "evidence": {
+    "shadow": {
+      "changed": 276,
+      "n": 3000,
+      "rate": 0.092,
+      "decide_changed": 331,
+      "decide_rate": 0.110333,
+      "masked_count": 55,
+      "masked_rate": 0.018333,
+      "masked_share_of_decide_changes": 0.166163,
+      "safety_override_root_rate": 0.18,
+      "safety_override_cand_rate": 0.182,
+      "last10_final_rate": 0.022727,
+      "max_y_ge_2_final_rate": 0.016438,
+      "analyzer_mode": "ANALYZE_BOARD_MERGE_TOP_MODEL=1",
+      "chain": "decide -> clamp -> enforce_deadline_safety -> apply_strategy_final_decision -> clamp",
+      "runner_revision": "post-#1212 (4869affb3003ee046d4f475b7d0af28ab52bc64b) strategy_runner.py",
+      "corpus": "2026-12-26 18:47〜23:18 JST の実戦 44 試合から evenly sample 3000 手"
+    },
+    "host_replay": "tools/replay_shadow.py --limit 3000: final diff 278/3000 (9.27%)、|dx| median 0.625 max 6.00。type1〜11へ分布 (6〜14%)",
+    "mechanism_observation": "最終候補の changed 278手を再構成すると、merge_grade はすべて NO→NO。到達可能露出型 delta は平均 +0.719 (positive 176 / negative 8)、raw 露出型 delta は平均 -0.410 (positive 13 / negative 118)。raw の減少は届かない型を半点へ落とす意図的な再配分で、landing_y/risk_top_y_after_drop の平均差は -0.049/-0.083 と高さを増やしていない。wall_rotation_risk は True→False 74、False→True 24。crosses_deadline False→True は 1/278",
+    "negative_controls": "raw を残して reachable を加算する版は host diff 253/3000 (8.43%)、formal gate 262/3000 (8.73%) だったが、届く型の実効重みが 1.5x になり relief 識別と単純な重み増加を分けられないため不採用。reachable だけへ置き換える版では 514/3000 (17.13%) 変わり raw 型数を大きく減らしたため不採用。reactive pair lane guard (per_pair=320) は formal gate 4.0% を通ったが、過去の cover-avoid 敗退・固定幾何・危険盤での副作用懸念が独立レビューで残り不採用。最終候補は v769 のような総量増加ではなく、満点を変えない再配分",
+    "b_robustness": "実行中B (805b0ff03d85; v763 weight 2x) が採用されても、raw/reach の両方が同じ _v763_weight() でスケールする設計。ただし正式 base は現行Aであり、B採用後は再baseと shadow 再計測が必要",
+    "runner_revision_note": "正式 evidence は post-#1212 strategy_runner.py で計測。#1212 は現行 A/B 中の本番反映を避けるべき core 変更だが、候補デプロイ時には main に含まれるため、その runner で測った"
+  },
+  "no_effect_prediction": "効果量の事前予測は載せない。k は検出したい最小効果から決める。",
+  "arms": {
+    "A": {
+      "role": "control",
+      "decide_hash": "6843501dee4d"
+    },
+    "B": {
+      "role": "candidate",
+      "decide_hash": "332655e8c0f9",
+      "candidate_file": "candidates/strategy_v783_reachable_surface_diversity.py"
+    }
+  },
+  "pattern": "ABBA",
+  "automation": {
+    "schema_version": 1,
+    "auto_start": true,
+    "depends_on": []
+  },
+  "power": {
+    "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+    "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+    "chosen_k": 110,
+    "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計。届く型を残すことが併合供給へ効くならこの級、無効・有害なら harm/futility 停止が早期に終わらせる。"
+  },
+  "preregistration": {
+    "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+    "secondary": "turns, score, T14/T15 到達率, pieces_at_40, final_piece_count, end_area, area_relief_per_turn, multi_merge_turns, max_type, first_turn_t13/t14/t15, 110+ ターン到達率, deadline_crossed 終了理由の割合",
+    "guardrail": [
+      "score の block diff 90% CI 下限 > -300",
+      "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+    ],
+    "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771/v772 と同じ理由 (帰無でも採用を止めうる実測、issue #132 P0-1)。",
+    "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+    "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+    "final": "k=110 (各 220 試合)",
+    "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。shadow 上では safety override、masked change、last10/max_y>=2、merge_grade NO 以外への変化、wall_rotation_risk、landing/risk_top_y を監視する。",
+    "rule": {
+      "primary": "merges_per_turn",
+      "primary_kind": "block_diff",
+      "adopt_ci_lower_gt": 0.0,
+      "harm_min_blocks": 10,
+      "harm_ucb_lt": 0.0,
+      "harm_z": 2.3263,
+      "futility_cp_lt": 0.1,
+      "futility_min_blocks": 20,
+      "guardrail_t15_ratio": 0.0,
+      "final_blocks": 110,
+      "final_games_per_arm": 220,
+      "score_ci90_lower_gt": -300.0,
+      "merge_choice_rate_max_relative_drop": 0.1
+    }
+  },
+  "sha256": {
+    "candidates/strategy_v783_reachable_surface_diversity.py": "3ff191be15b51cb58f9da3658bc19d802cb7d6371f3e62c3c84d74c68beb7612"
+  },
+  "registration_note": "repo 側からの事前登録。started_at / game_num_start / toggles は VM 側で実験を開始する時点で確定させること (本 manifest は未開始の登録状態)。"
+}
