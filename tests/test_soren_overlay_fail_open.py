@@ -86,6 +86,8 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             "    return str(value or '').encode('utf-8', errors='replace').decode('utf-8').replace('\\x00', '\\ufffd')\n",
             encoding="utf-8",
         )
+        viewer_cache = docich / "lib" / "viewer_chat_cache.py"
+        shutil.copy2(ROOT / "tests/fixtures/docich/lib/viewer_chat_cache.py", viewer_cache)
         # These two shell entrypoints are deliberately side-effect-free stubs.
         (self.root / "eloop_lib.sh").write_text(
             'ELOOP_LIB_DIR="$PWD"\n', encoding="utf-8"
