@@ -14,5 +14,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: azumag/docich
+          ref: main
+          path: _docich
+          persist-credentials: false
+          sparse-checkout: |
+            src/docich/comment
+      - run: test -f "$PWD/_docich/src/docich/comment/raid_research.py"
       - run: python3 -m unittest tests.test_raid_research
       - run: bash -n broadcast/comment.sh
