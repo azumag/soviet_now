@@ -24,6 +24,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 TMP="$(mktemp -d)"
 cleanup() {
 	kill "${LISTENER_PID:-0}" >/dev/null 2>&1 || true

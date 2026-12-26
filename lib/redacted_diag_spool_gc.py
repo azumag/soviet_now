@@ -1,76 +1,56 @@
 #!/usr/bin/env python3
-"""docich#33: TTL purge for the restricted raw-comment spool.
+"""restricted raw-comment spool TTL purge helper の委譲入口。
 
-The spool (see redacted_diag_ingest.py) is the only place a viewer's raw
-comment text is ever written. This script deletes entries once their
-``expires_at`` has passed, so the raw text is never retained permanently.
-
-Fail-safe by design: any entry that cannot be parsed, or that is missing
-``expires_at``, is treated as already expired and purged rather than kept
-around indefinitely.
-
-Stdlib only.
+実装の正本は docich の lib/redacted_diag_spool_gc.py（ADR 0006）。
+既存のdiagnostics/comment呼び出し互換のため、このパスはfail-closedの
+委譲shimとして残す。
 """
-
 from __future__ import annotations
 
-import argparse
-import json
-import sys
-import time
+import importlib.util
+import os
 from pathlib import Path
+import sys
 
 
-def purge_expired(spool_dir: Path, *, now: int | None = None, dry_run: bool = False) -> dict[str, int]:
-    if now is None:
-        now = int(time.time())
-    purged = 0
-    kept = 0
-    corrupt_purged = 0
-
-    if not spool_dir.exists():
-        return {"purged": 0, "kept": 0, "corrupt_purged": 0}
-
-    for path in sorted(spool_dir.glob("*.json")):
-        expires_at = None
-        corrupt = False
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            expires_at = data.get("expires_at")
-            if not isinstance(expires_at, (int, float)):
-                corrupt = True
-        except Exception:
-            corrupt = True
-
-        expired = corrupt or expires_at is None or now > expires_at
-        if expired:
-            if not dry_run:
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    pass
-            purged += 1
-            if corrupt:
-                corrupt_purged += 1
-        else:
-            kept += 1
-
-    return {"purged": purged, "kept": kept, "corrupt_purged": corrupt_purged}
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
+    try:
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
 
 
-def _main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--spool-dir", required=True)
-    p.add_argument("--now", type=int, default=None, help="override current time (tests only)")
-    p.add_argument("--dry-run", action="store_true")
-    args = p.parse_args(argv)
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
+    )
 
-    result = purge_expired(Path(args.spool_dir), now=args.now, dry_run=args.dry_run)
-    # Intentionally metadata-only: never print file names or content, which
-    # could otherwise re-leak the very raw text this script exists to expire.
-    print(json.dumps(result, sort_keys=True))
-    return 0
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-
-if __name__ == "__main__":
-    raise SystemExit(_main())
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/redacted_diag_spool_gc.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)

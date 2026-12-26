@@ -9,6 +9,7 @@ time/redacted_context_hash".
 
 import json
 import stat
+import os
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+os.environ["DOCICH_ROOT"] = str(ROOT / "tests" / "fixtures" / "docich")
 
 from lib import redacted_diag_ingest as ingest  # noqa: E402
 from lib import redacted_diag_redact as redact  # noqa: E402
