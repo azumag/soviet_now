@@ -16,7 +16,7 @@ class RecordClipTests(http_fixture.TwitchClipHTTPFixture):
         for name in ("clip_receipt.py", "record_clip_queue.py"):
             shutil.copy(ROOT / "tools" / name, self.work / "tools" / name)
         docich_lib = self.work / "docich" / "lib"
-        docich_lib.mkdir(parents=True)
+        docich_lib.mkdir(parents=True, exist_ok=True)
         for name in ("broadcast_yield.sh", "chat_clip_queue.sh"):
             shutil.copy(ROOT / "tests" / "fixtures" / "docich" / "lib" / name, docich_lib / name)
         docich_tools = self.work / "docich" / "tools"
@@ -36,7 +36,7 @@ class RecordClipTests(http_fixture.TwitchClipHTTPFixture):
         }))
 
     def process_record(self, mode="success", *, now=None):
-        self.env["HTTP_TEST_MODE"] = mode
+        (self.work / "http_mode.txt").write_text(mode)
         command = "python3 ./tools/record_clip_queue.py tmp/clip_queue"
         if now is not None:
             self.env["RECORD_TEST_NOW"] = str(now)
