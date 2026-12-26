@@ -1,10 +1,10 @@
 name: Improve heartbeat lifecycle
 on:
   pull_request:
-    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
+    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
   push:
     branches: [main]
-    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
+    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
 permissions:
   contents: read
 jobs:
@@ -15,4 +15,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest tests.test_improve_heartbeat
-      - run: bash -n improve_daemon.sh && bash -n workers/kick_worker.sh && bash -n workers/youtube_worker.sh
+      - run: bash -n improve_daemon.sh && bash -n workers/kick_worker.sh && bash -n workers/youtube_worker.sh && bash -n workers/poll_worker.sh && bash -n workers/prediction_worker.sh && bash -n workers/stream_noon_audit.sh && bash -n soviet_watchdog.sh

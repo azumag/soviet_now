@@ -33,6 +33,7 @@ set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 source ./lib/poll_wait.sh 2>/dev/null || docich_poll_sleep() { sleep "${1:-1}" 2>/dev/null || true; }
+declare -F docich_poll_trap >/dev/null 2>&1 || docich_poll_trap() { "$@"; }
 
 [ -f .env ] && set -a && . ./.env && set +a
 # shellcheck source=lib/stream_owner_commands.sh
@@ -158,9 +159,9 @@ _reload_runtime() {
 	_log "reload complete"
 }
 trap '_cleanup' EXIT
-trap '_handle_signal' INT TERM
-trap '_request_reload HUP' HUP
-trap '_request_reload USR1' USR1
+trap 'docich_poll_trap _handle_signal' INT TERM
+trap 'docich_poll_trap _request_reload HUP' HUP
+trap 'docich_poll_trap _request_reload USR1' USR1
 
 if [ -f "$PAUSE_FILE" ]; then
 	_log "paused by $PAUSE_FILE → exit"

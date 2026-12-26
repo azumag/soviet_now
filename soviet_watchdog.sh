@@ -20,6 +20,7 @@ set -u
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 cd "$SCRIPT_DIR" || exit 1
 source ./lib/poll_wait.sh 2>/dev/null || docich_poll_sleep() { sleep "${1:-1}" 2>/dev/null || true; }
+declare -F docich_poll_trap >/dev/null 2>&1 || docich_poll_trap() { "$@"; }
 
 # A stopped/closing game bridge is an intentional game-only state.  Load the
 # shared predicate so this watchdog never respawns it or touches the common
@@ -126,7 +127,9 @@ release_singleton() {
 	local o; o=$(cat "$LOCK_DIR/owner" 2>/dev/null || echo "")
 	[ "$o" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null || true
 }
-trap 'release_singleton; exit 0' INT TERM EXIT
+_handle_signal() { release_singleton; exit 0; }
+trap 'release_singleton; exit 0' EXIT
+trap 'docich_poll_trap _handle_signal' INT TERM
 
 # --- 対象プロセス (cwd==SCRIPT_DIR の node soviet_local.mjs) ---
 target_pids() {
