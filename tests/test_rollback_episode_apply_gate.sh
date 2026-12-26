@@ -11,6 +11,10 @@ cp "$ROOT/extract_decide_hash.py" "$ROOT/set_toggle.sh" "$WORK/"
 cp "$ROOT/tools/ab_report.py" "$WORK/tools/" 2>/dev/null || true
 cp "$ROOT/lib/eval_stats.py" "$WORK/lib/" 2>/dev/null || true
 cp "$ROOT/lib/corner_boundary.py" "$WORK/lib/" 2>/dev/null || true
+cp "$ROOT/lib/docich_queue_helper.py" "$WORK/lib/" 2>/dev/null || true
+mkdir -p "$WORK/docich/src/docich"
+cp "$ROOT/tests/fixtures/docich/src/docich/corner_boundary_publish.py" "$WORK/docich/src/docich/"
+export DOCICH_ROOT="$WORK/docich"
 cp "$ROOT/strategy.py" "$WORK/strategy.py"
 python3 - "$ROOT/strategy.py" "$WORK/candidate1.py" "$WORK/candidate2.py" <<'PY'
 import sys

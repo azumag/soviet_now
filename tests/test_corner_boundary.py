@@ -1,25 +1,51 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-spec=importlib.util.spec_from_file_location('corner_boundary', ROOT/'lib/corner_boundary.py')
-module=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+
+def write_boundary_docich(root):
+    target = root / 'src' / 'docich' / 'corner_boundary_publish.py'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        (ROOT / 'tests' / 'fixtures' / 'docich' / 'src' / 'docich' / 'corner_boundary_publish.py').read_text(encoding='utf-8'),
+        encoding='utf-8',
+    )
+    return root
+
+
+def load_boundary_module(docich):
+    old = os.environ.get('DOCICH_ROOT')
+    os.environ['DOCICH_ROOT'] = str(docich)
+    try:
+        spec=importlib.util.spec_from_file_location('corner_boundary', ROOT/'lib/corner_boundary.py')
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if old is None:
+            os.environ.pop('DOCICH_ROOT', None)
+        else:
+            os.environ['DOCICH_ROOT'] = old
 
 class BoundaryTests(unittest.TestCase):
     def test_atomic_public_marker(self):
         with tempfile.TemporaryDirectory() as d:
-            module.publish(d,'prediction')
-            first=json.loads((Path(d)/'corner_boundary_prediction.json').read_text())
-            module.publish(d,'improvement')
+            module = load_boundary_module(write_boundary_docich(Path(d) / 'docich'))
+            state = Path(d) / 'state'
+            module.publish(state,'prediction')
+            first=json.loads((state/'corner_boundary_prediction.json').read_text())
+            module.publish(state,'improvement')
             self.assertEqual(set(first),{'completed_at'})
             self.assertGreater(first['completed_at'],0)
-            self.assertEqual(len(list(Path(d).iterdir())),2)
+            self.assertEqual(len(list(state.iterdir())),2)
     def test_unknown_kind_rejected(self):
-        with self.assertRaises(ValueError):module.publish('/unused','game')
+        with tempfile.TemporaryDirectory() as d:
+            module = load_boundary_module(write_boundary_docich(Path(d) / 'docich'))
+            with self.assertRaises(ValueError):module.publish('/unused','game')
 
 class PredictionHookTests(unittest.TestCase):
     def test_only_successful_api_resolution_publishes(self):
@@ -37,7 +63,8 @@ _log() { :; }
 curl() { echo "$TEST_HTTP"; }
 _resolve_prediction_with_best_outcome() {'''+function+'\n_resolve_prediction_with_best_outcome\n'
                 import os
-                env=dict(os.environ,TMP_STATE_DIR=d,PREDICTION_STATE_FILE=str(state),PREDICTION_RETRY_DIR=d,TEST_HTTP=str(code),TOKEN='fixture',CLIENT_ID='fixture',BROADCASTER_ID='fixture')
+                docich = write_boundary_docich(Path(d) / 'docich')
+                env=dict(os.environ,TMP_STATE_DIR=d,PREDICTION_STATE_FILE=str(state),PREDICTION_RETRY_DIR=d,TEST_HTTP=str(code),TOKEN='fixture',CLIENT_ID='fixture',BROADCASTER_ID='fixture',DOCICH_ROOT=str(docich))
                 subprocess.run(['bash','-c',script],cwd=ROOT,env=env,check=False,capture_output=True)
                 self.assertEqual((Path(d)/'corner_boundary_prediction.json').exists(),code==200)
 
@@ -68,9 +95,11 @@ enqueue_chat_message() { :; }
             state.write_text('{"prediction_id":"fixture"}')
             marker = Path(d) / 'prediction_window_checked.json'
             marker.write_text('{}')
+            docich = write_boundary_docich(Path(d) / 'docich')
             env = {'TMP_STATE_DIR': d, 'PREDICTION_STATE_FILE': str(state),
                    'PREDICTION_RETRY_DIR': d,
-                   'PREDICTION_WINDOW_CHECK_FILE': str(marker)}
+                   'PREDICTION_WINDOW_CHECK_FILE': str(marker),
+                   'DOCICH_ROOT': str(docich)}
             proc = self._run(stubs + function + '\n_cancel_prediction_no_contest fixture\n', env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             boundary = Path(d) / 'corner_boundary_prediction.json'
@@ -92,7 +121,9 @@ _clear_stale_prediction_state_if_any() { return 1; }
         with tempfile.TemporaryDirectory() as d:
             state = Path(d) / 'current_prediction.json'
             state.write_text('{"prediction_id":"fixture"}')
-            env = {'TMP_STATE_DIR': d, 'PREDICTION_STATE_FILE': str(state)}
+            docich = write_boundary_docich(Path(d) / 'docich')
+            env = {'TMP_STATE_DIR': d, 'PREDICTION_STATE_FILE': str(state),
+                   'DOCICH_ROOT': str(docich)}
             proc = self._run(stubs + region, env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue((Path(d) / 'corner_boundary_prediction.json').exists())
