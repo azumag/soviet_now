@@ -21,6 +21,9 @@ on:
       - 'say_enqueue.sh'
       - 'tests/test_cpu_idle_paths.py'
       - 'tests/test_codex_agent_env_redaction.sh'
+      - 'tests/test_secret_redactor.py'
+      - 'lib/secret_redactor.py'
+      - 'lib/docich_queue_helper.py'
       - '.github/workflows/cpu-idle-paths.yml'
   push:
     branches: [main]
@@ -43,6 +46,9 @@ on:
       - 'say_enqueue.sh'
       - 'tests/test_cpu_idle_paths.py'
       - 'tests/test_codex_agent_env_redaction.sh'
+      - 'tests/test_secret_redactor.py'
+      - 'lib/secret_redactor.py'
+      - 'lib/docich_queue_helper.py'
       - '.github/workflows/cpu-idle-paths.yml'
 
 permissions:
@@ -58,6 +64,8 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest tests.test_cpu_idle_paths
       - run: bash tests/test_codex_agent_env_redaction.sh
+      - run: python3 -m unittest -v tests.test_secret_redactor
+      - run: python3 -m py_compile lib/secret_redactor.py lib/docich_queue_helper.py
       - run: perl -c lib/status_ai_output_filter.pl
       - run: bash -n codex_bug_dispatcher.sh
       - run: bash -n lib/poll_wait.sh workers/audio_worker.sh workers/chat_worker.sh workers/kick_worker.sh workers/youtube_worker.sh workers/poll_worker.sh workers/prediction_worker.sh workers/stream_noon_audit.sh workers/radio_worker.sh soviet_watchdog.sh improve_daemon.sh say_enqueue.sh
