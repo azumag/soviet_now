@@ -127,8 +127,14 @@ _improve_keep_main_game_running() {
 # WILDCARD 候補を配信画面へ出す設定か。出すときは本線を隠すので、継続プレイ設定でも
 # WILDCARD の間だけは本線を止める (見えない本線へ CPU を使わない)。
 _wildcard_candidates_on_screen() {
-	case "${WILDCARD_PARALLEL_HEADLESS:-}" in 0|false|no|off) return 0 ;; esac
-	return 1
+	local headless
+	headless=$(printf '%s' "${WILDCARD_PARALLEL_HEADLESS:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+	# wildcard_parallel.py の wildcard_headless_value() と同じ規則 (未設定は macOS だけ表示)。
+	case "$headless" in
+	1|true|yes|on) return 1 ;;
+	"") [ "$(uname -s)" = "Darwin" ] ;;
+	*) return 0 ;;
+	esac
 }
 
 _wildcard_trial_keeps_main_running() {

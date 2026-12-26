@@ -90,7 +90,7 @@ strategy_runtime_atomic_apply_bundle \
         self.assertNotRegex(running_branch, re.compile(r"^\s*continue\s*$", re.MULTILINE))
         self.assertIn("_run_improve_runtime_monitor", running_branch)
         self.assertIn(
-            'if ! _improve_keep_main_game_running && _is_improve_running; then',
+            'if _is_improve_running && { ! _improve_keep_main_game_running || _wildcard_takes_over_main; }; then',
             loop,
         )
         self.assertIn(

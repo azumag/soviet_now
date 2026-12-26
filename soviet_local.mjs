@@ -3344,8 +3344,9 @@ async function runLocalController() {
     }
 
     // WILDCARD 候補が画面を占有する間は、隠れている本線の描画を休ませる。
-    // soren91 も同じフラグを使うため、自分で止めたときだけ解除する。
-    if (Date.now() - lastWildcardScreenCheckAt >= 1000) {
+    // soren91 も同じフラグを使うため、代打中 (mute) は触らず、自分で止めたときだけ解除する。
+    // 代打の開始前に止めていた分は、mute が明けた後の判定で解除する。
+    if (!shouldMute && !isMuted && Date.now() - lastWildcardScreenCheckAt >= 1000) {
       lastWildcardScreenCheckAt = Date.now();
       const pauseRender = wildcardOwnsScreen()
         && readBroadcastYieldState(STARTUP_YIELD_STATE_FILE) === null;

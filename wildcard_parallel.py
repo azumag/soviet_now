@@ -233,10 +233,16 @@ def wildcard_candidate_display_env(environ: dict[str, str] | None = None) -> dic
     return out
 
 
-def wildcard_candidates_on_screen(environ: dict[str, str] | None = None) -> bool:
-    """候補を配信画面へ出す明示設定 (WILDCARD_PARALLEL_HEADLESS=0) か。"""
+def wildcard_headless_value(environ: dict[str, str] | None = None) -> str:
+    """WILDCARD_PARALLEL_HEADLESS の実効値。未設定・空は OS ごとの既定。"""
     source = os.environ if environ is None else environ
-    return str(source.get("WILDCARD_PARALLEL_HEADLESS") or "").strip().lower() in {"0", "false", "no", "off"}
+    value = str(source.get("WILDCARD_PARALLEL_HEADLESS") or "").strip()
+    return value or ("0" if sys.platform == "darwin" else "1")
+
+
+def wildcard_candidates_on_screen(environ: dict[str, str] | None = None) -> bool:
+    """候補を配信画面へ出す設定か。候補 Chrome へ渡す値と同じ規則で決める。"""
+    return _is_headed_candidate_env({"SOREN_CHROME_HEADLESS": wildcard_headless_value(environ)})
 
 
 def compute_six_split_tiles(
@@ -3455,7 +3461,6 @@ def evaluate_real(
     chrome_app_path = os.environ.get("WILDCARD_PARALLEL_CHROME_APP_PATH", "")
     chrome_executable_path = os.environ.get("WILDCARD_PARALLEL_CHROME_EXECUTABLE_PATH", "")
     explicit_chrome_path = bool(chrome_app_path or chrome_executable_path)
-    default_headless = "0" if sys.platform == "darwin" else "1"
     use_system_chrome = os.environ.get("WILDCARD_PARALLEL_USE_SYSTEM_CHROME", "0")
     if use_system_chrome not in {"0", "1"}:
         use_system_chrome = "0"
@@ -3506,7 +3511,7 @@ def evaluate_real(
             "SOREN_CDP_PORT": str(candidate.cdp_port),
             "SOREN_SERVE_PORT": str(candidate.serve_port),
             "SOREN_LOCAL_USER_DATA_DIR": candidate.profile_dir,
-            "SOREN_CHROME_HEADLESS": os.environ.get("WILDCARD_PARALLEL_HEADLESS", default_headless),
+            "SOREN_CHROME_HEADLESS": wildcard_headless_value(),
             "SOREN_LAUNCHSERVICES_HOME": str(Path.home()),
             "XDG_CONFIG_HOME": candidate_config_home,
             "XDG_CACHE_HOME": candidate_cache_home,

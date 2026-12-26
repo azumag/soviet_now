@@ -885,6 +885,20 @@ class TestCandidatesOnScreen(unittest.TestCase):
                 )
                 self.assertEqual(proc.stdout.split(), [expected, "block" if headless == "0" else "keep"], proc.stderr)
 
+    def test_shell_and_python_agree_with_candidate_chrome(self):
+        for value in ("0", "1", "", None, "FALSE", " 0 ", "True", "off"):
+            with self.subTest(value=value):
+                env = {k: v for k, v in os.environ.items() if k != "WILDCARD_PARALLEL_HEADLESS"}
+                if value is not None:
+                    env["WILDCARD_PARALLEL_HEADLESS"] = value
+                proc = subprocess.run(
+                    ["bash", "-c", "source core/runtime_toggles.sh; _wildcard_candidates_on_screen && echo True || echo False"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.stdout.strip(), str(wp.wildcard_candidates_on_screen(env)), proc.stderr)
+        self.assertTrue(wp.wildcard_candidates_on_screen({"WILDCARD_PARALLEL_HEADLESS": "FALSE"}))
+        self.assertFalse(wp.wildcard_candidates_on_screen({"WILDCARD_PARALLEL_HEADLESS": "True"}))
+
     def test_node_side_screen_ownership(self):
         script = """
 import { wildcardOwnsScreen as owns } from './lib/wildcard_screen.mjs';
