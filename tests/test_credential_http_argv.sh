@@ -28,6 +28,9 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/docich/lib"
+cp "$ROOT/tests/fixtures/docich/lib/curl_secure.sh" "$TMP/docich/lib/curl_secure.sh"
+export DOCICH_ROOT="$TMP/docich"
 
 ok=0
 fail=0
