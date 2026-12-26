@@ -1175,6 +1175,7 @@ class TestCandidateMoves(unittest.TestCase):
         real_popen = subprocess.Popen
         for limit, stop, expected in ((300, True, "stopped"), (0, False, "timed out")):
             started = []
+            wp._STOP_EVENT.clear()
 
             def popen(_cmd, **kwargs):
                 started.append(real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs))
