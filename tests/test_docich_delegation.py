@@ -203,6 +203,8 @@ class RadioHelperDelegationTests(unittest.TestCase):
         "radio_theme_history.py",
         "radio_parser.py",
         "radio_mixed_language.py",
+        "fetch_news.py",
+        "fetch_market.py",
     )
 
     def test_import_delegates_each_radio_helper_to_docich_lib(self):
@@ -251,6 +253,26 @@ class RadioHelperDelegationTests(unittest.TestCase):
                 )
                 self.assertEqual((cli.returncode, cli.stdout), (78, ""))
                 self.assertIn(filename, cli.stderr)
+
+    def test_fetch_helpers_default_soren_root_for_runtime_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            for filename in ("fetch_news.py", "fetch_market.py"):
+                with self.subTest(filename=filename):
+                    write_docich_lib_python(
+                        docich,
+                        filename,
+                        "import os\n"
+                        "print(os.environ.get('SOREN_ROOT', ''))\n",
+                    )
+                    env = controlled_env(DOCICH_ROOT=docich)
+                    env.pop("SOREN_ROOT", None)
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "lib" / filename)],
+                        text=True, capture_output=True, timeout=10, env=env,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), str(ROOT))
 
     def test_radio_game_context_stays_out_of_this_repository(self):
         self.assertFalse((ROOT / "lib" / "radio_game_context.py").exists())

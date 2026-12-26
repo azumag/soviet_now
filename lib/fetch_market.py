@@ -1,115 +1,55 @@
 #!/usr/bin/env python3
-"""Fetch exchange rates from ExchangeRate-API and emit to tmp/market.txt."""
-
+"""為替レート取得 の docich 委譲ラッパー（ADR 0006 で旧ローカル実装は撤去済み）。"""
 from __future__ import annotations
 
+import importlib.util
 import os
-import shutil
-import urllib.request
+from pathlib import Path
+import sys
 
-ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
-TMP_DIR = os.path.join(ROOT_DIR, "tmp")
-TMP_STATE_DIR = os.path.join(TMP_DIR, "state")
-
-OUTFILE = os.path.join(TMP_DIR, "market.txt")
-LAST_CACHE = os.path.join(TMP_STATE_DIR, ".market_last_success.txt")
-
-REQUEST_TIMEOUT = 8.0
-USER_AGENT = "soren-market-fetcher/1.0"
-
-API_BASE = "https://api.exchangerate-api.com/v4/latest"
+if not os.environ.get("SOREN_ROOT"):
+    os.environ["SOREN_ROOT"] = str(Path(__file__).resolve().parent.parent)
 
 
-def ensure_dirs() -> None:
-    os.makedirs(TMP_DIR, exist_ok=True)
-    os.makedirs(TMP_STATE_DIR, exist_ok=True)
-
-
-def http_get_json(url: str) -> dict:
-    import json
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
-
-
-def write_text(path: str, text: str) -> None:
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp_path, path)
-
-
-def safe_unlink(path: str) -> None:
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲のみ残す薄いラッパー。
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
-
-
-def restore_cache() -> bool:
-    if not os.path.exists(LAST_CACHE):
-        return False
-    shutil.copyfile(LAST_CACHE, OUTFILE)
-    return True
-
-
-def fetch_rates() -> dict[str, float] | None:
-    """Fetch USD/JPY, EUR/JPY, GBP/JPY rates."""
-    try:
-        usd_data = http_get_json(f"{API_BASE}/USD")
-        usd_rates = usd_data.get("rates", {})
-        jpy_per_usd = usd_rates.get("JPY")
-        gbp_per_usd = usd_rates.get("GBP")
-        if jpy_per_usd is None:
+        if not helper_path.is_file():
             return None
-
-        result = {"USD/JPY": round(jpy_per_usd, 2)}
-
-        # GBP/JPY from cross rate
-        if gbp_per_usd and gbp_per_usd > 0:
-            result["GBP/JPY"] = round(jpy_per_usd / gbp_per_usd, 2)
-    except Exception:
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
         return None
 
-    # EUR/JPY from separate call
-    try:
-        eur_data = http_get_json(f"{API_BASE}/EUR")
-        eur_rates = eur_data.get("rates", {})
-        jpy_per_eur = eur_rates.get("JPY")
-        if jpy_per_eur is not None:
-            result["EUR/JPY"] = round(jpy_per_eur, 2)
-    except Exception:
-        pass  # EUR failure is non-fatal
 
-    return result if result else None
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
+    )
 
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
 
-def render(rates: dict[str, float]) -> str:
-    lines = ["【為替レート】"]
-    for pair in ("USD/JPY", "EUR/JPY", "GBP/JPY"):
-        if pair in rates:
-            lines.append(f"{pair}: {rates[pair]}")
-    return "\n".join(lines) + "\n"
-
-
-def main() -> int:
-    ensure_dirs()
-
-    rates = fetch_rates()
-    if rates:
-        text = render(rates)
-        write_text(OUTFILE, text)
-        write_text(LAST_CACHE, text)
-        return 0
-
-    # API failed — try cache fallback
-    if restore_cache():
-        return 0
-
-    # Total failure — remove output so caller knows
-    safe_unlink(OUTFILE)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/fetch_market.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)
