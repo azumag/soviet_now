@@ -534,7 +534,7 @@ CODEX_MINIMAX_RUN_TIMEOUT_SEC=600
         self.assertNotIn("muse-spark-1.2-contributor-free", line)
         self.assertNotIn("opencode-go:deepseek-v4-flash", line)
         self.assertIn(
-            "opencode-go:deepseek-v4.1-flash,opencode-go:muse-ember-1.1,opencode-go:subq-savant-free",
+            "opencode-go:deepseek-v4.1-flash,opencode-go:muse-ember-1.1",
             line,
         )
         peak_line = next(
@@ -542,9 +542,11 @@ CODEX_MINIMAX_RUN_TIMEOUT_SEC=600
             if line.startswith('MODEL_IMPROVE_PEAK_LIST="${MODEL_IMPROVE_PEAK_LIST:-')
         )
         self.assertIn(
-            "opencode-go:muse-ember-1.1,opencode-go:deepseek-v4.1-flash,opencode-go:subq-savant-free",
+            "opencode-go:muse-ember-1.1,opencode-go:deepseek-v4.1-flash",
             peak_line,
         )
+        self.assertNotIn("subq-savant", line)
+        self.assertNotIn("subq-savant", peak_line)
         self.assertIn(
             'IMPROVE_PEAK_CHAIN_ENABLED="${IMPROVE_PEAK_CHAIN_ENABLED:-1}"',
             config,
