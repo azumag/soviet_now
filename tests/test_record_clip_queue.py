@@ -15,6 +15,11 @@ class RecordClipTests(http_fixture.TwitchClipHTTPFixture):
         (self.work / "tools").mkdir()
         for name in ("clip_receipt.py", "record_clip_queue.py"):
             shutil.copy(ROOT / "tools" / name, self.work / "tools" / name)
+        docich_lib = self.work / "docich" / "lib"
+        docich_lib.mkdir(parents=True)
+        for name in ("broadcast_yield.sh", "chat_clip_queue.sh"):
+            shutil.copy(ROOT / "tests" / "fixtures" / "docich" / "lib" / name, docich_lib / name)
+        self.env["DOCICH_ROOT"] = str(self.work / "docich")
         self.key = "a" * 64
         self.event_path = self.work / "tmp/clip_queue" / ("record_" + self.key + ".json")
         self.receipt_path = self.work / "tmp/clip_queue/receipts" / (self.key + ".json")

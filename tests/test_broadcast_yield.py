@@ -21,10 +21,11 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def write_yield_docich(root):
     target = os.path.join(root, "lib", "broadcast_yield.sh")
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    shutil.copy2(
-        os.path.join(REPO, "tests", "fixtures", "docich", "lib", "broadcast_yield.sh"),
-        target,
-    )
+    for name in ("broadcast_yield.sh", "chat_clip_queue.sh", "overlay_notify.sh"):
+        shutil.copy2(
+            os.path.join(REPO, "tests", "fixtures", "docich", "lib", name),
+            os.path.join(root, "lib", name),
+        )
     return root
 
 
