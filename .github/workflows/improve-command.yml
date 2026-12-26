@@ -4,8 +4,21 @@ on:
     paths:
       - 'strategy/ai.sh'
       - 'strategy/improve_command.py'
+      - 'strategy/improve_dsh.py'
       - 'strategy/analysis_contract.py'
+      - 'core/config.sh'
+      - 'core/runtime_toggles.sh'
+      - 'monitor_improve_runtime.sh'
+      - 'generate_improve_overlay.sh'
       - 'prompts/analyze_strategy.md'
+      - 'prompts/implement_strategy.md'
+      - 'prompts/review_strategy.md'
+      - 'prompts/improve_strategy.md'
+      - 'prompts/fix_validation.md'
+      - 'tools/build_improve_dataset.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tools/install_improve_dsh.sh'
+      - 'config/improve_dsh/**'
       - 'tests/test_analysis*.py'
       - 'eloop_improve.sh'
       - 'strategy/persist.sh'
@@ -17,8 +30,21 @@ on:
     paths:
       - 'strategy/ai.sh'
       - 'strategy/improve_command.py'
+      - 'strategy/improve_dsh.py'
       - 'strategy/analysis_contract.py'
+      - 'core/config.sh'
+      - 'core/runtime_toggles.sh'
+      - 'monitor_improve_runtime.sh'
+      - 'generate_improve_overlay.sh'
       - 'prompts/analyze_strategy.md'
+      - 'prompts/implement_strategy.md'
+      - 'prompts/review_strategy.md'
+      - 'prompts/improve_strategy.md'
+      - 'prompts/fix_validation.md'
+      - 'tools/build_improve_dataset.py'
+      - 'tools/check_shadow_diff_gate.py'
+      - 'tools/install_improve_dsh.sh'
+      - 'config/improve_dsh/**'
       - 'tests/test_analysis*.py'
       - 'eloop_improve.sh'
       - 'strategy/persist.sh'
@@ -41,8 +67,10 @@ jobs:
           python3 -m unittest
           tests.test_improve_command_guard tests.test_improve_budget_integration
           tests.test_improve_stage_budget tests.test_improve_retry_reliability
+          tests.test_improve_dsh tests.test_improve_command_dsh tests.test_improve_dsh_routing
+          tests.test_improve_dataset tests.test_improve_shadow_report tests.test_improve_prompts_dataset
           tests.test_analysis_evidence_contract tests.test_analysis_prose_counter tests.test_analysis_gate_wiring
           tests.test_analysis_feedback_retry tests.test_founding_policy_contract
           tests.test_shadow_validation_retry tests.test_spawn_guard_lease
-      - run: bash -n strategy/ai.sh eloop_improve.sh strategy/persist.sh
+      - run: bash -n strategy/ai.sh eloop_improve.sh strategy/persist.sh tools/install_improve_dsh.sh core/config.sh monitor_improve_runtime.sh generate_improve_overlay.sh
       - run: bash tests/test_strategy_persist.sh

@@ -6,7 +6,7 @@
 - **時間をかけても良いので、分析の品質を最優先すること**
 - 十分な根拠を集めてから、データに裏付けられた確信のある仮説だけを立案すること
 - 読み込み・分析フェーズを省略して結論を急ぐのは禁止。根拠の薄い仮説は粛清（rollback）を招く
-- 直近履歴 game_history ファイルは巨大であるため、全て読み込むとコンテキストウィンドウやタイムアウトの危険がある。ベスト・ワースト時のヒストリなど、必要なもののみを参照にとどめる
+- 直近履歴 game_history の JSONL は巨大なので丸読みしない。`tmp/improve_dataset/turns.csv` / `games.csv` / `ab_experiments.csv` を読み取り専用スクリプトで全件集計し、確認が必要な局面だけ元の JSONL を読む（`tmp/improve_dataset/README.md` に列の意味と注意）。
 
 ## 最優先分析：戦略選択の正しさ検証
 - **最優先事項**: 戦略が実際に選択した手（x座標・reason）と、その時点の盤面（pieces配置・next・max_y・merge候補）を照合し、**その選択が本当に正しかったかどうかを検証すること**
@@ -59,12 +59,18 @@
 - rollback は、成熟ランキング上位の復元可能戦略から選ばれる
 - 改善仮説は「単発の見栄え」ではなく、「成熟ランキング上位と比べて12試合窓で残れるか」を意識して設計すること
 
+## 必須のデータ分析手順（この順で行う）
+1. **(a) 全件集計**: `tmp/improve_dataset/turns.csv` を読み取り専用の集計スクリプトで全件集計し、失敗モードを頻度×損失（件数と `score_delta` の合計/平均、危険域や終盤10ターンとのクロス）で順位付けする。履歴 JSONL の丸読みはしない。集計スクリプトは標準入力か `tmp/` 配下に置く（新規トップレベル .py は検査で弾かれる）。
+2. **(b) 実局面の確認**: 上位2〜3の失敗モードそれぞれについて、複数試合の実局面を元の JSONL（`turns.csv` の `file` と `turn`）で確認する。1試合1局面だけの観察で断定しない。
+3. **(c) 棄却済み方向の確認**: `tmp/improve_dataset/ab_experiments.csv` で棄却済みの方向と効果量（`diff`, `se`, `decision`）を確認し、同じ方向の焼き直しを避ける。`decision=rejected` の B 腕は失敗例であり現行方針の成績ではない。標準誤差や効果量を示さずに「棄却された案が何件あるから効かない」等と断定しない。
+4. **(d) 安全弁と発火率の数値化**: `strategy_runner.py` の deadline safety override 等に上書きされる局面を避け、対象局面が全有効ターンの何%で起きるかを数値で示す。`tmp/improve_tools.md` の実手変化率コマンド（`--report`）で masked 率・各腕の安全弁上書き率を確認できる。0.5% 未満や masked が大半になる極狭・上書き依存の仮説を採用しない。
+
 ## 参照データ
 - **このプロンプトに埋め込み済み**: `tmp/improve_brief.md`, `tmp/batch_summary.txt`, `advice.md`
 - **サンドボックス内で優先参照**: `tmp/state/last_rollback_postmortem.md`, `tmp/state/last_rollback_analysis.md`（存在する場合）
 - **サンドボックス内で任意参照**: `*.gameover_board.png`, `*.gameover_next.png`（存在する場合）
 - **サンドボックス内**: それ以外の全ファイル。`tmp/sandbox_files.md` に一覧がある
-- `tmp/batch_summary.txt` はホスト側で既に生成済みの評価入力である。sandbox 内で README/Makefile/*.sh や追加の batch 実行コマンドを探し続けないこと
+- `tmp/batch_summary.txt` はホスト側で既に生成済みの評価入力である。sandbox 内で README/Makefile/*.sh や追加の batch 実行コマンドを探し続けないこと。ただしゲーム実行・配信・ホスト側の操作はしない範囲で、`tmp/improve_tools.md` の道具と `tmp/improve_dataset/` の読み取り専用集計スクリプトは積極的に使う（集計スクリプトは標準入力か `tmp/` に置く）
 
 ## 読み込み最低要件（未達は失敗）
 - `tmp/improve_brief.md`（最重要の圧縮サマリ。最初に読む）
@@ -75,6 +81,8 @@
 - `tmp/state/last_rollback_postmortem.md`（存在する場合）
 - `tmp/state/last_rollback_analysis.md`（存在する場合）
 - `tmp/batch_summary.txt`（存在する場合）
+- `tmp/improve_dataset/README.md` と `turns.csv` / `games.csv` / `ab_experiments.csv` のスクリプト集計結果（存在する場合）
+- `tmp/improve_tools.md`（実手変化率コマンドの確認）
 - ワーストゲーム JSONL 1件 + ベストゲーム JSONL 1件（`sandbox_files.md` 記載）
 - 追加で `game_history/*.jsonl` から 1件以上（合計3件以上の試合ログを読む）
 - 各必須ログで「終盤8ターン」と `max_y>=2.0` の高危険域を必ず確認する
@@ -120,8 +128,8 @@
 4. `logs/change_log.txt` を読んで、過去と同じ方針の焼き直し候補を除外する
 5. `tmp/state/last_rollback_postmortem.md` があれば読み、Failure Modes と Constraints For Next Improve を hard constraint に反映する
 6. `tmp/state/last_rollback_analysis.md` があれば読み、rollback敗因を禁止事項・優先観点へ反映する
-7. `tmp/batch_summary.txt` / `advice` から「頻度が高いのに効いていない reason」と「頻度は低いが効いている reason」を抽出する
-8. ワースト/ベスト + 追加1件以上のゲームログを読み、失敗モードと成功モードの差分を整理する。特に終盤8ターンと `max_y>=2.0` の局面、type 15(ロシア)出現後のターンを確認する
+7. `tmp/improve_dataset/turns.csv` を全件集計して失敗モードを頻度×損失で順位付けし、`tmp/batch_summary.txt` / `advice` の傾向と突き合わせる。`ab_experiments.csv` で棄却済み方向と効果量（diff/se）を確認する
+8. 上位2〜3の失敗モードそれぞれを複数試合の元 JSONL で確認する（ワースト/ベスト + 追加1件以上）。特に終盤8〜10ターンと `max_y>=2.0` の局面、type 15(ロシア)出現後のターンを確認する。対象局面の発生率と安全弁上書き率を数値で記録する
 9. 直近バージョン2件以上 + 殿堂入り1件以上を読み、構造差分を比較する
 10. `strategy.py` の現行コードを読み、仮説と照らし合わせて裏付けを取る
 11. 仮説がゲーム実装依存なら Unity ソース（`MainManager.cs` / `RepublicController.cs`）で事実確認する

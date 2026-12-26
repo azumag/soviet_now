@@ -5,6 +5,11 @@
 ## 前回のエラー
 ${VALIDATE_ERROR}
 
+## 参照データと道具
+- 履歴 JSONL は巨大なので丸読みしない。`tmp/improve_dataset/` の CSV を読み取り専用スクリプトで全件集計し、必要な局面だけ元 JSONL を読む（`tmp/improve_dataset/README.md` 参照）。
+- 実手変化率ゲートの失敗（変化率不足・masked 過多）は `tmp/improve_tools.md` のコマンド（`--root-helpers` と `--cand-helpers` を両方渡す）を実行し、`tmp/shadow_diff_report.json` の `final` / `masked` / `safety_override` / `examples` を見て、安全弁に上書きされる局面を避けるよう修正する。
+- 集計スクリプトは標準入力か `tmp/` 配下に置く。新規トップレベル .py は禁止。ゲーム実行・配信・ホスト側の操作はしない。
+
 ## 修正ルール
 - strategy.py.staging を改善して上記エラーを回避せよ
 - `strategy.py.staging` は continuation 中の実編集対象であり、これを唯一の編集コンテキストとして扱うこと。`strategy.py` を編集根拠として読んではいけない

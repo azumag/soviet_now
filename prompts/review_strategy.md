@@ -8,13 +8,12 @@
 3. `strategy.py.staging` を読む（レビュー対象の変更後コード）
 4. レビュー判定を会話に出す前に、必ず `tmp/review_result.md` を実ファイルとして作成または更新する
 
-レビューAIは追加の batch 実行環境を探さないこと。`tmp/batch_summary.txt` とゲームログは入力証拠として読み、README/Makefile/*.sh や新しい実行コマンドを探索し続けず、検証は下記チェックリストと `tmp/review_result.md` の verdict で完結させる。
+レビューAIは追加の batch 実行環境を探さないこと。`tmp/batch_summary.txt`、`tmp/improve_dataset/`、ゲームログは入力証拠として読み、README/Makefile/*.sh や新しい実行コマンドを探索し続けない。ただしゲーム実行・配信・ホスト側の操作はしない範囲で、`tmp/improve_tools.md` の道具と読み取り専用の集計スクリプトは積極的に使う。検証結果は下記チェックリストと `tmp/review_result.md` の verdict に反映する。
 
 ## ツール制約（必須）
-- このレビュー環境では `Read` / `Glob` / `Grep` / `Edit` / `Write` だけを使うこと。
-- `Bash` / `bash` / `shell` / `command` / `python` / `pytest` / `diff` などの実行系ツールは使えない。使おうとするとレビューがタイムアウトするため、絶対に呼ばないこと。
-- ファイルの存在確認は `Read` の File not found 結果、または `Glob` / `Grep` で行うこと。
-- 差分比較は `strategy.py` と `strategy.py.staging` の該当箇所を `Read` / `Grep` して目視で行うこと。
+- ファイル確認は `Read` / `Glob` / `Grep`、修正は `Edit` / `Write` を使うこと。
+- `Bash` / `python3` は `tmp/improve_tools.md` の道具（実手変化率ゲート等）と読み取り専用の集計スクリプト（標準入力か `tmp/` 配下）に限って使ってよい。ゲーム実行・配信・ホスト側の操作はしない。新規トップレベル .py は作成しない。
+- 差分比較は `strategy.py` と `strategy.py.staging` の該当箇所を `Read` / `Grep` して確認する。
 - `tmp/review_result.md` が無い場合は、存在確認のために実行系ツールを呼ばず、直ちに `Write tmp/review_result.md` で作成すること。
 
 ## レビューチェックリスト
@@ -60,6 +59,8 @@
 - [ ] 新規 reason / axis の発火証拠があるか（該当 game log の turn 値、または batch summary の該当条件と一致するか）
 - [ ] 実手変化率（shadow replay）ゲート: 実戦履歴で root と着手 x が実際に変わるか（ホスト側ゲート既定 ≥0.5%）。66試合で1〜数回しか発火しない極狭セレクタの条件微調整や、`strategy_runner.py` の deadline safety override / 手前の early return にマスクされて実手が変わらない変更は FAIL にすること
 - [ ] 発火頻度・実手到達性: バッチ内でほぼ発火しない極狭パッチは FAIL にすること。単一テーマに集中しつつ、中盤〜終盤の NO_MERGE ターンの建設的な次手配置、T13/T14 ペアリング・第二系列形成など、実戦の十分なターン数（0.5%〜数%以上）で実際に着手が改善する変更になっているか確認すること
+- [ ] 実手変化率レポートの数値確認: `tmp/shadow_diff_report.json`（または実装者が残した `tmp/improve_tools.md` の実行結果）を確認し、`final.rate` が最低基準（既定 0.5%）以上、`masked.rate` が大半でないこと、`safety_override` 率が高すぎないことを数値で確認したか。可能ならレビュー中に `tmp/improve_tools.md` のコマンドを実行して再確認すること
+- [ ] 分析根拠の確認: 分析が `tmp/improve_dataset/turns.csv` の全件集計、上位2〜3失敗モードの複数試合確認、`ab_experiments.csv` の効果量・標準誤差確認を行っているか。標準誤差や効果量なしの断定がないか
 
 ### E. Hard Constraint — 絶対遵守テーマ（mandatory_themes.txt）
 - [ ] `data/mandatory_themes.txt` の全テーマを遵守する実装になっているか
