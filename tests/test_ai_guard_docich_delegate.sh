@@ -4,7 +4,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$ROOT/lib/ai_generate.sh"
+SRC="$ROOT/tests/fixtures/docich/lib/ai_generate.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

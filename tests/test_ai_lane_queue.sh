@@ -26,6 +26,7 @@ cd "$WORK" || exit 1
 LOCK_BASE="$WORK/tmp/state/.ai_generation_locks"
 export IMPROVE_STATE_FILE="$TMP/improve_state.json"
 export AI_GENERATION_QUEUE_WAIT_SEC=1
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 
 log() { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
 source "$ROOT/core/helpers.sh"
