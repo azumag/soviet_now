@@ -12411,7 +12411,7 @@ _prune_expired_rejected_hashes
             overlay = Path(td, "overlay.log").read_text(encoding="utf-8").splitlines()
             self.assertEqual(overlay, ["改善フロー: title|body", "改善フロー: title|body"])
             chat = Path(td, "chat.log").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(chat, ["flow chat"])
+            self.assertEqual(chat, ["[ソ連ゲーム] flow chat"])
 
 
     def test_improve_hang_is_bounded_by_watchdog(self):
