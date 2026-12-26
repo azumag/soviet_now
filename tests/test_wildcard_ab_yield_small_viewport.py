@@ -748,7 +748,7 @@ class TestYieldKeepsImproving(unittest.TestCase):
                 "validate_strategy_with_helpers() { return 1; }",
                 "_improve_progress() { echo \"PROGRESS $*\"; }",
                 "_improve_note() { :; }",
-                "_improve_keep_main_game_running() { return 1; }",
+                "_wildcard_trial_keeps_main_running() { return 1; }",
                 "_improve_cleanup_active_ai() { echo AI_CLEANUP; }",
                 "_improve_handle_signal() { exit 143; }",
                 "broadcast_yield_active() { return %d; }" % yield_rc,
@@ -848,6 +848,73 @@ class TestCandidateTmpDir(unittest.TestCase):
             self.addCleanup(link.unlink)
             with self.assertRaises(RuntimeError):
                 wp.ensure_candidate_short_tmp_dir(profile)
+
+
+class TestCandidatesOnScreen(unittest.TestCase):
+    def _overlay(self, headless):
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.dict(os.environ, {"WILDCARD_PARALLEL_HEADLESS": headless}):
+            status, page = Path(td) / "status.json", Path(td) / "overlay.html"
+            wp.render_overlay(status, page, {"phase": "running", "candidates": []})
+            return json.loads(status.read_text(encoding="utf-8")), page.read_text(encoding="utf-8")
+
+    def test_overlay_covers_stopped_main_only_when_candidates_are_shown(self):
+        status, page = self._overlay("0")
+        self.assertIs(status["candidates_on_screen"], True)
+        self.assertIn('<div class="pstage">', page)
+        status, page = self._overlay("1")
+        self.assertIs(status["candidates_on_screen"], False)
+        self.assertNotIn('<div class="pstage">', page)
+
+    def test_main_stops_only_for_on_screen_wildcard(self):
+        text = (REPO / "strategy" / "improve.sh").read_text(encoding="utf-8")
+        func = text[text.index("_wildcard_takes_over_main() {"):]
+        func = func[: func.index("\n}\n") + 3]
+        cases = [("0", "wildcard", "stop"), ("0", "normal", "run"), ("1", "wildcard", "run")]
+        for headless, reason, expected in cases:
+            with self.subTest(headless=headless, reason=reason), tempfile.TemporaryDirectory() as td:
+                state = Path(td) / "state.json"
+                state.write_text(json.dumps({"status": "running", "improve_reason": reason}), encoding="utf-8")
+                proc = subprocess.run(
+                    ["bash", "-c", "source core/runtime_toggles.sh\n_wildcard_parallel_active() { return 1; }\n"
+                     + func + "_wildcard_takes_over_main && echo stop || echo run\n"
+                     + "_wildcard_trial_keeps_main_running && echo keep || echo block"],
+                    cwd=REPO, capture_output=True, text=True, timeout=30,
+                    env={**os.environ, "WILDCARD_PARALLEL_HEADLESS": headless,
+                         "IMPROVE_KEEP_MAIN_GAME_RUNNING": "1", "IMPROVE_STATE_FILE": str(state)},
+                )
+                self.assertEqual(proc.stdout.split(), [expected, "block" if headless == "0" else "keep"], proc.stderr)
+
+    def test_shell_and_python_agree_with_candidate_chrome(self):
+        for value in ("0", "1", "", None, "FALSE", " 0 ", "True", "off"):
+            with self.subTest(value=value):
+                env = {k: v for k, v in os.environ.items() if k != "WILDCARD_PARALLEL_HEADLESS"}
+                if value is not None:
+                    env["WILDCARD_PARALLEL_HEADLESS"] = value
+                proc = subprocess.run(
+                    ["bash", "-c", "source core/runtime_toggles.sh; _wildcard_candidates_on_screen && echo True || echo False"],
+                    cwd=REPO, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.stdout.strip(), str(wp.wildcard_candidates_on_screen(env)), proc.stderr)
+        self.assertTrue(wp.wildcard_candidates_on_screen({"WILDCARD_PARALLEL_HEADLESS": "FALSE"}))
+        self.assertFalse(wp.wildcard_candidates_on_screen({"WILDCARD_PARALLEL_HEADLESS": "True"}))
+
+    def test_node_side_screen_ownership(self):
+        script = """
+import { wildcardOwnsScreen as owns } from './lib/wildcard_screen.mjs';
+import fs from 'node:fs';
+const f = process.argv[1];
+const check = (s, alive) => { fs.writeFileSync(f, JSON.stringify(s)); return owns(f, () => alive); };
+const ok = { phase: 'running', candidates_on_screen: true, controller_pid: 42 };
+console.log(JSON.stringify([check(ok, true), check(ok, false),
+  check({ ...ok, candidates_on_screen: false }, true), check({ ...ok, phase: 'won' }, true), owns(f + '.none')]));
+"""
+        with tempfile.TemporaryDirectory() as td:
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", script, str(Path(td) / "s.json")],
+                cwd=REPO, capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(json.loads(proc.stdout or "null"), [True, False, False, False, False], proc.stderr)
 
 
 class TestSoren91StoppingMarker(unittest.TestCase):

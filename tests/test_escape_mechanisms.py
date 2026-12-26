@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -1988,7 +1989,10 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('"SOREN_CHROME_OPEN_FALLBACK_APP_PATHS"', parallel)
         self.assertIn('"WILDCARD_PARALLEL_CHROME_FALLBACK_EXECUTABLE_PATHS"', parallel)
         self.assertIn('"SOREN_CHROME_FALLBACK_EXECUTABLE_PATHS"', parallel)
-        self.assertIn('default_headless = "0" if sys.platform == "darwin" else "1"', parallel)
+        import wildcard_parallel
+        for platform, expected in (("darwin", "0"), ("linux", "1")):
+            with mock.patch.object(wildcard_parallel.sys, "platform", platform):
+                self.assertEqual(expected, wildcard_parallel.wildcard_headless_value({}))
         self.assertIn('"HOME": str((workdir / "tmp" / "chrome_home").resolve())', parallel)
         self.assertIn('"SOREN_CHROME_USE_REAL_HOME": os.environ.get("WILDCARD_PARALLEL_USE_REAL_CHROME_HOME", "0")', parallel)
         self.assertIn('"SOREN_CHROME_SET_CFFIXED_HOME": os.environ.get("WILDCARD_PARALLEL_SET_CFFIXED_HOME", "1")', parallel)
@@ -3126,8 +3130,8 @@ class TestWildcardPerturbPreservesComments(unittest.TestCase):
             self.assertIn("enabled = False", out.read_text())
             self.assertIn("disabled = True", out.read_text())
 
-    def test_random_count_uses_available_candidate_pool(self):
-        """--random-count は変更可能候補を数え、そのプール内で変更数を乱数決定する。"""
+    def test_random_count_is_capped_by_requested_count(self):
+        """--random-count は 1〜--count の範囲で変更数を乱数決定する。"""
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             sample = td / "strategy.py"
@@ -3162,8 +3166,22 @@ class TestWildcardPerturbPreservesComments(unittest.TestCase):
             self.assertEqual(4, payload["available_candidates"])
             self.assertEqual(4, payload["sample_pool_candidates"])
             self.assertEqual(1, payload["requested_count"])
-            self.assertEqual(4, payload["selected_count"])
-            self.assertEqual(4, len(payload["applied"]))
+            self.assertEqual(1, payload["selected_count"])
+            self.assertEqual(1, len(payload["applied"]))
+
+    def test_index_and_range_literals_are_not_perturbed(self):
+        """添字・スライス・range() の数値は候補にしない。"""
+        import wildcard_perturb as perturb
+        tree = ast.parse(textwrap.dedent('''\
+            def decide(game_state, analysis):
+                first = analysis[1]
+                tail = analysis[2:3]
+                total = sum(range(4))
+                weight = 5.0
+                return {"x": weight, "reason": "DIRECT"}
+        '''))
+        values = [c.value for c in perturb._collect_candidates(tree, perturb._find_decide_func(tree))]
+        self.assertEqual([5.0], values)
 
     def test_normal_ratio_reports_scale_and_outlier(self):
         """摂動比率は値の大きさでスケールし、正規乱数の外れ値も記録する。"""
@@ -13846,6 +13864,8 @@ class TestYouTubeChatQueue(unittest.TestCase):
                 "YOUTUBE_IGNORE_OWNER_MESSAGES": "1",
             }
         )
+        if env.get("YOUTUBE_TEST_DOCICH_ROOT"):
+            env["DOCICH_ROOT"] = env["YOUTUBE_TEST_DOCICH_ROOT"]
         return subprocess.run(
             ["bash", str(REPO_ROOT / "youtube_chat.sh"), *args],
             cwd=REPO_ROOT,

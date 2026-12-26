@@ -968,6 +968,8 @@ while true; do
 
 	# 継続プレイ時はゲーム境界で主ループ自身が改善を非同期起動する。
 	# daemon の30秒poll待ちで次ゲームが先に始まり、改善ロックが飢餓するのを防ぐ。
+	# daemon が起動した改善と同じ .env で判定するため、先にトグルを読み直す。
+	reload_runtime_toggles || true
 	_improve_running_now=0
 	_is_improve_running && _improve_running_now=1
 	if [ ! -f "$TMP_STATE_DIR/improve_daemon.paused" ] &&
@@ -978,7 +980,7 @@ while true; do
 		_is_improve_running && _improve_running_now=1
 	fi
 
-	if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running; then
+	if [ "$_improve_running_now" -eq 1 ] && _improve_keep_main_game_running && ! _wildcard_takes_over_main; then
 		# 代打とメインが同じcommands経路を奪い合わないよう、代打だけを停止する。
 		if command -v soren91_is_running >/dev/null 2>&1 && soren91_is_running 2>/dev/null; then
 			log "[IMPROVE] 継続プレイへ切替: soren91代打を停止"
@@ -1446,8 +1448,9 @@ json.dump(d,open(f,'w'))
 		fi
 	fi
 
-	# 旧来モードだけ次ゲーム準備を保留する。継続プレイ時は通常どおりretryする。
-	if ! _improve_keep_main_game_running && _is_improve_running; then
+	# 旧来モードと、WILDCARD 候補が画面を占有する間だけ次ゲーム準備を保留する。
+	# それ以外の継続プレイ時は通常どおりretryする。
+	if _is_improve_running && { ! _improve_keep_main_game_running || _wildcard_takes_over_main; }; then
 		log_pause_throttled "cycle_improve_running" "[CYCLE] 改善実行中 → 次ゲーム準備を保留"
 		DEFER_NEXT_GAME_PREP=1
 		sleep 2
