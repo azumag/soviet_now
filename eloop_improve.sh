@@ -4375,6 +4375,7 @@ ${helpers_diff}"
 			unset RUN_AI_PRIMARY_RETRIES
 		fi
 		_improve_note "Stage3: review done"
+		_review_ineffective_reason=""
 		# レビューがstagingを変更した場合、バリデーション再実行
 		if ! cmp -s "$_pre_review_snapshot" "$STAGING_FILE" 2>/dev/null; then
 			log "[IMPROVE] Stage 3 レビューにより staging が修正された → バリデーション再実行"
@@ -4397,12 +4398,14 @@ ${helpers_diff}"
 				if [ "$_review_reverted" != true ] && [ -n "$_r_hash" ] && [ "$_r_hash" = "$HASH_BEFORE" ]; then
 					log "[IMPROVE] Stage 3 レビュー修正: decide()本体に変更なし → スナップショット復元"
 					_improve_note "Stage3: review mutation rejected (no logic change) → restore snapshot"
+					_review_ineffective_reason="no_logic_change"
 					cp "$_pre_review_snapshot" "$STAGING_FILE"
 					_review_reverted=true
 				fi
 				if [ "$_review_reverted" != true ] && _strategy_change_is_string_only "strategy.py" "$STAGING_FILE"; then
 					log "[IMPROVE] Stage 3 レビュー修正: 文字列のみ変更 → スナップショット復元"
 					_improve_note "Stage3: review mutation rejected (string-only) → restore snapshot"
+					_review_ineffective_reason="string_only"
 					cp "$_pre_review_snapshot" "$STAGING_FILE"
 					_review_reverted=true
 				fi
@@ -4419,6 +4422,7 @@ ${helpers_diff}"
 					if [ "$_r_shadow_rc" -eq 2 ] || [ "$_r_shadow_rc" -eq 3 ]; then
 						log "[IMPROVE] Stage 3 レビュー修正: shadow diff gate 不合格 (rc=$_r_shadow_rc) → スナップショット復元: $_SHADOW_GATE_MSG"
 						_improve_note "Stage3: review mutation rejected (shadow diff gate rc=$_r_shadow_rc) → restore snapshot"
+						[ "$_r_shadow_rc" -eq 2 ] && _review_ineffective_reason="shadow_diff"
 						cp "$_pre_review_snapshot" "$STAGING_FILE"
 						_review_reverted=true
 					elif [ "$_r_shadow_rc" -ne 0 ]; then
@@ -4461,6 +4465,15 @@ ${helpers_diff}"
 						_improve_note "Stage3: review verdict repair failed but apply continues after runtime smoke: ${VALIDATE_ERROR:0:160}"
 					fi
 				fi
+			elif [ "${_review_rc:-0}" -ne 79 ] && [ "${_review_rc:-0}" -ne 80 ] && [ "${_review_rc:-0}" -ne 81 ] &&
+				_review_rejects_ineffective_candidate "${VALIDATE_ERROR:-}" "$_review_ineffective_reason" "${helper_changed:-false}"; then
+				# 2026-12-26: 申告外の係数変更を同梱した候補が、レビュー FAIL のまま A/B に入った。
+				log "[IMPROVE] Stage 3 レビュー判定: FAIL、問題箇所を除くと手が変わらない ($_review_ineffective_reason) → A/B へ進めない"
+				_improve_note "Stage3: review FAIL and corrected candidate is ineffective ($_review_ineffective_reason) → do not apply"
+				echo "=== $(date '+%Y-%m-%d %H:%M') [REVIEW-REJECTED: 直前の変更は、レビューが問題箇所を除くと手が変わらない ($_review_ineffective_reason) — A/B 未実施。性能敗北ではない] ===" >>"$CHANGE_LOG_FILE_HOST"
+				IMPROVE_FAILURE_CODE="review_ineffective_change"
+				VALIDATE_ERROR="レビューで見つかった問題箇所を除くと、現行戦略と手が変わらない候補です。計画した変更そのもので手が変わるようにしてください。"
+				improve_ok=false
 			else
 				log "[IMPROVE] Stage 3 レビュー判定: FAIL (起動検証OKのため適用は継続)"
 				_improve_note "Stage3: review verdict advisory failure; apply continues after runtime smoke: ${VALIDATE_ERROR:0:160}"

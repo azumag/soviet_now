@@ -1098,7 +1098,7 @@ flowchart TD
 - `strategy_helpers/` 内の symlink 検査
 - `__init__.py` の存在確認
 
-固定局面の期待手、deadline guard の方針、過去リジェクト済み hash、固定ターンゲート、Stage 3 レビュー FAIL は、現在は観測ログとして残すだけで適用を止めない。`failed_no_apply` で建国導線の探索が止まることを避けるため、戦略が起動できて最低限の出力契約を満たすなら採用後の実ゲーム評価に委ねる。ただし `decide()` 実質無変更や文字列・reason だけの変更は実ゲーム探索を進めないため、continue/fresh retry の対象にする。
+固定局面の期待手、deadline guard の方針、過去リジェクト済み hash、固定ターンゲート、Stage 3 レビュー FAIL は、現在は観測ログとして残すだけで適用を止めない。`failed_no_apply` で建国導線の探索が止まることを避けるため、戦略が起動できて最低限の出力契約を満たすなら採用後の実ゲーム評価に委ねる。ただし `decide()` 実質無変更や文字列・reason だけの変更は実ゲーム探索を進めないため、continue/fresh retry の対象にする。Stage 3 レビューが FAIL とし、レビューの修正版では現行戦略と手が変わらない場合も、`failed_no_apply:review_ineffective_change` として A/B に進めない（元の候補の差分が、レビューが取り除いた申告外の変更だけから出ているため）。
 
 #### (4) harvest_sandbox — 許可ファイルのみ抽出
 

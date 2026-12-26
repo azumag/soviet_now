@@ -20,6 +20,9 @@ jobs:
   archive-contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      # lib/broadcast_yield.sh などの委譲先 (docich) は、この repo の fixture で代用する
+      DOCICH_ROOT: ${{ github.workspace }}/tests/fixtures/docich
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
