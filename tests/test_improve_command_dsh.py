@@ -154,7 +154,7 @@ class DshCommandTests(unittest.TestCase):
             "sys.stdout.buffer.write(line[:cut]); sys.stdout.buffer.flush(); time.sleep(0.1)\n"
             "sys.stdout.buffer.write(line[cut:]+b'\\n'); sys.stdout.buffer.flush()\n"
             # Built inside the child: one argv entry is limited to 128 KiB on Linux.
-            f"oversize=b'{{\"type\":\"text\",\"text\":\"'+b'z'*300000+{SECRET.encode()!r}+b'\"}}\\n'\n"
+            f"oversize=b'{{\"type\":\"text\",\"text\":\"'+b'z'*(5*1024*1024)+{SECRET.encode()!r}+b'\"}}\\n'\n"
             "sys.stdout.buffer.write(oversize); sys.stdout.buffer.flush()\n"
             "sys.stdout.write('{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"},\"text\":\"ok\"}\\n'); sys.stdout.flush()\n"
         )
@@ -166,6 +166,23 @@ class DshCommandTests(unittest.TestCase):
         data = json.loads(self.receipt.read_text())
         self.assertGreaterEqual(data["dropped_lines"], 1)
         self.assertNotIn(SECRET, self.receipt.read_text())
+
+    def test_secret_across_truncation_boundary_leaves_no_prefix(self):
+        for pad in (1985, 1995):
+            events = [
+                event(type="tool_call", tool="bash", input={"command": "a" * pad + SECRET}),
+                event(type="tool_result", status="completed", result="b" * pad + SECRET),
+                event(type="final", reason={"kind": "completed"}, text="ok"),
+            ]
+            p = self.run_code("print(" + repr("\n".join(events)) + ")")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn(SECRET[:4], p.stdout)
+
+    def test_large_final_line_still_completes(self):
+        code = "import json;print(json.dumps({'type':'final','reason':{'kind':'completed'},'text':'k'*400000}))"
+        p = self.run_code(code, timeout=8)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(self.receipt.read_text())["reason"], "completed")
 
     def test_stderr_secret_is_redacted(self):
         code = "import sys;sys.stderr.write('err " + SECRET + "\\n');sys.stdout.write('{\"type\":\"final\",\"reason\":{\"kind\":\"completed\"},\"text\":\"ok\"}\\n')\n"

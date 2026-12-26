@@ -3603,10 +3603,12 @@ manifest_file="tmp/sandbox_files.md"
 	[ -f "$CHANGE_LOG_FILE" ] && printf -- '- %s — 過去の改善変更差分。**同じ方針の焼き直し防止のため最初に読め**\n' "$CHANGE_LOG_FILE"
 	echo '- tmp/sandbox_files.md — この目録そのもの（必ず読む）'
 	echo '- tmp/improve_tools.md — 実手変化率ゲート等の実行可能な道具（絶対パス入り。集計・検証に積極的に使う）'
+	if [ -f "$IMPROVE_DATASET_DIR/turns.csv" ]; then
 	echo '- tmp/improve_dataset/turns.csv — 全履歴ターンの集計CSV（丸読みせずスクリプトで全件集計し、必要局面だけ元JSONLを読む）'
 	echo '- tmp/improve_dataset/games.csv — 1試合1行の要約と A/B 腕の対応'
 	echo '- tmp/improve_dataset/ab_experiments.csv — 過去A/Bの効果量・標準誤差・採否'
 	echo '- tmp/improve_dataset/README.md — 列の意味・省いた件数・集計例・注意'
+	fi
 	echo '- show_status_g.sh / status_dashboard.py / show_status.sh / strategy/regression.sh — Strategy Comparison と rollback の guardrail を知りたい時に見る'
 	echo ""
 	echo "### 盤面・ゲームログ（必須）"
@@ -3733,6 +3735,8 @@ python3 "$HOST_ROOT/tools/check_shadow_diff_gate.py" \
   --report "$SANDBOX_DIR/tmp/shadow_diff_report.json"
 \`\`\`
 
+- 編集前に実行すると差分が無いので必ず終了コード 2 になる。上書き率 (\`safety_override\`) だけ見たいときはそれでよい。
+- \`safety_override\` は期限安全弁と戦略側の最終決定処理 (\`apply_strategy_final_decision\`) を合わせた変化。
 - 本番と同じ CPU を使うため 1〜2分かかる。**bash の timeout を 600000ms にして 1 回ずつ実行する** (既定の 120 秒では打ち切られる。並列実行しない)。
 - これは 400 ターンの抽出による自己点検。ホスト側の本番ゲートは ${IMPROVE_SHADOW_DIFF_LIMIT:-1200} ターンで判定するので、下限ぎりぎりでは終えない。
 - 終了コード: 0=通過 (または --min-turns 未満で skip)、2=実手変化率不足、3=候補側の評価例外、4=ハーネス/隔離エラー。

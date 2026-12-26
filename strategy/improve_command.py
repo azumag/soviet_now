@@ -27,6 +27,8 @@ FIELD = re.compile(r'([A-Za-z_][A-Za-z0-9_.]*)=("(?:\\.|[^"\\])*"|[^\s]+)')
 RATE = re.compile(r'\brate[ _-]?limit(?:ed|ing|_error|error)?\b|\btoo many requests\b|\b429\b', re.I)
 DSH_PROTOCOL = 'dsh-0.2.2-rc.5-ndjson/v1'
 DSH_TRUNCATE_CHARS = 2000
+# One DSH event can carry a whole tool result or final text on a single line.
+DSH_LINE_LIMIT = 4 * 1024 * 1024
 USAGE_KEYS = ('inputTokens', 'outputTokens', 'cacheReadTokens')
 
 
@@ -57,6 +59,17 @@ def redact_text(text, secrets):
         if secret:
             text = text.replace(secret, '[REDACTED]')
     return text
+
+
+def redact_value(value, secrets):
+    """Redact every string inside a decoded event, before any truncation."""
+    if isinstance(value, str):
+        return redact_text(value, secrets)
+    if isinstance(value, list):
+        return [redact_value(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {redact_text(str(k), secrets): redact_value(v, secrets) for k, v in value.items()}
+    return value
 
 
 def truncate_value(value, limit=DSH_TRUNCATE_CHARS):
@@ -93,7 +106,7 @@ def normalize_error_code(error, reason=None):
 
 def _usage_candidate(event):
     # DSH 0.2.2-rc.5 reports usage on `status` / `step_end` events only.
-    if event.get('type') != 'status':
+    if event.get('type') != 'status' or event.get('phase') != 'step_end':
         return None
     value = event.get('usage')
     return value if isinstance(value, dict) else None
@@ -154,7 +167,8 @@ class DshEvents:
                 detected = 'rate_limited'
         if etype == 'thinking':
             return None, detected
-        out = dict(event)
+        # Redact first: truncating first could cut a key and leave its prefix.
+        out = redact_value(event, self.secrets)
         if etype == 'tool_call' and 'input' in out:
             out['input'] = truncate_value(out['input'])
         elif etype == 'tool_result' and 'result' in out:
@@ -313,7 +327,7 @@ def execute(args):
     parser = NativeEvents(os.getcwd(), args.model)
     dsh = DshEvents(load_redaction_secrets()) if args.dsh_events else None
     proc = None; interrupted = [0]; rc = 1; reason = 'cli_failure'
-    prior = {}; selector = selectors.DefaultSelector(); buffers = {}; discarded = {}; output = 0
+    prior = {}; selector = selectors.DefaultSelector(); buffers = {}; discarded = {}; output = 0; err_output = 0
 
     def emit_out(data):
         nonlocal output
@@ -324,6 +338,9 @@ def execute(args):
             output += len(part)
 
     def emit_err(text):
+        nonlocal err_output
+        if err_output >= OUTPUT_LIMIT: return
+        err_output += len(text)
         try:
             sys.stderr.write(text); sys.stderr.flush()
         except Exception:
@@ -390,7 +407,7 @@ def execute(args):
                             idx = combined.find(b'\n')
                             if idx == -1: break
                             raw = combined[:idx]; combined = combined[idx+1:]
-                            if len(raw) > BUFFER_LIMIT:
+                            if len(raw) > DSH_LINE_LIMIT:
                                 drop_marker(channel); continue
                             if channel == 'stdout':
                                 out_text, found = dsh.process_stdout_line(raw)
@@ -398,7 +415,7 @@ def execute(args):
                                 if found: detected = found
                             else:
                                 emit_err(dsh.process_stderr_line(raw))
-                        if len(combined) > BUFFER_LIMIT:
+                        if len(combined) > DSH_LINE_LIMIT:
                             buffers[channel] = b''; discarded[channel] = True
                         else:
                             buffers[channel] = combined

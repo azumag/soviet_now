@@ -41,7 +41,7 @@ AB_COLUMNS = [
     "experiment", "a_hash", "b_hash", "metric", "a_n", "a_mean", "a_median",
     "a_stdev", "b_n", "b_mean", "b_median", "b_stdev", "diff", "se",
     "eval_diff", "eval_se",
-    "winner", "decision", "reason", "finished_at", "source",
+    "verdict_metric", "winner", "decision", "reason", "finished_at", "source",
 ]
 
 
@@ -155,7 +155,7 @@ def _load_ab_ledgers(state_dir: Path, history_dir: Path, max_files: int):
                     rows.append(row)
                     archive = row.get("archive")
                     arm = row.get("arm")
-                    if isinstance(archive, str) and archive and isinstance(arm, str) and arm:
+                    if not row.get("tainted") and isinstance(archive, str) and archive and isinstance(arm, str) and arm:
                         archive_map[os.path.basename(archive)] = (arm, experiment)
         except OSError:
             skipped["ab_files"] += 1
@@ -303,6 +303,7 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
             "se": se,
             "eval_diff": eval_diff,
             "eval_se": eval_se,
+            "verdict_metric": (hist or {}).get("primary") or "",
             "winner": winner,
             "decision": decision,
             "reason": reason,
@@ -330,6 +331,7 @@ def _build_ab_rows(experiments, history_by_ts, history_rows):
             "a_n": 0, "a_mean": "", "a_median": "", "a_stdev": "",
             "b_n": 0, "b_mean": "", "b_median": "", "b_stdev": "",
             "diff": "", "se": "", "eval_diff": "", "eval_se": "",
+            "verdict_metric": (hist or {}).get("primary") or "",
             "winner": winner,
             "decision": decision,
             "reason": hist.get("reason") or "",
@@ -628,7 +630,8 @@ def _render_readme(turn_count, game_count, ab_count, skipped):
         "## ab_experiments.csv の列",
         "- `experiment`: 実験名 (`ab_YYYYMMDD_HHMMSS` または進行中の `current`)",
         "- `a_hash` / `b_hash`: 両腕の戦略 hash",
-        "- `metric`: `a_*` / `b_*` / `diff` / `se` の指標。採否の主指標と同じ `score`",
+        "- `metric`: `a_*` / `b_*` / `diff` / `se` の指標 (常に `score`)",
+        "- `verdict_metric`: その実験の採否に使われた主指標。`score` 以外なら diff / se は採否の根拠そのものではない",
         "- `a_n` / `a_mean` / `a_median` / `a_stdev`: A 腕の件数・平均・中央値・標準偏差 (tainted と重複 idx は除外)",
         "- `b_n` / `b_mean` / `b_median` / `b_stdev`: B 腕の同じ統計",
         "- `diff`: `b_mean - a_mean`",

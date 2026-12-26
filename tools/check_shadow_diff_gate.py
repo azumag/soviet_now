@@ -688,6 +688,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--_eval-input", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--_eval-out", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.report and not args._eval_arm:
+        # A failed run must not leave the previous measurement behind.
+        try:
+            os.unlink(args.report)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"shadow diff gate report 削除失敗: {type(exc).__name__}", file=sys.stderr)
+            return EXIT_HARNESS_ERROR
 
     if args._eval_arm:
         return _eval_arm(args)
