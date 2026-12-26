@@ -16,6 +16,9 @@ HELPERS = {
     "redact": ROOT / "lib" / "redacted_diag_redact.py",
     "ingest": ROOT / "lib" / "redacted_diag_ingest.py",
     "spool_gc": ROOT / "lib" / "redacted_diag_spool_gc.py",
+    "broker": ROOT / "lib" / "redacted_diag_broker.py",
+    "collector": ROOT / "lib" / "redacted_diag_collector.py",
+    "report": ROOT / "lib" / "redacted_diag_report.py",
 }
 
 
@@ -80,6 +83,22 @@ class RedactedDiagDelegationTest(unittest.TestCase):
             module = self.import_with_docich(HELPERS["spool_gc"], docich, "spool")
             self.assertEqual(module.purge_expired("spool")["purged"], 7)
 
+    def test_import_delegates_pipeline_helpers_to_docich(self):
+        for key, filename in (
+            ("broker", "redacted_diag_broker.py"),
+            ("collector", "redacted_diag_collector.py"),
+            ("report", "redacted_diag_report.py"),
+        ):
+            with self.subTest(helper=filename), tempfile.TemporaryDirectory() as tmp_raw:
+                docich = Path(tmp_raw) / "docich"
+                write_docich_helper(
+                    docich,
+                    filename,
+                    "def delegation_probe():\n    return 'docich-" + key + "'\n",
+                )
+                module = self.import_with_docich(HELPERS[key], docich, key)
+                self.assertEqual(module.delegation_probe(), "docich-" + key)
+
     def test_cli_execs_docich_helpers_with_arguments_or_stdin(self):
         cases = [
             (
@@ -105,6 +124,30 @@ class RedactedDiagDelegationTest(unittest.TestCase):
                 ["--spool-dir", "spool"],
                 "",
                 "gc:--spool-dir|spool",
+            ),
+            (
+                "broker",
+                "redacted_diag_broker.py",
+                "import sys\nsys.stdout.write('broker:' + '|'.join(sys.argv[1:]))\n",
+                ["list"],
+                "",
+                "broker:list",
+            ),
+            (
+                "collector",
+                "redacted_diag_collector.py",
+                "import sys\nsys.stdout.write('collector:' + '|'.join(sys.argv[1:]))\n",
+                ["--list"],
+                "",
+                "collector:--list",
+            ),
+            (
+                "report",
+                "redacted_diag_report.py",
+                "import sys\nsys.stdout.write('report:' + '|'.join(sys.argv[1:]))\n",
+                ["validate"],
+                "",
+                "report:validate",
             ),
         ]
         for key, filename, body, args, stdin, expected in cases:
@@ -144,6 +187,9 @@ class RedactedDiagDelegationTest(unittest.TestCase):
             "redact": ("_PATTERNS", "redacted_context_hash"),
             "ingest": ("_atomic_write_json", "DEFAULT_TTL_SEC"),
             "spool_gc": ("purge_expired", "expires_at"),
+            "broker": ("def list_evidence", "def get_evidence"),
+            "collector": ("ALLOWLIST", "MAX_READ_BYTES"),
+            "report": ("ALLOWED_KEYS", "def validate_findings"),
         }
         for key, helper in HELPERS.items():
             text = helper.read_text(encoding="utf-8")
