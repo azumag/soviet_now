@@ -1299,6 +1299,38 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         edge_vertical_top_y = (
             ly_poly + next_wall_top_r if wall_rotation_risk else None
         )
+        # docich#7420 (turn64/122/a2f691f1): a piece dropped beside the wall can
+        # hang at its first contact instead of rolling into the pocket the
+        # nominal landing predicts.  Circle/ellipse single-contact scenarios
+        # cannot represent the wedged rest against wall + tall neighbour —
+        # 5 of 6 deadline incidents were wall lanes where the piece caught
+        # high (a2f691f1: predicted 2.88, wedged at 3.506 with zero cascade
+        # displacement).  The honest envelope term is the first-contact
+        # ceiling: the height at which the descending piece first touches any
+        # piece, plus its wall-propped vertical extent.  Interior lanes are
+        # unaffected because the wedge needs the wall to pin against.
+        wall_hang_top_y = None
+        if wall_rotation_risk:
+            _wall_half = _wall_half_width(next_r, next_type, deadline_eff_radii)
+            _hang_x = min(max(x, WALL_LEFT + _wall_half), WALL_RIGHT - _wall_half)
+            _first_contact = None
+            for _p in pieces:
+                _ext = piece_deadline_extents(_p, deadline_eff_radii)
+                # elliptical first-contact approximation: the pieces touch when
+                # the normalised centre distance closes to 1.  The drop piece
+                # rotates while wedging, so its radius is used on both axes.
+                _rx = float(_ext.get("horiz", 0.0) or 0.0) + next_r
+                _ry = float(_ext.get("top", 0.0) or 0.0) + next_r
+                if _rx <= 0 or _ry <= 0:
+                    continue
+                _dxh = abs(float(_p.get("x", 0.0) or 0.0) - _hang_x)
+                _norm = _dxh / _rx
+                if _norm < 1.0:
+                    _yc = float(_p.get("y") if _p.get("y") is not None else FLOOR_Y) + _ry * math.sqrt(1.0 - _norm * _norm)
+                    if _first_contact is None or _yc > _first_contact:
+                        _first_contact = _yc
+            if _first_contact is not None:
+                wall_hang_top_y = _first_contact + next_wall_top_r
         merge_top_candidates = []
         legacy_merge_top_candidates = []
         merge_result_top_r = get_type_top_radius(next_type + 1, shapes, eff_radii)
@@ -1342,6 +1374,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
             if edge_occlusion_top_after_drop is not None
             else top_after_drop,
             top_after_drop + _motion_margin,
+            wall_hang_top_y if wall_hang_top_y is not None else top_after_drop,
         )
         # v729 NOTE: 較正値は min(legacy, ·) で旧式を上限とするため、旧式より高い値は決して出ない
         # (299,798 候補で 0 件)。下の「過剰フラグ化 → DEADLINE_FALLBACK 嵐」は構造的に再発しない。
@@ -1424,6 +1457,9 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                     else None,
                     "wall_rotation_risk": wall_rotation_risk,
                     "wall_clearance": round(wall_clearance, 3),
+                    "wall_hang_top_y": round(wall_hang_top_y, 3)
+                    if wall_hang_top_y is not None
+                    else None,
                     "risk_top_y_after_drop": round(risk_top_after_drop, 3),
                     "motion_uncertainty_margin": round(_motion_margin, 3),
                     "edge_occlusion_applied": bool(edge_occlusion.get("applied")),
