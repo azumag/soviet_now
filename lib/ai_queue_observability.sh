@@ -1,83 +1,91 @@
 #!/bin/bash
-# lib/ai_queue_observability.sh - generation queue giveup attribution
+# lib/ai_queue_observability.sh - generation queue observability helperの委譲入口。
 #
-# Wrap the existing queue acquisition function without changing its locking,
-# stale-owner reaping, wait budget, or provider fallback semantics.  When the
-# bounded wait expires, emit one additional ai_stats event containing only a
-# capped wait duration and a fixed holder category.  Raw owner labels, PIDs,
-# provider/model names, paths, prompts and command output are never copied into
-# this event.
+# 実装の正本は docich の lib/ai_queue_observability.sh（ADR 0006）。このパスは
+# 既存runtimeのsource互換のため残すfail-closed shimであり、queue attribution判定はここへ残さない。
 
-_ai_queue_observability_holder_category() {
-	local raw="${1:-}" normalized
-	[ -n "$raw" ] || { printf '%s\n' "unknown"; return 0; }
-	normalized="${raw,,}"
-	case "$normalized" in
-	radio:*prepass*) printf '%s\n' "radio_prepass" ;;
-	radio*) printf '%s\n' "radio_main" ;;
-	news*) printf '%s\n' "news" ;;
-	jiji*) printf '%s\n' "jiji" ;;
-	celebration*) printf '%s\n' "celebration" ;;
-	*) printf '%s\n' "other" ;;
-	esac
+_docich_delegation_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
 }
 
-_ai_queue_observability_wait_sec() {
-	local started="$1" finished="$2" elapsed cap="${AI_QUEUE_OBSERVABILITY_WAIT_CAP_SEC:-3600}"
-	case "$started" in ''|*[!0-9]*) started=0 ;; esac
-	case "$finished" in ''|*[!0-9]*) finished="$started" ;; esac
-	case "$cap" in ''|*[!0-9]*) cap=3600 ;; esac
-	[ "$cap" -lt 1 ] && cap=3600
-	[ "$cap" -gt 86400 ] && cap=86400
-	elapsed=$((finished - started))
-	[ "$elapsed" -lt 0 ] && elapsed=0
-	[ "$elapsed" -gt "$cap" ] && elapsed="$cap"
-	printf '%s\n' "$elapsed"
+_docich_delegation_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
 }
 
-# eloop_lib.sh can be sourced again in a long-lived radio worker when reviewed
-# runtime files change. ai_generate.sh is sourced immediately before this shim,
-# so at that point _ai_generation_queue_enter is the newly loaded base function.
-# Refresh the saved base on every such reload. If this shim alone is sourced a
-# second time, detect our wrapper and keep the existing base to avoid wrapping
-# the wrapper recursively.
-_ai_queue_observability_refresh_base() {
-	local current
-	declare -F _ai_generation_queue_enter >/dev/null 2>&1 || return 1
-	current=$(declare -f _ai_generation_queue_enter)
-	if printf '%s\n' "$current" | grep -q '_ai_generation_queue_enter_base'; then
-		return 0
-	fi
-	eval "$(printf '%s\n' "$current" | sed '1s/_ai_generation_queue_enter/_ai_generation_queue_enter_base/')"
-}
-_ai_queue_observability_refresh_base || return 1
-
-_ai_generation_queue_enter() {
-	local label="${1:-AI}" started finished rc lock_dir owner_label="" holder_category wait_sec
-	started=$(date +%s)
-	_ai_generation_queue_enter_base "$label"
-	rc=$?
-	[ "$rc" -eq "${AI_QUEUE_GIVEUP_RC:-92}" ] || return "$rc"
-
-	finished=$(date +%s)
-	wait_sec=$(_ai_queue_observability_wait_sec "$started" "$finished")
-	holder_category="${AI_GENERATION_QUEUE_LAST_GIVEUP_HOLDER_CATEGORY:-}"
-	if [ -n "$holder_category" ]; then
-		holder_category=$(_ai_queue_observability_holder_category "$holder_category")
-	else
-		lock_dir=$(_ai_generation_queue_lock_dir "$label")
-		if [ -r "$lock_dir/owner" ]; then
-			owner_label=$(sed -n 's/^label=//p' "$lock_dir/owner" 2>/dev/null | head -n 1)
+_docich_delegation_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _docich_delegation_script_dir=""
+if [ -n "$_docich_delegation_script_dir" ]; then
+	_docich_delegation_local_root=$(cd -P "$_docich_delegation_script_dir/.." 2>/dev/null && pwd -P) || _docich_delegation_local_root=""
+else
+	_docich_delegation_local_root=""
+fi
+_docich_delegation_local_file="$_docich_delegation_script_dir/ai_queue_observability.sh"
+_docich_delegation_target=""
+_docich_delegation_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_docich_delegation_root=""
+_docich_delegation_candidate=""
+_docich_delegation_resolved=""
+_docich_delegation_root_prefix=""
+_docich_delegation_local_resolved=""
+_docich_delegation_identity=""
+_docich_delegation_local_identity=""
+if [ -n "$_docich_delegation_root_raw" ] && [ -n "$_docich_delegation_local_root" ]; then
+	_docich_delegation_root=$(cd -P "$_docich_delegation_root_raw" 2>/dev/null && pwd -P) || _docich_delegation_root=""
+	if [ -n "$_docich_delegation_root" ]; then
+		_docich_delegation_candidate="$_docich_delegation_root/lib/ai_queue_observability.sh"
+		_docich_delegation_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_candidate") || _docich_delegation_resolved=""
+		_docich_delegation_root_prefix="${_docich_delegation_root%/}/"
+		case "$_docich_delegation_resolved" in
+		"$_docich_delegation_root_prefix"*) ;;
+		*) _docich_delegation_resolved="" ;;
+		esac
+		_docich_delegation_local_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_local_file") || _docich_delegation_local_resolved=""
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ]; then
+			_docich_delegation_identity=$(_docich_delegation_file_identity "$_docich_delegation_resolved") || _docich_delegation_identity=""
 		fi
-		holder_category=$(_ai_queue_observability_holder_category "$owner_label")
+		if [ -n "$_docich_delegation_local_resolved" ] && [ -f "$_docich_delegation_local_resolved" ]; then
+			_docich_delegation_local_identity=$(_docich_delegation_file_identity "$_docich_delegation_local_resolved") || _docich_delegation_local_identity=""
+		fi
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ] && [ -r "$_docich_delegation_resolved" ] \
+			&& [ "$_docich_delegation_resolved" != "$_docich_delegation_local_resolved" ] \
+			&& [ -n "$_docich_delegation_identity" ] && [ -n "$_docich_delegation_local_identity" ] \
+			&& [ "$_docich_delegation_identity" != "$_docich_delegation_local_identity" ]; then
+			_docich_delegation_target="$_docich_delegation_resolved"
+		fi
 	fi
-	AI_GENERATION_QUEUE_LAST_GIVEUP_HOLDER_CATEGORY=""
+fi
+if [ -n "$_docich_delegation_target" ]; then
+	export SOREN_ROOT="${SOREN_ROOT:-$_docich_delegation_local_root}"
+	export DOCICH_ROOT="$_docich_delegation_root"
+	if . "$_docich_delegation_target"; then
+		_docich_delegation_source_rc=0
+	else
+		_docich_delegation_source_rc=$?
+	fi
+	_docich_delegation_finish="unset _docich_delegation_finish; return $_docich_delegation_source_rc 2>/dev/null || exit $_docich_delegation_source_rc"
+	_docich_delegation_after_source() {
+		unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target _docich_delegation_source_rc
+		unset -f _docich_delegation_resolve_path _docich_delegation_file_identity _docich_delegation_after_source 2>/dev/null || true
+	}
+	_docich_delegation_after_source
+	eval "$_docich_delegation_finish"
+fi
+unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target
+unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
 
-	# Use a constant component label and fixed error grammar so this record can be
-	# safely summarized without exposing the private owner label.
-	if declare -F _ai_stats_record >/dev/null 2>&1; then
-		_ai_stats_record "queue_giveup_detail" "QUEUE_GIVEUP" "" "$rc" "" \
-			"wait=${wait_sec};holder=${holder_category}"
-	fi
-	return "$rc"
-}
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する（source 時は return 1、実行時は exit 78）。
+echo "lib/ai_queue_observability.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+return 1 2>/dev/null || exit 78
