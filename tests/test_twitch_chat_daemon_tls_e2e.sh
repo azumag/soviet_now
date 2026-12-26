@@ -15,6 +15,7 @@
 #   6) 複数コメントの受信順序がraw.logに保持される
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export DOCICH_ROOT="$ROOT/tests/fixtures/docich"
 MOCK_SERVER="$ROOT/tests/fixtures/twitch_tls_mock_server.py"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/twitch_tls_e2e_test.XXXXXX")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -23,7 +24,7 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 ng() { fail=$((fail+1)); echo "FAIL: $*"; }
 
-CHANNEL="azumagbanjo"
+CHANNEL="dociai"
 BROADCASTER_ID="999000"
 
 # --- 証明書生成ヘルパー ---
@@ -103,9 +104,9 @@ CERT1="$WORK/cert_good"
 gen_cert "irc.chat.twitch.tv" "$CERT1"
 cat > "$S1/script.txt" <<'EOF'
 :tmi.twitch.tv 001 justinfan :Welcome
-@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #azumagbanjo
-@display-name=Viewer1;id=msg-101;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #azumagbanjo :こんにちは、今日も配信たのしみ
-@badges=broadcaster/1;display-name=Broadcaster;id=msg-102;user-id=555 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #azumagbanjo :!音声修復
+@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #dociai
+@display-name=Viewer1;id=msg-101;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #dociai :こんにちは、今日も配信たのしみ
+@badges=broadcaster/1;display-name=Broadcaster;id=msg-102;user-id=555 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #dociai :!音声修復
 EOF
 PORT1=$(start_mock_server "$CERT1/cert.pem" "$CERT1/key.pem" "$S1/script.txt" "$WORK/ready1")
 : > "$WORK/spy1.log"
@@ -124,7 +125,7 @@ RAW1="$S1/.twitch_chat/raw.log"
 SPY_LOG="$WORK/spy1.log"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SPY_LOG" ] && break; sleep 0.2; done
 [ "$(spy_count repair_wave_link.sh)" -eq 1 ] && ok || ng "scenario1: role-gated command (audio_repair) must fire once transport is authenticated, count=$(spy_count repair_wave_link.sh)"
-grep -q "confirmed:channel=azumagbanjo room-id=999000" "$S1/.twitch_chat/transport_identity.log" 2>/dev/null && ok || ng "scenario1: transport_identity.log must record the confirmation"
+grep -q "confirmed:channel=dociai room-id=999000" "$S1/.twitch_chat/transport_identity.log" 2>/dev/null && ok || ng "scenario1: transport_identity.log must record the confirmation"
 
 # =====================================================================
 # シナリオ2: 証明書は正しい形式だが、クライアントがそのCAを信頼していない
@@ -191,9 +192,9 @@ S4="$WORK/s4"
 setup_daemon_copy "$S4"
 cat > "$S4/script.txt" <<'EOF'
 :tmi.twitch.tv 001 justinfan :Welcome
-@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #azumagbanjo
-@badges=broadcaster/1;display-name=Broadcaster;id=msg-201;user-id=555 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #azumagbanjo :!音声修復
-@display-name=Viewer1;id=msg-202;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #azumagbanjo :通常コメントも流れない
+@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #dociai
+@badges=broadcaster/1;display-name=Broadcaster;id=msg-201;user-id=555 :broadcaster!broadcaster@broadcaster.tmi.twitch.tv PRIVMSG #dociai :!音声修復
+@display-name=Viewer1;id=msg-202;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #dociai :通常コメントも流れない
 EOF
 PORT4=$(start_mock_server "$CERT1/cert.pem" "$CERT1/key.pem" "$S4/script.txt" "$WORK/ready4")
 : > "$WORK/spy4.log"
@@ -221,8 +222,8 @@ S5="$WORK/s5"
 setup_daemon_copy "$S5"
 cat > "$S5/script_a.txt" <<'EOF'
 :tmi.twitch.tv 001 justinfan :Welcome
-@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #azumagbanjo
-@display-name=ClipViewer;id=dup-msg-1;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #azumagbanjo :!clip
+@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #dociai
+@display-name=ClipViewer;id=dup-msg-1;user-id=5005 :clipviewer!clipviewer@clipviewer.tmi.twitch.tv PRIVMSG #dociai :!clip
 EOF
 cp "$S5/script_a.txt" "$S5/script_b.txt"
 PORT5A=$(start_mock_server "$CERT1/cert.pem" "$CERT1/key.pem" "$S5/script_a.txt" "$WORK/ready5a")
@@ -264,10 +265,10 @@ S6="$WORK/s6"
 setup_daemon_copy "$S6"
 cat > "$S6/script.txt" <<'EOF'
 :tmi.twitch.tv 001 justinfan :Welcome
-@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #azumagbanjo
-@display-name=Viewer1;id=seq-1;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #azumagbanjo :SEQMARK-1
-@display-name=Viewer2;id=seq-2;user-id=1002 :viewer2!viewer2@viewer2.tmi.twitch.tv PRIVMSG #azumagbanjo :SEQMARK-2
-@display-name=Viewer3;id=seq-3;user-id=1003 :viewer3!viewer3@viewer3.tmi.twitch.tv PRIVMSG #azumagbanjo :SEQMARK-3
+@emote-only=0;room-id=999000;subs-only=0 :tmi.twitch.tv ROOMSTATE #dociai
+@display-name=Viewer1;id=seq-1;user-id=1001 :viewer1!viewer1@viewer1.tmi.twitch.tv PRIVMSG #dociai :SEQMARK-1
+@display-name=Viewer2;id=seq-2;user-id=1002 :viewer2!viewer2@viewer2.tmi.twitch.tv PRIVMSG #dociai :SEQMARK-2
+@display-name=Viewer3;id=seq-3;user-id=1003 :viewer3!viewer3@viewer3.tmi.twitch.tv PRIVMSG #dociai :SEQMARK-3
 EOF
 PORT6=$(start_mock_server "$CERT1/cert.pem" "$CERT1/key.pem" "$S6/script.txt" "$WORK/ready6")
 : > "$WORK/spy6.log"
