@@ -5,6 +5,8 @@ on:
       - 'show_status.sh'
       - 'lib/status_ai_output_filter.pl'
       - 'tests/test_cpu_idle_paths.py'
+      - 'tests/test_status_ai_output_filter_delegation.py'
+      - 'tests/fixtures/docich/lib/status_ai_output_filter.pl'
       - 'lib/direct_soak.py'
       - 'tests/test_stream_backend_status.py'
       - 'tests/test_direct_soak.py'
@@ -50,6 +52,8 @@ on:
       - 'show_status.sh'
       - 'lib/status_ai_output_filter.pl'
       - 'tests/test_cpu_idle_paths.py'
+      - 'tests/test_status_ai_output_filter_delegation.py'
+      - 'tests/fixtures/docich/lib/status_ai_output_filter.pl'
       - 'lib/direct_soak.py'
       - 'tests/test_stream_backend_status.py'
       - 'tests/test_direct_soak.py'
@@ -131,7 +135,7 @@ jobs:
           tests.test_viewer_chat_cache_delegation
           tests.test_event_overlay_renderer tests.test_show_status_builtin_read tests.test_status_snapshot
           tests.test_escape_mechanisms
-      - run: python3 -m unittest tests.test_cpu_idle_paths
+      - run: python3 -m unittest tests.test_cpu_idle_paths tests.test_status_ai_output_filter_delegation
       - run: perl -c lib/status_ai_output_filter.pl
       - run: python3 -m py_compile status_dashboard.py generate_event_overlay.py lib/viewer_chat_cache.py lib/status_snapshot.py lib/soren_overlay_render.py lib/overlay_dashboard_cards.py
       # zsh -n / bash -n は第2引数以降を $1.. として扱い構文検査しないので、
