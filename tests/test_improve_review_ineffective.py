@@ -37,7 +37,13 @@ class ReviewIneffectiveTests(unittest.TestCase):
         self.assertFalse(self.rejects(FAIL, "string_only", "true"))
         self.assertTrue(self.rejects(FAIL, "shadow_diff", "true"))
 
-    def run_stage3(self, *, verdict_error=FAIL, corrected_rc=2, mutate=True):
+    def test_failure_code_is_recorded_as_is(self):
+        script = 'source "$1/strategy/improve_failure.sh"; _improve_failure_normalize_code review_ineffective_change'
+        out = subprocess.run(["bash", "-c", script, "bash", str(ROOT)],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+        self.assertEqual(out.strip(), "review_ineffective_change")
+
+    def run_stage3(self, *, verdict_error=FAIL, corrected_rc=2, mutate=True, review_rc=0):
         """eloop_improve.sh の Stage 3 後半をそのまま切り出し、周辺だけ差し替えて動かす。"""
         source = (ROOT / "eloop_improve.sh").read_text(encoding="utf-8")
         start = source.index('\t\t_review_ineffective_reason=""\n')
@@ -69,6 +75,7 @@ class ReviewIneffectiveTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-c", script, "bash", str(ROOT), td], capture_output=True, text=True, timeout=20,
                 env={"PATH": "/usr/local/bin:/usr/bin:/bin", "CORRECTED_RC": str(corrected_rc),
+                     "_review_rc": str(review_rc),
                      "VERDICT_ERROR": verdict_error})
             self.assertEqual(result.returncode, 0, result.stderr)
             log = tmp / "change_log"
@@ -87,6 +94,8 @@ class ReviewIneffectiveTests(unittest.TestCase):
             ("pass", {"verdict_error": ""}),
             ("fail_without_correction", {"mutate": False}),
             ("correction_could_not_be_evaluated", {"corrected_rc": 3}),
+            # 中断したレビューは、この後の _review_rc 判定が別の失敗コードで止める
+            ("rate_limited_review", {"review_rc": 79}),
             ("missing_verdict_is_repaired", {"verdict_error": "review verdict missing: x"}),
         ):
             with self.subTest(name):

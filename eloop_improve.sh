@@ -4465,7 +4465,8 @@ ${helpers_diff}"
 						_improve_note "Stage3: review verdict repair failed but apply continues after runtime smoke: ${VALIDATE_ERROR:0:160}"
 					fi
 				fi
-			elif _review_rejects_ineffective_candidate "${VALIDATE_ERROR:-}" "$_review_ineffective_reason" "${helper_changed:-false}"; then
+			elif [ "${_review_rc:-0}" -ne 79 ] && [ "${_review_rc:-0}" -ne 80 ] && [ "${_review_rc:-0}" -ne 81 ] &&
+				_review_rejects_ineffective_candidate "${VALIDATE_ERROR:-}" "$_review_ineffective_reason" "${helper_changed:-false}"; then
 				# 2026-12-26: 申告外の係数変更を同梱した候補が、レビュー FAIL のまま A/B に入った。
 				log "[IMPROVE] Stage 3 レビュー判定: FAIL、問題箇所を除くと手が変わらない ($_review_ineffective_reason) → A/B へ進めない"
 				_improve_note "Stage3: review FAIL and corrected candidate is ineffective ($_review_ineffective_reason) → do not apply"
