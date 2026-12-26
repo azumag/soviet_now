@@ -315,7 +315,13 @@ rm -rf "$TEST_ROOT/tmp/logs"
 	"$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1 )
 check_private_mode() { # $1=path $2=label
 	local mode
-	mode="$(stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || echo absent)"
+	if mode="$(stat -c '%a' "$1" 2>/dev/null)"; then
+		:
+	elif mode="$(stat -f '%Lp' "$1" 2>/dev/null)"; then
+		:
+	else
+		mode=absent
+	fi
 	if [ "$mode" != absent ] && [ "$(( 8#$mode & 8#22 ))" -eq 0 ]; then
 		ok "$2 has no group/other write bits ($mode)"
 	else
