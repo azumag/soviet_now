@@ -1,91 +1,56 @@
 #!/usr/bin/env python3
-"""Expose OpenCode's hidden retry to the caller without forwarding debug logs.
+"""OpenCode rate limit guard の委譲入口。
 
-The CLI can sleep until tomorrow after a 429 while emitting no normal stderr.
-Run it with --print-logs, detect only error records, and stop its owned process
- group. Model stdout is never inspected as a control signal.
+実装の正本は docich の lib/opencode_rate_limit_guard.py（ADR 0006）。
+既存のOpenCode/probe呼び出し互換のため、このパスはfail-closedの
+委譲shimとして残す。
 """
+from __future__ import annotations
+
+import importlib.util
 import os
-import re
-import selectors
-import signal
-import subprocess
+from pathlib import Path
 import sys
-import time
-
-RATE_LIMIT = re.compile(r'\b429\b|rate[ _-]*limit|too many requests|FreeUsageLimitError|free usage exceeded', re.I)
 
 
-def run(timeout, command):
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=None,
-                               stderr=subprocess.PIPE, start_new_session=True)
-    selector = selectors.DefaultSelector()
-    selector.register(process.stderr, selectors.EVENT_READ)
-    pending = b''
-    deadline = time.monotonic() + timeout
-    interrupted = [False]
-    previous = {}
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        previous[sig] = signal.signal(sig, lambda *_: interrupted.__setitem__(0, True))
-
-    def line_received(raw):
-        line = raw.decode('utf-8', errors='replace')
-        if ('level=ERROR' in line or 'level=error' in line or line.lstrip().startswith('Error:')) and RATE_LIMIT.search(line):
-            print('OpenCode upstream rate limit (429); stopped internal retry', file=sys.stderr)
-            return True
-        # Structured debug records may include prompts or credentials: never forward.
-        if not re.search(r'\b(?:level|service|timestamp)=', line):
-            sys.stderr.write(line)
-        return False
-
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
     try:
-        while selector.get_map():
-            if interrupted[0]:
-                return 143
-            if time.monotonic() >= deadline:
-                return 124
-            for key, _ in selector.select(min(0.1, max(0, deadline-time.monotonic()))):
-                chunk = os.read(key.fileobj.fileno(), 65536)
-                if not chunk:
-                    if pending and line_received(pending):
-                        return 79
-                    selector.unregister(key.fileobj)
-                    break
-                pending += chunk
-                while b'\n' in pending:
-                    line, pending = pending.split(b'\n', 1)
-                    if line_received(line + b'\n'):
-                        return 79
-                # Bound malformed log lines. Discard oversized records, not stdout.
-                if len(pending) > 262144:
-                    pending = b''
-        while process.poll() is None:
-            if interrupted[0]:
-                return 143
-            if time.monotonic() >= deadline:
-                return 124
-            time.sleep(0.05)
-        return process.returncode if process.returncode >= 0 else 128-process.returncode
-    finally:
-        selector.close()
-        # Also stop grandchildren after the CLI exits or closes its stderr.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
-        process.stderr.close()
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
 
 
-if __name__ == '__main__':
-    sys.exit(run(float(sys.argv[1]), sys.argv[2:]))
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
+    )
+
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
+
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/opencode_rate_limit_guard.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)
