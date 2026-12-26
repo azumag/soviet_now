@@ -1,49 +1,83 @@
-#!/usr/bin/env bash
-# Shell boundary for non-shell AI callers (for example soren91/text_ai.mjs).
-# stdout is reserved for the opaque queue token; diagnostics stay on stderr.
-# The caller should set AI_GENERATION_QUEUE_OWNER_PID while it holds the token.
-set -u
+#!/bin/bash
+# lib/ai_generation_queue_cli.sh - non-shell AI caller向けqueue CLIの委譲入口。
+#
+# 実装の正本は docich の lib/ai_generation_queue_cli.sh（ADR 0006）。このパスは
+# soren91/text_ai.mjs と probe_free_slot.sh の実行互換のため残すfail-closed shimであり、
+# queue laneやtokenの契約本体はここへ残さない。
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ELOOP_LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-export ELOOP_LIB_DIR
+_docich_delegation_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
+}
 
-cd "$ELOOP_LIB_DIR" || exit 1
-if [ -f "$ELOOP_LIB_DIR/core/helpers.sh" ]; then
-	# shellcheck disable=SC1091
-	source "$ELOOP_LIB_DIR/core/helpers.sh"
+_docich_delegation_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
+}
+
+_docich_delegation_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _docich_delegation_script_dir=""
+if [ -n "$_docich_delegation_script_dir" ]; then
+	_docich_delegation_local_root=$(cd -P "$_docich_delegation_script_dir/.." 2>/dev/null && pwd -P) || _docich_delegation_local_root=""
+else
+	_docich_delegation_local_root=""
 fi
-# shellcheck disable=SC1091
-source "$ELOOP_LIB_DIR/lib/ai_generate.sh"
-
-lane="${2:-}"
-case "$lane" in
-comment) queue_label="COMMENT:node" ;;
-radio) queue_label="RADIO:node" ;;
-improve) queue_label="IMPROVE:node" ;;
-*)
-	printf 'unknown queue lane: %s\n' "$lane" >&2
-	exit 2
-	;;
-esac
-
-case "${1:-}" in
-acquire)
-	if [ "${AI_GENERATION_QUEUE_ENABLED:-1}" != "1" ]; then
-		exit 0
+_docich_delegation_local_file="$_docich_delegation_script_dir/ai_generation_queue_cli.sh"
+_docich_delegation_target=""
+_docich_delegation_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_docich_delegation_root=""
+_docich_delegation_candidate=""
+_docich_delegation_resolved=""
+_docich_delegation_root_prefix=""
+_docich_delegation_local_resolved=""
+_docich_delegation_identity=""
+_docich_delegation_local_identity=""
+if [ -n "$_docich_delegation_root_raw" ] && [ -n "$_docich_delegation_local_root" ]; then
+	_docich_delegation_root=$(cd -P "$_docich_delegation_root_raw" 2>/dev/null && pwd -P) || _docich_delegation_root=""
+	if [ -n "$_docich_delegation_root" ]; then
+		_docich_delegation_candidate="$_docich_delegation_root/lib/ai_generation_queue_cli.sh"
+		_docich_delegation_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_candidate") || _docich_delegation_resolved=""
+		_docich_delegation_root_prefix="${_docich_delegation_root%/}/"
+		case "$_docich_delegation_resolved" in
+		"$_docich_delegation_root_prefix"*) ;;
+		*) _docich_delegation_resolved="" ;;
+		esac
+		_docich_delegation_local_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_local_file") || _docich_delegation_local_resolved=""
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ]; then
+			_docich_delegation_identity=$(_docich_delegation_file_identity "$_docich_delegation_resolved") || _docich_delegation_identity=""
+		fi
+		if [ -n "$_docich_delegation_local_resolved" ] && [ -f "$_docich_delegation_local_resolved" ]; then
+			_docich_delegation_local_identity=$(_docich_delegation_file_identity "$_docich_delegation_local_resolved") || _docich_delegation_local_identity=""
+		fi
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ] && [ -r "$_docich_delegation_resolved" ] \
+			&& [ "$_docich_delegation_resolved" != "$_docich_delegation_local_resolved" ] \
+			&& [ -n "$_docich_delegation_identity" ] && [ -n "$_docich_delegation_local_identity" ] \
+			&& [ "$_docich_delegation_identity" != "$_docich_delegation_local_identity" ]; then
+			_docich_delegation_target="$_docich_delegation_resolved"
+		fi
 	fi
-	_ai_generation_queue_enter "$queue_label"
-	rc=$?
-	[ "$rc" -eq 0 ] || exit "$rc"
-	printf '%s\n' "${AI_GENERATION_QUEUE_LAST_TOKEN:-}"
-	;;
-release)
-	token="${3:-}"
-	[ -n "$token" ] || exit 0
-	_ai_generation_queue_leave "$token" "$queue_label"
-	;;
-*)
-	printf 'usage: %s acquire|release comment|radio|improve [token]\n' "$0" >&2
-	exit 2
-	;;
-esac
+fi
+if [ -n "$_docich_delegation_target" ]; then
+	# The pre-migration CLI always used the checkout containing this script as
+	# its runtime root.  Keep that exact contract even when the caller already
+	# has ELOOP_LIB_DIR set; the canonical implementation intentionally honors
+	# the exported value so this shim can pin it here.
+	export ELOOP_LIB_DIR="$_docich_delegation_local_root"
+	export DOCICH_ROOT="$_docich_delegation_root"
+	exec bash "$_docich_delegation_target" "$@"
+fi
+
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する。
+echo "lib/ai_generation_queue_cli.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+exit 78
