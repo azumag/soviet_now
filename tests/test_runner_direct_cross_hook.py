@@ -45,6 +45,12 @@ class RunnerDirectCrossHookTests(unittest.TestCase):
         # safety valve covered by making the selected merge result safe; a
         # successful merge then really is enough to leave the deadline.
         direct[0]["merge_result_crosses_deadline"] = False
+        # docich#7420 (turn57): enforcement は壁くさび天井を持つレーンの merge
+        # 格付けを信用しない (楔形のピースは merge 接触へ届く前に静止するため)。
+        # turn141 の壁クランプレーンは wall_hang 天井を持つので、宣言フックの
+        # keep 契約を固定するこのテストでは天井を外した非楔レーンとして扱う。
+        # 天井ありで保持されないことは次のテスト群の override 側で担保される。
+        direct[0]["wall_hang_top_y"] = None
         mod = types.SimpleNamespace(DEADLINE_ALLOW_DIRECT_CROSS=True)
         d = {"x": float(direct[0]["x"]), "reason": "DEADLINE_GUARD_DIRECT_MERGE_CROSSING"}
         out = sr.enforce_deadline_safety(dict(d), an, gs, mod)
