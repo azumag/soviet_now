@@ -20,7 +20,7 @@ soren_background_priority
 '''
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / 'result'
-            result = subprocess.run(['bash', '-c', code, 'test', str(ROOT), platform, configured], env={**os.environ, 'CURRENT_NICE':current, 'POLICY_RESULT':str(target)}, capture_output=True, text=True)
+            result = subprocess.run(['bash', '-c', code, 'test', str(ROOT), platform, configured], env={**os.environ, 'CURRENT_NICE':current, 'POLICY_RESULT':str(target), 'DOCICH_ROOT':str(ROOT / 'tests' / 'fixtures' / 'docich')}, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return target.read_text() if target.exists() else ''
 
@@ -44,7 +44,7 @@ soren_background_priority
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux priority integration')
     def test_child_inherits_actual_priority(self):
         code = 'source "$1/lib/background_priority.sh"; soren_background_priority; python3 -c "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"'
-        p = subprocess.run(['bash', '-c', code, 'test', str(ROOT)], env={**os.environ,'SOREN_BACKGROUND_NICE':'10'}, capture_output=True, text=True)
+        p = subprocess.run(['bash', '-c', code, 'test', str(ROOT)], env={**os.environ,'SOREN_BACKGROUND_NICE':'10','DOCICH_ROOT':str(ROOT / 'tests' / 'fixtures' / 'docich')}, capture_output=True, text=True)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertGreaterEqual(int(p.stdout.strip()),10)
 
