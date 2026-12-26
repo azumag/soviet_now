@@ -26,6 +26,7 @@ printf '<%s>' "$@" >>"$OVERLAY_DELEGATION_MARKER"
 printf '\n' >>"$OVERLAY_DELEGATION_MARKER"
 TARGET
 
+expected_docich_root=$(cd -P "$TMP/docich" && pwd -P)
 out=$(
 	export DOCICH_ROOT="$TMP/docich"
 	export OVERLAY_DELEGATION_MARKER="$TMP/marker"
@@ -34,7 +35,7 @@ out=$(
 )
 check 'printf "%s" "$out" | grep -q "rc=0"' 'validated canonical command exits successfully'
 check 'printf "%s" "$out" | grep -q "soren=$ROOT"' 'shim passes the Soviet runtime root'
-check 'printf "%s" "$out" | grep -q "docich=$TMP/docich"' 'shim passes the validated docich root'
+check 'printf "%s" "$out" | grep -q "docich=$expected_docich_root"' 'shim passes the validated docich root'
 check 'printf "%s" "$out" | grep -q "args=<worker><title with spaces><body><warn>"' 'shim preserves command arguments'
 
 out=$(
