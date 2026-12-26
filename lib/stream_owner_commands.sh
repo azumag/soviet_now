@@ -1,31 +1,91 @@
-# shellcheck shell=bash disable=SC2034
-# Default stop/run commands and operator pause marker of the encoder, by owner
-# (docich ADR 0007). Sourced by workers/stream_noon_audit.sh.
+#!/bin/bash
+# lib/stream_owner_commands.sh - stream ownership command contractの委譲入口。
 #
-#   docich  docich-stream.service; the legacy soren runner is retired and fail-closed.
-#           docich-stream.service restarts itself (Restart=always), so there is
-#           deliberately no "start it ourselves" fallback and the pause marker is
-#           the docich one (tmp/state/docich_stream.paused)
-#
-# stream_owner_defaults <owner> <soren_root> [<docich_root>] sets
-# STREAM_OWNER_STOP_CMD / STREAM_OWNER_RUN_CMD / STREAM_OWNER_PAUSE_MARKER and
-# returns 1 for any other value. The comparison is exact (no trimming), like
-# start_all.sh and docich.stream_supervisor.
-stream_owner_defaults() {
-	local owner="${1-docich}" root="${2:-.}" docich_root="${3:-/home/ubuntu/docich}"
-	case "$owner" in
-	docich)
-		STREAM_OWNER_STOP_CMD="env PYTHONPATH=${docich_root}/src python3 -m docich.stream_supervisor --root ${root} stop"
-		STREAM_OWNER_RUN_CMD='true'
-		STREAM_OWNER_PAUSE_MARKER='tmp/state/docich_stream.paused'
-		;;
-	soren)
-		# The legacy runner was removed in ADR 0007 stage F.  Keep the old
-		# value explicit and fail closed rather than silently starting anything.
-		return 1
-		;;
-	*)
-		return 1
-		;;
-	esac
+# 実装の正本は docich の lib/stream_owner_commands.sh（ADR 0006）。このパスは
+# stream_noon_audit互換のため残すfail-closed shimであり、owner契約はここへ残さない。
+
+_docich_delegation_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
 }
+
+_docich_delegation_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
+}
+
+_docich_delegation_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _docich_delegation_script_dir=""
+if [ -n "$_docich_delegation_script_dir" ]; then
+	_docich_delegation_local_root=$(cd -P "$_docich_delegation_script_dir/.." 2>/dev/null && pwd -P) || _docich_delegation_local_root=""
+else
+	_docich_delegation_local_root=""
+fi
+_docich_delegation_local_file="$_docich_delegation_script_dir/stream_owner_commands.sh"
+_docich_delegation_target=""
+_docich_delegation_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_docich_delegation_root=""
+_docich_delegation_candidate=""
+_docich_delegation_resolved=""
+_docich_delegation_root_prefix=""
+_docich_delegation_local_resolved=""
+_docich_delegation_identity=""
+_docich_delegation_local_identity=""
+if [ -n "$_docich_delegation_root_raw" ] && [ -n "$_docich_delegation_local_root" ]; then
+	_docich_delegation_root=$(cd -P "$_docich_delegation_root_raw" 2>/dev/null && pwd -P) || _docich_delegation_root=""
+	if [ -n "$_docich_delegation_root" ]; then
+		_docich_delegation_candidate="$_docich_delegation_root/lib/stream_owner_commands.sh"
+		_docich_delegation_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_candidate") || _docich_delegation_resolved=""
+		_docich_delegation_root_prefix="${_docich_delegation_root%/}/"
+		case "$_docich_delegation_resolved" in
+		"$_docich_delegation_root_prefix"*) ;;
+		*) _docich_delegation_resolved="" ;;
+		esac
+		_docich_delegation_local_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_local_file") || _docich_delegation_local_resolved=""
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ]; then
+			_docich_delegation_identity=$(_docich_delegation_file_identity "$_docich_delegation_resolved") || _docich_delegation_identity=""
+		fi
+		if [ -n "$_docich_delegation_local_resolved" ] && [ -f "$_docich_delegation_local_resolved" ]; then
+			_docich_delegation_local_identity=$(_docich_delegation_file_identity "$_docich_delegation_local_resolved") || _docich_delegation_local_identity=""
+		fi
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ] && [ -r "$_docich_delegation_resolved" ] \
+			&& [ "$_docich_delegation_resolved" != "$_docich_delegation_local_resolved" ] \
+			&& [ -n "$_docich_delegation_identity" ] && [ -n "$_docich_delegation_local_identity" ] \
+			&& [ "$_docich_delegation_identity" != "$_docich_delegation_local_identity" ]; then
+			_docich_delegation_target="$_docich_delegation_resolved"
+		fi
+	fi
+fi
+if [ -n "$_docich_delegation_target" ]; then
+	export SOREN_ROOT="${SOREN_ROOT:-$_docich_delegation_local_root}"
+	export DOCICH_ROOT="$_docich_delegation_root"
+	if . "$_docich_delegation_target"; then
+		_docich_delegation_source_rc=0
+	else
+		_docich_delegation_source_rc=$?
+	fi
+	_docich_delegation_finish="unset _docich_delegation_finish; return $_docich_delegation_source_rc 2>/dev/null || exit $_docich_delegation_source_rc"
+	_docich_delegation_after_source() {
+		unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target _docich_delegation_source_rc
+		unset -f _docich_delegation_resolve_path _docich_delegation_file_identity _docich_delegation_after_source 2>/dev/null || true
+	}
+	_docich_delegation_after_source
+	eval "$_docich_delegation_finish"
+fi
+unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target
+unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
+
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する（source 時は return 1、実行時は exit 78）。
+echo "lib/stream_owner_commands.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+return 1 2>/dev/null || exit 78
