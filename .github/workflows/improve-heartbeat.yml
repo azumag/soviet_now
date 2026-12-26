@@ -1,10 +1,10 @@
 name: Improve heartbeat lifecycle
 on:
   pull_request:
-    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
+    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'workers/goal_worker.sh', 'workers/deadline_monitor.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
   push:
     branches: [main]
-    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
+    paths: ['improve_daemon.sh', 'workers/kick_worker.sh', 'workers/youtube_worker.sh', 'workers/poll_worker.sh', 'workers/prediction_worker.sh', 'workers/stream_noon_audit.sh', 'soviet_watchdog.sh', 'workers/goal_worker.sh', 'workers/deadline_monitor.sh', 'tests/test_improve_heartbeat.py', '.github/workflows/improve-heartbeat.yml']
 permissions:
   contents: read
 jobs:
