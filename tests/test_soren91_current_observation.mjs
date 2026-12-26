@@ -386,6 +386,154 @@ for (const target of ['input queue', 'returned stabilized queue']) {
   }));
 }
 
+const typedBoardPiece = (type, x, y, r, extra = {}) => ({
+  type, x, y, r, measuredRadius: r, confidence: 0.82,
+  typeEvidence: 'radius-only', typeConfidence: 0.82, ...extra,
+});
+const untypedBoardPiece = (x, y, r, extra = {}) => ({
+  type: 0, x, y, r, measuredRadius: r, confidence: 0.45,
+  typeEvidence: 'untyped-silhouette', typeConfidence: 0, ...extra,
+});
+
+test('a high-type piece identity survives a temporary untyped silhouette', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(12, 0, -3, 1.04);
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const result = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [untypedBoardPiece(0.04, -3.01, 1.02)],
+  }), cal, 4000);
+  assert.equal(result.pieces[0].type, 12);
+  assert.equal(result.pieces[0].typeEvidence, 'temporal-piece');
+  assert.equal(result.pieces[0].typeConfidence, 0.66);
+  assert.equal(result.perception.temporalPieceTypes, 1);
+}));
+
+test('temporal high-type identity overrides a shrinking radius-only downgrade', () => withRemoteCadence(() => {
+  const cal = calibration();
+  // Distilled from retained game 51 turns 13-14: the same large Russia-shaped
+  // piece was measured at type15 and then reclassified as type13 while its
+  // irregular silhouette rotated/shrank. The type itself cannot decrease.
+  const typed = typedBoardPiece(15, -2.26, -2.6, 1.517, { r: 1.6, typeConfidence: 0.75 });
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const downgraded = typedBoardPiece(13, -2.63, -2.41, 1.161, {
+    r: 1.207, typeConfidence: 0.77,
+  });
+  const result = gateObservation(observation([1, 1, 1], 0, { pieces: [downgraded] }), cal, 4000);
+  assert.equal(result.pieces[0].type, 15);
+  assert.equal(result.pieces[0].typeEvidence, 'temporal-piece');
+}));
+
+test('a larger radius-only type may be a merge successor and is not demoted', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(11, 0, -3, 0.96, { r: 0.982 });
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const successor = typedBoardPiece(12, 0.02, -3, 0.97, {
+    r: 1.068, typeConfidence: 0.78,
+  });
+  const result = gateObservation(observation([1, 1, 1], 0, { pieces: [successor] }), cal, 4000);
+  assert.equal(result.pieces[0].type, 12);
+  assert.equal(result.pieces[0].typeEvidence, 'radius-only');
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('a confident direct flag template is not overwritten by temporal identity', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(12, 0, -3, 1.04);
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const direct = typedBoardPiece(11, 0.02, -3, 1.0, {
+    r: 0.982, typeEvidence: 'flag-template', typeConfidence: 0.8,
+  });
+  const result = gateObservation(observation([1, 1, 1], 0, { pieces: [direct] }), cal, 4000);
+  assert.equal(result.pieces[0].type, 11);
+  assert.equal(result.pieces[0].typeEvidence, 'flag-template');
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+for (const [label, pieces] of [
+  ['merge-like radius growth', [untypedBoardPiece(0.02, -3, 1.08)]],
+  ['a distant silhouette', [untypedBoardPiece(1.2, -3, 1.0)]],
+]) {
+  test(`temporal identity does not cross ${label}`, () => withRemoteCadence(() => {
+    const cal = calibration();
+    const typed = typedBoardPiece(11, 0, -3, 0.96, { r: 0.982 });
+    gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+    const result = gateObservation(observation([1, 1, 1], 0, { pieces }), cal, 4000);
+    assert.equal(result.pieces[0].type, 0);
+    assert.equal(result.pieces[0].typeEvidence, 'untyped-silhouette');
+    assert.equal(result.perception.temporalPieceTypes, 0);
+  }));
+}
+
+test('a nearby same-type partner suppresses temporal identity across a possible merge', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(12, 0, -3, 1.04);
+  const partner = typedBoardPiece(12, 2.35, -3, 1.04);
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed, partner] }), cal, 1000);
+  const result = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [untypedBoardPiece(0.03, -3, 1.02), partner],
+  }), cal, 4000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('a same-type piece just dropped suppresses parent identity across a possible merge', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(12, 0, -3, 1.04);
+  gateObservation(observation([12, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  assert.equal(gateObservation(observation([12, 1, 1], 0, { pieces: [typed] }), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  const result = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [untypedBoardPiece(0.03, -3, 1.02)],
+  }), cal, 6000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('temporal piece identity has an explicit kill switch', () => withRemoteCadence(() => {
+  const saved = process.env.SOREN91_TEMPORAL_PIECE_TYPES;
+  process.env.SOREN91_TEMPORAL_PIECE_TYPES = '0';
+  try {
+    const cal = calibration();
+    const typed = typedBoardPiece(12, 0, -3, 1.04);
+    gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+    const result = gateObservation(observation([1, 1, 1], 0, {
+      pieces: [untypedBoardPiece(0.04, -3.01, 1.02)],
+    }), cal, 4000);
+    assert.equal(result.pieces[0].type, 0);
+    assert.equal(result.perception.temporalPieceTypes, 0);
+  } finally {
+    if (saved === undefined) delete process.env.SOREN91_TEMPORAL_PIECE_TYPES;
+    else process.env.SOREN91_TEMPORAL_PIECE_TYPES = saved;
+  }
+}));
+
+test('low-type pieces stay outside the bounded temporal identity path', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(9, 0, -3, 0.72, { r: 0.746 });
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const result = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [untypedBoardPiece(0.02, -3, 0.71)],
+  }), cal, 4000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('a merge flash neither seeds nor overwrites high-type continuity', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const typed = typedBoardPiece(12, 0, -3, 1.04);
+  gateObservation(observation([1, 1, 1], 0, { pieces: [typed] }), cal, 1000);
+  const contaminated = typedBoardPiece(13, 0.01, -3, 1.15, { r: 1.207 });
+  const flash = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [contaminated], mergeFlash: true,
+  }), cal, 2500);
+  assertBlocked(flash, 'merge-flash');
+  const result = gateObservation(observation([1, 1, 1], 0, {
+    pieces: [untypedBoardPiece(0.03, -3, 1.01)],
+  }), cal, 5000);
+  assert.equal(result.pieces[0].type, 12);
+  assert.equal(result.pieces[0].typeEvidence, 'temporal-piece');
+}));
+
 test('mutating a caller-owned board piece cannot hide later motion', () => withRemoteCadence(() => {
   const cal = calibration();
   const input = observation([1, 1, 1], 0);

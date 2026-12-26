@@ -653,6 +653,19 @@ test('gate: incoming garbage motion must also settle', () => {
   assert.equal(gateObservation(b(-2), c, 1300).state, 'DROP');
   assert.equal(gateObservation(b(-2), c, 1600).state, 'MOVE');
 });
+test('gate temporal identity exposes a high-type merge to the strategy', () => {
+  const c = cal();
+  const target = piece(14, 0, -5 + TYPE_RADII[14], { measuredRadius: 1.34 });
+  gateObservation(board([target], piece(14)), c, 1000);
+  const silhouette = {
+    type: 0, x: 0.02, y: -5 + TYPE_RADII[14], r: 1.32, measuredRadius: 1.32,
+    confidence: 0.45, typeEvidence: 'untyped-silhouette', typeConfidence: 0,
+  };
+  const state = gateObservation(board([silhouette], piece(14), { canHold: false }), c, 4000);
+  assert.equal(state.pieces[0].typeEvidence, 'temporal-piece');
+  assert.equal(decide({ ...state, canHold: false }).diagnostics.merges, 1);
+});
+
 test('gate: HOLD must be confirmed without blocking a known current drop', () => {
   const c = cal(); gateObservation(board(), c, 1000);
   const b = board([], piece(1), { hold: piece(3) });

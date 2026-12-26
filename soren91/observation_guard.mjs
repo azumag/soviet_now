@@ -404,6 +404,151 @@ function stabilizeQueue(currentQueue, previous, transition) {
   return out;
 }
 
+const TEMPORAL_PIECE_MIN_TYPE = 10;
+const TEMPORAL_PIECE_CARRY_CONFIDENCE = 0.66;
+const TEMPORAL_CONTINUITY_MAX_AGE_MS = 10_000;
+
+export function temporalPieceTypesEnabled(env = process.env) {
+  const explicit = String(env?.SOREN91_TEMPORAL_PIECE_TYPES || '').trim().toLowerCase();
+  return !['0', 'false', 'no', 'off'].includes(explicit);
+}
+
+function boardTypeConfidence(piece) {
+  if (!piece || piece.fallback) return 0;
+  if (Number.isFinite(piece.typeConfidence)) return Math.max(0, Math.min(1, piece.typeConfidence));
+  return Number.isFinite(piece.confidence) ? Math.max(0, Math.min(1, piece.confidence)) : 0;
+}
+
+function measuredBoardRadius(piece) {
+  if (Number.isFinite(piece?.measuredRadius) && piece.measuredRadius > 0) return piece.measuredRadius;
+  return Number.isFinite(piece?.r) && piece.r > 0 ? piece.r : null;
+}
+
+// A piece cannot change type unless it is consumed by a merge. For the large,
+// sparse high types, a continuous one-to-one track is therefore stronger
+// evidence than a one-frame silhouette that lost its coloured flag fragments.
+// Radius growth beyond the parent piece is treated as a merge/rebirth rather
+// than as exposure recovery, so the old identity is never carried into the
+// merged result. Shrinkage is allowed because rotation/occlusion can hide a
+// large part of the irregular country silhouette.
+function temporalTypeSource(piece) {
+  if (!piece || !Number.isInteger(piece.type) || piece.type < TEMPORAL_PIECE_MIN_TYPE
+      || piece.type > 15 || piece.fallback) return false;
+  const confidence = boardTypeConfidence(piece);
+  if (piece.typeEvidence === 'temporal-piece') return confidence >= 0.6;
+  if (piece.typeEvidence === 'flag-template') return confidence >= 0.65;
+  return confidence >= 0.75;
+}
+
+function authoritativeCurrentType(piece) {
+  return !!piece && Number.isInteger(piece.type) && piece.type >= 1 && piece.type <= 15
+    && piece.typeEvidence === 'flag-template' && boardTypeConfidence(piece) >= 0.65;
+}
+
+function temporalPieceAssignments(previousPieces, currentPieces) {
+  const candidates = [];
+  for (let pi = 0; pi < previousPieces.length; pi++) {
+    const q = previousPieces[pi];
+    if (!temporalTypeSource(q)) continue;
+    const qRadius = measuredBoardRadius(q);
+    const referenceRadius = Number.isFinite(q?.r) && q.r > 0 ? q.r : qRadius;
+    if (!Number.isFinite(q?.x) || !Number.isFinite(q?.y) || qRadius == null || referenceRadius == null) continue;
+    for (let ci = 0; ci < currentPieces.length; ci++) {
+      const p = currentPieces[ci];
+      const pRadius = measuredBoardRadius(p);
+      if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y) || pRadius == null) continue;
+      const distance = Math.hypot(p.x - q.x, p.y - q.y);
+      const maxDistance = 0.28 + referenceRadius * 0.32;
+      if (distance > maxDistance) continue;
+      // A materially larger silhouette can be the product of a merge, not the
+      // old piece. Missing type evidence must never resurrect the parent inside
+      // that product. The asymmetric lower bound permits occlusion/rotation.
+      if (pRadius > referenceRadius + Math.max(0.035, referenceRadius * 0.04)) continue;
+      if (pRadius < referenceRadius * 0.58) continue;
+      const sizeError = Math.abs(pRadius - referenceRadius) / referenceRadius;
+      const score = distance / maxDistance + sizeError
+        + (pRadius > referenceRadius ? 0.2 : 0);
+      candidates.push({ pi, ci, score });
+    }
+  }
+  const coordinateTie = candidate => {
+    const q = previousPieces[candidate.pi];
+    const p = currentPieces[candidate.ci];
+    return [q.x, q.y, p.x, p.y];
+  };
+  candidates.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    const aa = coordinateTie(a);
+    const bb = coordinateTie(b);
+    for (let i = 0; i < aa.length; i++) if (aa[i] !== bb[i]) return aa[i] - bb[i];
+    return a.pi - b.pi || a.ci - b.ci;
+  });
+  const usedPrevious = new Set();
+  const usedCurrent = new Set();
+  const byCurrent = new Map();
+  for (const candidate of candidates) {
+    if (usedPrevious.has(candidate.pi) || usedCurrent.has(candidate.ci)) continue;
+    usedPrevious.add(candidate.pi);
+    usedCurrent.add(candidate.ci);
+    byCurrent.set(candidate.ci, candidate.pi);
+  }
+  return byCurrent;
+}
+
+function temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType) {
+  if (droppedType === previous.type) return true;
+  const measured = measuredBoardRadius(previous);
+  const referenceRadius = Number.isFinite(previous?.r) && previous.r > 0 ? previous.r : measured;
+  if (referenceRadius == null) return true;
+  return continuityPieces.some((other, index) => {
+    if (index === previousIndex) return false;
+    const otherRadius = measuredBoardRadius(other);
+    if (otherRadius == null || !Number.isFinite(other?.x) || !Number.isFinite(other?.y)) return false;
+    // A type0 silhouette cannot prove that it is not the same country. Treat a
+    // nearby same-sized silhouette as merge-capable too; losing one continuity
+    // frame is safer than resurrecting a consumed parent as the merged piece.
+    const sameType = other.type === previous.type;
+    const ambiguousSameSize = other.type === 0
+      && otherRadius >= referenceRadius * 0.75 && otherRadius <= referenceRadius * 1.33;
+    if (!sameType && !ambiguousSameSize) return false;
+    const reach = (previous.r || referenceRadius) + (other.r || otherRadius) + 0.35;
+    return Math.hypot(other.x - previous.x, other.y - previous.y) <= reach;
+  });
+}
+
+function carryTemporalPieceTypes(statePieces, continuityPieces, { droppedType = null } = {}) {
+  if (!Array.isArray(statePieces) || !Array.isArray(continuityPieces)
+      || continuityPieces.length === 0 || statePieces.length === 0) {
+    return { pieces: statePieces, carried: 0 };
+  }
+  const assignments = temporalPieceAssignments(continuityPieces, statePieces);
+  let carried = 0;
+  const pieces = statePieces.map((piece, index) => {
+    const previousIndex = assignments.get(index);
+    if (previousIndex == null) return piece;
+    const previous = continuityPieces[previousIndex];
+    if (!temporalTypeSource(previous) || authoritativeCurrentType(piece)) return piece;
+    if (temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType)) return piece;
+    // A larger direct type may be the merged successor rather than a bad
+    // reading of the parent. Never demote it back to the parent identity.
+    if (piece.type > previous.type && piece.type <= 15) return piece;
+    if (piece.type === previous.type && boardTypeConfidence(piece) >= boardTypeConfidence(previous)) return piece;
+    carried += 1;
+    const sameTypeConfidence = piece.type === previous.type
+      ? Math.max(TEMPORAL_PIECE_CARRY_CONFIDENCE, boardTypeConfidence(piece))
+      : TEMPORAL_PIECE_CARRY_CONFIDENCE;
+    return {
+      ...piece,
+      type: previous.type,
+      r: previous.r,
+      typeEvidence: 'temporal-piece',
+      typeConfidence: sameTypeConfidence,
+      temporalPiece: true,
+    };
+  });
+  return { pieces, carried };
+}
+
 function stableBoard(previous, state) {
   if (previous.pieces.length !== state.pieces.length) return false;
   const candidates = state.pieces.map(p => {
@@ -616,6 +761,18 @@ export function gateObservation(state, calibration, now = Date.now()) {
   const postDropElapsedMs = postDropBoundary ? postDropAgeMs : null;
   if (pendingDrop && !postDropWindow) pendingDrops.delete(calibration);
 
+  const continuitySourceAt = previous?.frameValid ? previous.at : previous?.continuityAt;
+  const continuitySourcePieces = previous?.frameValid ? previous.pieces : previous?.continuityPieces;
+  const continuityUsable = !!previous && previous.geometry === geometry
+    && Array.isArray(continuitySourcePieces)
+    && Number.isFinite(continuitySourceAt) && now >= continuitySourceAt
+    && now - continuitySourceAt <= TEMPORAL_CONTINUITY_MAX_AGE_MS;
+  const temporalPieces = continuityUsable && temporalPieceTypesEnabled()
+    ? carryTemporalPieceTypes(state.pieces, continuitySourcePieces, {
+      droppedType: postDropBoundary ? pendingDrop?.previousCurrent : null,
+    })
+    : { pieces: state.pieces, carried: 0 };
+
   const current = {
     ...state,
     next,
@@ -626,8 +783,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
     stableFrames: 1,
     temporalCurrent,
     temporalHoldType: holdKey,
-    pieces: state.pieces.map(p => ({ type: p.type, x: p.x, y: p.y, r: p.r,
-      measuredRadius: p.measuredRadius, confidence: p.confidence })),
+    pieces: temporalPieces.pieces.map(piece => ({ ...piece })),
   };
 
   let reason = null;
@@ -736,10 +892,18 @@ export function gateObservation(state, calibration, now = Date.now()) {
   current.usable = !['unknown-current', 'uncalibrated', 'invalid-board', 'merge-flash'].includes(reason);
   // A frame whose calibration and board reading are sound stays a valid
   // continuity baseline even when the controllable piece was not identified
-  // yet (unknown-current). Only the bounded post-drop window may use it, so a
-  // generic detection miss still requires a fresh confirmation. A merge flash
-  // is not a sound board reading and must not seed either continuity path.
+  // yet (unknown-current). Physical-piece continuity may use that sound board
+  // reading; only the bounded post-drop window may use it as current-piece
+  // evidence, so a generic detection miss still requires a fresh confirmation.
+  // A merge flash is not a sound board reading and must not seed either path.
   current.frameValid = !['uncalibrated', 'invalid-board', 'merge-flash'].includes(reason);
+  if (current.frameValid) {
+    current.continuityPieces = current.pieces.map(piece => ({ ...piece }));
+    current.continuityAt = now;
+  } else {
+    current.continuityPieces = continuityUsable ? continuitySourcePieces.map(piece => ({ ...piece })) : [];
+    current.continuityAt = continuityUsable ? continuitySourceAt : null;
+  }
 
   const rawHoldPresent = Boolean(state.hold);
   const rawHoldKnown = rawHoldPresent && !state.hold.fallback && state.hold.confidence >= 0.6;
@@ -770,6 +934,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
   // with the next sent drop, and the wall-clock window above expires it.
   return {
     ...state,
+    pieces: temporalPieces.pieces,
     next,
     nextPieces: queue,
     hold: confirmedHold ? state.hold : null,
@@ -782,6 +947,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       queueTransition: transition,
       frameGapMs: gapMs,
       sameTypeVerticalMotion,
+      temporalPieceTypes: temporalPieces.carried,
     },
   };
 }
