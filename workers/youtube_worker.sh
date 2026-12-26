@@ -113,7 +113,10 @@ fi
 mkdir -p "$(dirname "$PID_FILE")" "$TMP_MARKERS_DIR" "$TMP_DEBUG_DIR" tmp/.youtube_chat 2>/dev/null || true
 echo $$ >"$PID_FILE"
 (
-	while true; do
+	# $$ stays the worker PID in this subshell. Exit once the worker dies: an
+	# orphan has the worker's cmdline, so the supervisor would adopt it and
+	# never restart the real worker.
+	while kill -0 "$$" 2>/dev/null; do
 		echo $$ >"$PID_FILE" 2>/dev/null || true
 		# #970: forkless pid-file heartbeat (no per-interval `/bin/sleep`).
 		docich_poll_sleep "${WORKER_PID_HEARTBEAT_INTERVAL:-5}"
