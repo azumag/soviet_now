@@ -3,12 +3,14 @@ recommended_action only) and evidence_ref traceability for the diagnostic
 runner. See lib/redacted_diag_report.py.
 """
 
+import os
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+os.environ["DOCICH_ROOT"] = str(ROOT / "tests" / "fixtures" / "docich")
 
 from lib import redacted_diag_report as report  # noqa: E402
 
