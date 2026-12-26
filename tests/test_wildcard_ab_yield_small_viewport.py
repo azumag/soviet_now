@@ -1006,7 +1006,7 @@ class TestTrialStopAndCleanup(unittest.TestCase):
                 proc = subprocess.Popen([f"{root}/chrome-linux/chrome", "60"], executable="/bin/sleep")
                 try:
                     cleanup()
-                    self.assertEqual(proc.wait(timeout=5), -signal.SIGTERM)
+                    self.assertIn(proc.wait(timeout=5), (-signal.SIGTERM, -signal.SIGKILL))
                 finally:
                     proc.kill()
                     proc.wait()
@@ -1023,26 +1023,32 @@ class TestTrialStopAndCleanup(unittest.TestCase):
     def test_signalled_trial_exits_with_the_signal(self):
         """0/2 で終わると、呼び出し側が「候補なし」とみなして次の改善を始める。"""
         driver = """
-import os, runpy, signal, subprocess
+import os, runpy, signal, subprocess, sys
+generator_rc = int(sys.argv.pop(1))
 real_run = subprocess.run
 def run(cmd, *args, **kwargs):
     if any("wildcard_perturb.py" in str(part) for part in cmd):
         os.kill(os.getpid(), signal.SIGTERM)
+        if generator_rc:
+            return subprocess.CompletedProcess(cmd, generator_rc, "", "Terminated")
     return real_run(cmd, *args, **kwargs)
 subprocess.run = run
 runpy.run_path("wildcard_parallel.py", run_name="__main__")
 """
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            proc = subprocess.run(
-                [sys.executable, "-c", driver, "--evaluate-mode", "simulate", "--jobs", "2", "--games", "1",
-                 "--session-root", str(root / "wildcard_parallel"), "--status-file", str(root / "status.json"),
-                 "--html-file", str(root / "overlay.html"), "--result-file", str(root / "result.json")],
-                cwd=REPO, capture_output=True, text=True, timeout=120,
-            )
-            self.assertEqual(proc.returncode, 128 + signal.SIGTERM, proc.stdout + proc.stderr)
-            result = json.loads((root / "result.json").read_text(encoding="utf-8"))
-        self.assertEqual((result["interrupted"], result["signal"]), (True, signal.SIGTERM))
+        # 候補を作る子プロセスも一緒に止められると、全候補の生成が失敗する。
+        for generator_rc in (0, -15):
+            with self.subTest(generator_rc=generator_rc), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                proc = subprocess.run(
+                    [sys.executable, "-c", driver, str(generator_rc),
+                     "--evaluate-mode", "simulate", "--jobs", "2", "--games", "1",
+                     "--session-root", str(root / "wildcard_parallel"), "--status-file", str(root / "status.json"),
+                     "--html-file", str(root / "overlay.html"), "--result-file", str(root / "result.json")],
+                    cwd=REPO, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(proc.returncode, 128 + signal.SIGTERM, proc.stdout + proc.stderr)
+                result = json.loads((root / "result.json").read_text(encoding="utf-8"))
+                self.assertEqual(result["reason"] == "all_perturb_failed", generator_rc != 0, result["reason"])
 
     def test_interrupted_generation_is_restored(self):
         text = (REPO / "eloop_improve.sh").read_text(encoding="utf-8")

@@ -2085,7 +2085,7 @@ class TestWildcardReasonProcessBoundary(unittest.TestCase):
         self.assertIn('"SOREN_LAUNCHSERVICES_HOME": str(Path.home())', parallel)
         self.assertIn("def cleanup_chrome_profile_processes", parallel)
         self.assertIn("def cleanup_wildcard_chrome_processes", parallel)
-        self.assertIn('"Chrome" not in command and "Chromium" not in command', parallel)
+        self.assertEqual(parallel.count("if not is_chrome_command(command):"), 2)
         self.assertIn("def cleanup_ports_from_status", parallel)
         self.assertIn("def cleanup_wildcard_session_dirs", parallel)
         self.assertIn('parser.add_argument("--cleanup-stale", action="store_true")', parallel)

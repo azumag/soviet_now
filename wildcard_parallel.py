@@ -4724,8 +4724,7 @@ def main() -> int:
         atomic_json(result_file, result)
         append_failure_summary(result)
         print(json.dumps(result, ensure_ascii=False))
-        # 0/2 で終えると、呼び出し側は「候補が出なかった」とみなして次の改善を始める。
-        return 128 + _STOP_SIGNUM if _STOP_SIGNUM else exit_code
+        return exit_code
     finally:
         cleanup_wildcard_chrome_processes(session_dir=session_dir)
         _DISPLAY_SLOT_QUEUE = None
@@ -4799,4 +4798,6 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
-    raise SystemExit(main())
+    exit_code = main()
+    # 停止されたのに 0/2 で終えると、呼び出し側は「候補なし」とみなして次の改善を始める。
+    raise SystemExit(128 + _STOP_SIGNUM if _STOP_SIGNUM else exit_code)
