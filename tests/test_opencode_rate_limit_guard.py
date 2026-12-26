@@ -1,3 +1,4 @@
+import os
 import pathlib
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GUARD = ROOT / 'lib/opencode_rate_limit_guard.py'
+os.environ.setdefault('DOCICH_ROOT', str(ROOT / 'tests' / 'fixtures' / 'docich'))
 
 class GuardTests(unittest.TestCase):
     def run_guard(self, script, timeout='3'):
@@ -88,6 +90,7 @@ class ProbeTests(unittest.TestCase):
             root=pathlib.Path(d); (root/'lib').mkdir()
             shutil.copy(ROOT/'probe_free_slot.sh', root/'probe_free_slot.sh')
             shutil.copy(GUARD, root/'lib'/GUARD.name)
+            shutil.copy(ROOT/'lib'/'docich_queue_helper.py', root/'lib'/'docich_queue_helper.py')
             shutil.copy(ROOT/'lib'/'ai_generate.sh', root/'lib'/'ai_generate.sh')
             shutil.copy(ROOT/'lib'/'opencode_db_retention.sh', root/'lib'/'opencode_db_retention.sh')
             shutil.copy(ROOT/'lib'/'opencode_rotation_gate_exec.sh', root/'lib'/'opencode_rotation_gate_exec.sh')
