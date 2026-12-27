@@ -7,13 +7,16 @@ on:
       - 'soviet_local.mjs'
       - 'lib/broadcast_yield.mjs'
       - 'lib/broadcast_yield.sh'
+      - 'broadcast_yield_control.sh'
       - 'lib/pip_control.mjs'
       - 'lib/yield_startup.mjs'
       - 'tools/pip_control.mjs'
       - 'tests/test_broadcast_yield.mjs'
       - 'tests/test_broadcast_yield.py'
       - 'tests/test_broadcast_yield_delegation.py'
+      - 'tests/test_broadcast_yield_control_delegation.sh'
       - 'tests/fixtures/docich/lib/broadcast_yield.sh'
+      - 'tests/fixtures/docich/broadcast_yield_control.sh'
       - 'tests/test_surface_mode.py'
       - 'tests/test_pip_control.mjs'
       - 'tests/test_yield_startup.mjs'
@@ -25,13 +28,16 @@ on:
       - 'soviet_local.mjs'
       - 'lib/broadcast_yield.mjs'
       - 'lib/broadcast_yield.sh'
+      - 'broadcast_yield_control.sh'
       - 'lib/pip_control.mjs'
       - 'lib/yield_startup.mjs'
       - 'tools/pip_control.mjs'
       - 'tests/test_broadcast_yield.mjs'
       - 'tests/test_broadcast_yield.py'
       - 'tests/test_broadcast_yield_delegation.py'
+      - 'tests/test_broadcast_yield_control_delegation.sh'
       - 'tests/fixtures/docich/lib/broadcast_yield.sh'
+      - 'tests/fixtures/docich/broadcast_yield_control.sh'
       - 'tests/test_surface_mode.py'
       - 'tests/test_pip_control.mjs'
       - 'tests/test_yield_startup.mjs'
@@ -61,3 +67,5 @@ jobs:
       - run: node --check tools/pip_control.mjs
       - run: node --test tests/test_yield_startup.mjs tests/test_broadcast_yield.mjs tests/test_pip_control.mjs
       - run: python -m unittest tests.test_broadcast_yield_delegation tests.test_broadcast_yield tests.test_surface_mode
+      - run: bash tests/test_broadcast_yield_control_delegation.sh
+      - run: bash -n broadcast_yield_control.sh tests/fixtures/docich/broadcast_yield_control.sh
