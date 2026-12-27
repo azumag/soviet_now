@@ -1038,7 +1038,15 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
                 if type(m.get("contact_r")) in (int, float) and type(m.get("dist")) in (int, float)
             ]
             if _cmm:
-                _cm = min(_cmm, key=lambda q: q.get("contact_gap", 99) or 99)
+                # grading に効くエントリは hit 対象 (hit_id==target 経路) か最近接。
+                # contact_gap は重なりが 0 に丸められるため同率が多く、min gap だと
+                # 無関係の遠いターゲットを拾って overlap が過小に歪む (初版のバグ)。
+                _chit = chosen_result.get("landing_hit_id")
+                _chits = [m for m in _cmm if m.get("id") == _chit]
+                if _chits:
+                    _cm = _chits[0]
+                else:
+                    _cm = min(_cmm, key=lambda q: q["dist"])
                 _ov = float(_cm["contact_r"]) - float(_cm["dist"])
                 if math.isfinite(_ov):
                     chosen_merge_contact_overlap = round(_ov, 3)
