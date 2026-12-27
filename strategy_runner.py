@@ -1019,6 +1019,38 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
             covers_nnt_target = False
             covers_nnt_target_id = None
 
+    # オーナー実観測パターン1 (2026-12-27): 「デッドラインが近い状況で、併合すれば
+    # デッドライン以下になるのに併合せずゲームオーバーになる」。死亡インシデントで
+    # rescue merge (DIRECT/NEAR の併合が成立しかつ併合結果がデッドライン以下のレーン)
+    # が存在したかを decision 履歴から直接読めるようにする。turn109 の解剖では
+    # merge_result_crosses_deadline=True で rescue は存在しなかった — このフィールドで
+    # 本当に rescue を逃した死亡かどうかがインシデントごとに判別できる。
+    rescue_merge_lane_count = 0
+    rescue_merge_direct_count = 0
+    rescue_merge_best_x = None
+    rescue_merge_best_top = None
+    try:
+        _rescue_lanes = [
+            r for r in results
+            if str(r.get("merge_grade", "NO")) in ("DIRECT", "NEAR")
+            and not r.get("merge_result_crosses_deadline", True)
+        ]
+        rescue_merge_lane_count = len(_rescue_lanes)
+        rescue_merge_direct_count = len([
+            r for r in _rescue_lanes if str(r.get("merge_grade", "NO")) == "DIRECT"
+        ])
+        if _rescue_lanes:
+            _best_rescue = min(
+                _rescue_lanes,
+                key=lambda r: float(r.get("merge_result_top_y", 99.0) or 99.0),
+            )
+            rescue_merge_best_x = round(float(_best_rescue.get("x", 0.0) or 0.0), 3)
+            _brt = _best_rescue.get("merge_result_top_y")
+            if type(_brt) in (int, float) and math.isfinite(float(_brt)):
+                rescue_merge_best_top = round(float(_brt), 3)
+    except Exception:
+        pass
+
     record = {
         "turn": turn,
         "score": score,
@@ -1054,6 +1086,10 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_pocket_divergence": chosen_pocket_divergence,
         "decision_covers_nextnext_open_target": covers_nnt_target,
         "decision_covers_nextnext_open_target_id": covers_nnt_target_id,
+        "rescue_merge_lane_count": rescue_merge_lane_count,
+        "rescue_merge_direct_count": rescue_merge_direct_count,
+        "rescue_merge_best_x": rescue_merge_best_x,
+        "rescue_merge_best_top_y": rescue_merge_best_top,
         "decision_wall_hang_top_y": round(float(chosen_result["wall_hang_top_y"]), 3) if chosen_result and chosen_result.get("wall_hang_top_y") is not None else None,
         "decision_merge_result_crosses_deadline": bool(chosen_result.get("merge_result_crosses_deadline", False)) if chosen_result else False,
         "decision_merge_result_top_y": round(float(chosen_result.get("merge_result_top_y", 0.0) or 0.0), 2) if chosen_result else None,

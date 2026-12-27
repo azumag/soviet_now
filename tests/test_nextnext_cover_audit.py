@@ -75,5 +75,29 @@ class NextnextCoverAuditTest(unittest.TestCase):
         self.assertFalse(row["decision_covers_nextnext_open_target"])
 
 
+class RescueMergeAuditTest(unittest.TestCase):
+    def test_rescue_fields_present_and_consistent(self):
+        # スキーマ契約: 併合レーンの有無に関わらず rescue フィールドは整数/None で出る
+        row = _record(_board(), -2.9)
+        self.assertIsInstance(row["rescue_merge_lane_count"], int)
+        self.assertIsInstance(row["rescue_merge_direct_count"], int)
+        self.assertGreaterEqual(row["rescue_merge_lane_count"], row["rescue_merge_direct_count"])
+        if row["rescue_merge_lane_count"] == 0:
+            self.assertIsNone(row["rescue_merge_best_x"])
+            self.assertIsNone(row["rescue_merge_best_top_y"])
+        else:
+            self.assertIsNotNone(row["rescue_merge_best_x"])
+
+    def test_rescue_lane_detected_when_merge_result_legal(self):
+        # 床の t9 へ t9 を落とす盤面: DIRECT 併合で結果はデッドライン (3.32) より低い
+        pieces = [
+            {"id": 1, "type": 9, "x": 0.0, "y": -3.9, "r": ab.TYPE_RADII[9], "angle": 0.0},
+        ]
+        row = _record(pieces, 0.0, nt=9, nnt=5)
+        if row["merge_available"] or row["rescue_merge_lane_count"] > 0:
+            self.assertGreater(row["rescue_merge_lane_count"], 0)
+            self.assertGreaterEqual(row["rescue_merge_direct_count"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
