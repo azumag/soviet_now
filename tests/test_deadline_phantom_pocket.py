@@ -126,6 +126,36 @@ class TestPhantomPocketDivergence(unittest.TestCase):
         self.assertNotEqual(float(out.get("x")), 2.0,
                             "phantom lane must not be the escape target")
 
+class TestTurn82EndToEndEnforcement(unittest.TestCase):
+    def test_enforcement_avoids_phantom_band_on_turn82_board(self):
+        """turn82 実盤面で enforcement が幻影帯 [2.8, 3.05] を避けることを固定。
+
+        発生前は reroute 先 x=3.0 (div +1.46, 幻影) で死亡。現在は確度の高い
+        限界レーン x≈0.3 (div +0.28) へ逃げる。crossing レーンへの strategy
+        決断を再現し、最終 x が幻影帯に入らないことを確認する。
+        """
+        fixture, pieces = _load("deadline_incident_turn82_soren-deadline-08907eba7.json")
+        piece = fixture["actual_new_piece"]
+        results, _ = ab.analyze_drops(pieces, piece["type"], piece["r"])
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38, "top_edge_y": 3.2,
+                "deadline_crossed": False, "danger_piece_count": 1,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": results,
+            "same_type": [],
+        }
+        game_state = {"pieces": pieces, "next": {"type": piece["type"], "r": piece["r"]}}
+        out = sr.enforce_deadline_safety({"x": 0.55, "reason": "t"}, analysis, game_state, None)
+        final_x = float(out.get("x"))
+        self.assertFalse(
+            2.8 <= final_x <= 3.05,
+            f"escape target x={final_x} must not be in the phantom band",
+        )
+        lane = _lane(results, final_x)
+        self.assertLess(lane["pocket_divergence"], 0.6)
+
 
 if __name__ == "__main__":
     unittest.main()
