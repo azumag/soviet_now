@@ -961,6 +961,64 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
             raw_pocket_divergence = float(raw_pocket_divergence)
             if math.isfinite(raw_pocket_divergence):
                 chosen_pocket_divergence = round(raw_pocket_divergence, 3)
+
+    # docich#7420 系オーナー実観測 (2026-12-27): 「Next に盤面と同じピースが見えて
+    # いるのに今のピースで塞いでしまい併合できなくなる」頻度を本番履歴から計測する
+    # ための監査フィールド。スコアリングには一切触れず、選ばれた着手が露出している
+    # nextNext 同型ターゲットの進入柱を塞ぐかだけを記録する (既被覆ターゲットは
+    # 失うものが無いので対象外 — strategy.py の HIGH_TYPE_COVER_AVOID と同じ原則)。
+    # merge でそのターゲットを自分で消費する着手は塞ぎではないので除外。
+    covers_nnt_target = False
+    covers_nnt_target_id = None
+    if chosen_result and pieces:
+        try:
+            from strategy_helpers import board_stats as _bs
+            nnt_type = int(nxt2.get("type", 0) or 0)
+            landing_y = float(chosen_result.get("landing_y", -99.0) or -99.0)
+            settled_x = float(chosen_result.get("x", 0.0) or 0.0) + float(chosen_result.get("drift_x", 0.0) or 0.0)
+            consumes = (
+                str(chosen_result.get("merge_grade", "NO")) in ("DIRECT", "NEAR")
+                and chosen_result.get("landing_hit_id") is not None
+            )
+            hit_id = chosen_result.get("landing_hit_id")
+            for _cp in pieces:
+                if int(_cp.get("type", 0) or 0) != nnt_type or nnt_type <= 0:
+                    continue
+                if consumes and hit_id == _cp.get("id"):
+                    continue
+                _cpx = float(_cp.get("x", 0.0) or 0.0)
+                _cpy = float(_cp.get("y", 0.0) or 0.0)
+                if landing_y <= _cpy:
+                    continue
+                try:
+                    _cp_hr = float(_bs.seed_horiz_radius(nnt_type) or 0.5)
+                    _drop_hr = float(_bs.seed_horiz_radius(next_type) or 0.5)
+                except Exception:
+                    continue
+                if abs(settled_x - _cpx) >= max(0.484, _drop_hr + _cp_hr * 0.5):
+                    continue
+                # 既被覆の免除: 中心が上で水平中心が近い別ピースがいれば進入は既に塞がれている
+                _already = False
+                for _op in pieces:
+                    if _op.get("id") == _cp.get("id"):
+                        continue
+                    if float(_op.get("y", 0.0) or 0.0) <= _cpy:
+                        continue
+                    try:
+                        _op_hr = float(_bs.seed_horiz_radius(int(_op.get("type", 0) or 0)) or 0.5)
+                    except Exception:
+                        continue
+                    if abs(float(_op.get("x", 0.0) or 0.0) - _cpx) <= max(_op_hr, _cp_hr) * 0.5:
+                        _already = True
+                        break
+                if not _already:
+                    covers_nnt_target = True
+                    covers_nnt_target_id = _cp.get("id")
+                    break
+        except Exception:
+            covers_nnt_target = False
+            covers_nnt_target_id = None
+
     record = {
         "turn": turn,
         "score": score,
@@ -994,6 +1052,8 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_risk_top_y_after_drop": round(float(chosen_result.get("risk_top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_motion_margin": round(float(chosen_result.get("motion_uncertainty_margin", 0.0) or 0.0), 3) if chosen_result else None,
         "decision_pocket_divergence": chosen_pocket_divergence,
+        "decision_covers_nextnext_open_target": covers_nnt_target,
+        "decision_covers_nextnext_open_target_id": covers_nnt_target_id,
         "decision_wall_hang_top_y": round(float(chosen_result["wall_hang_top_y"]), 3) if chosen_result and chosen_result.get("wall_hang_top_y") is not None else None,
         "decision_merge_result_crosses_deadline": bool(chosen_result.get("merge_result_crosses_deadline", False)) if chosen_result else False,
         "decision_merge_result_top_y": round(float(chosen_result.get("merge_result_top_y", 0.0) or 0.0), 2) if chosen_result else None,
