@@ -731,6 +731,40 @@ def landing_arc_enabled():
 LANDING_SINK_CALIB = 0.60
 
 
+
+def _circle_sweep_landing_y(drop_x, drop_r, pieces):
+    """Circle-envelope landing height for the phantom-pocket check (docich#7420).
+
+    The elliptical deadline model compresses horizontal radii, which can open a
+    pocket path past a tall neighbour that does not exist for the real polygon:
+    turn82 (08907eba) replay showed the ellipse reading x=2.95 as landing 1.63
+    while the uncompressed circle sweep reads 3.286 -- and the piece actually
+    settled at 3.28, caught on the flank of the big neighbour.  Circle radii
+    are the conservative envelope for a piece whose in-flight rotation is
+    unknown, so a large positive divergence between the two models is the
+    signature of a pocket the piece may never reach.
+    """
+    best = FLOOR_Y + drop_r
+    for p in pieces:
+        pr = float(p.get("r", 0.0) or 0.0)
+        rs = pr + drop_r
+        if rs <= 0:
+            continue
+        dx = abs(drop_x - float(p.get("x", 0.0) or 0.0))
+        if dx >= rs:
+            continue
+        py = float(p.get("y") if p.get("y") is not None else FLOOR_Y)
+        ly = py + math.sqrt(rs * rs - dx * dx)
+        if ly > best:
+            best = ly
+    return best
+
+
+# 円-楕円の着地発散がこの値を超えると、楕円モデルの深いポケットを幻影と疑い
+# crossing 評価に円モデルの高さを混ぜる。turn64/122/82 のインシデント発散は
+# +0.36/+0.67/+0.66、通常着地で両モデルがほぼ一致する序盤盤面では無効のまま。
+PHANTOM_POCKET_DIVERGENCE = 0.3
+
 def get_deadline_landing_y(drop_x, drop_r, pieces, deadline_radii, drop_type=0):
     """Deadline判定用の着地Y。
 
@@ -1153,6 +1187,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         ly, hit_id = get_landing_info(x, next_r, pieces, eff_radii, next_type)
         # デッドライン判定用: ポリゴン補正で着地予測（crosses_deadline の偽陽性を抑制）
         ly_poly = get_deadline_landing_y(x, next_r, pieces, deadline_eff_radii, next_type)
+        circle_ly = _circle_sweep_landing_y(x, next_r, pieces)
         edge_occlusion = get_edge_occlusion_landing_info(
             x, next_r, pieces, deadline_eff_radii, next_type
         )
@@ -1476,6 +1511,16 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                     if wall_hang_top_y is not None
                     else None,
                     "risk_top_y_after_drop": round(risk_top_after_drop, 3),
+                    # docich#7420 (turn82): divergence between the uncompressed
+                    # circle sweep and the elliptical landing.  A large positive
+                    # value means the deep pocket exists only under the
+                    # ellipse's horizontal compression -- the piece may catch
+                    # on a neighbour's polygon flank instead (phantom pocket).
+                    # Diagnostic for lane selection under uncertainty; the
+                    # crossing evaluation itself is unchanged because flagging
+                    # these lanes wholesale strips every safe lane from real
+                    # endgame boards (v747 turn149 fixture: 0/172 non-crossing).
+                    "pocket_divergence": round(circle_ly - ly_poly, 3),
                     "motion_uncertainty_margin": round(_motion_margin, 3),
                     "edge_occlusion_applied": bool(edge_occlusion.get("applied")),
                     "edge_occlusion_support_hit_id": edge_occlusion.get("support_hit_id"),

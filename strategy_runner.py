@@ -1331,13 +1331,27 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     grade_rank = {"DIRECT": 0, "NEAR": 1, "FAR": 2, "NO": 3}
 
     def risk_top(r):
-        return float(
+        # docich#7420 (turn82): a deep pocket that exists only under the
+        # elliptical compression is uncertain evidence -- the phantom lane
+        # read risk 1.992 while the uncompressed circle sweep put the catch
+        # height at 3.29+ and the piece died at 3.62.  This enforcement pass
+        # is the last line of defence, so every escape/headroom ordering in it
+        # prices the divergence excess over the agreement-noise band (0.3)
+        # fully into the lane risk.  Only enforcement-internal: the analyzer's
+        # exported risk and the crossing flags are unchanged, so the safe
+        # pool never shrinks and the v747-turn149 fallback-storm mode (0/172
+        # lanes left non-crossing) cannot occur.
+        base = float(
             r.get(
                 "risk_top_y_after_drop",
                 r.get("top_y_after_drop", r.get("landing_y", 999.0)),
             )
             or 999.0
         )
+        div = r.get("pocket_divergence")
+        if type(div) in (int, float) and base < 900.0:
+            return base + max(0.0, float(div) - 0.3)
+        return base
 
     def rank_candidate(r):
         grade = r.get("merge_grade", "NO")
