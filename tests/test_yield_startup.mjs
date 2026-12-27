@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 
 import { readBroadcastYieldState } from '../lib/broadcast_yield.mjs';
 import { buildPipParkCommands, HIDDEN_PARK_RECT, pipExit } from '../lib/pip_control.mjs';
