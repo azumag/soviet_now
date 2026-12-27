@@ -1,76 +1,80 @@
 #!/usr/bin/env bash
-# free枠モデルの上流復旧を1回だけ確認するプローブ。
-# cron 例: */30 * * * * /home/ubuntu/soren/probe_free_slot.sh >> logs/ai_stderr.log 2>&1
+# probe_free_slot.sh - docich canonical free-slot probe delegation shim.
+# The implementation moved to docich probe_free_slot.sh (ADR 0006).
+# This shim validates the delegation target before exec so a missing or
+# symlink-escaping deployment fails closed instead of silently using a stale
+# local copy.
 #
-# - FREE_PROBE_MODELS (カンマ区切り。空なら既定の3モデル)
-# - 各モデルへ短文を投げ、成功/失敗を tmp/state/free_slot_probe/<key> に記録
-# - 前回失敗→今回成功の遷移で overlay_notify し、ai_stderr.log へ復旧を記録
-# - 常に exit 0 (cron で安全)
+# Usage (docich 委譲前と同一): cron などから引数なしで実行する。
+
 set -u
 
-cd "$(dirname "$0")" || exit 0
-log() { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
+_probe_free_slot_delegate_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
+}
 
-MODELS="${FREE_PROBE_MODELS:-opencode:muse-spark-1.3-contributor-free,opencode:deepseek-v4-flash-free,opencode:muse-spark-1.2-contributor-free}"
-STATE_DIR="${FREE_PROBE_STATE_DIR:-tmp/state/free_slot_probe}"
-TIMEOUT_SEC="${FREE_PROBE_TIMEOUT:-45}"
-mkdir -p "$STATE_DIR" 2>/dev/null || true
+_probe_free_slot_delegate_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
+}
 
-opencode_bin="${OPENCODE_BIN:-/snap/bin/opencode}"
-[ -x "$opencode_bin" ] || opencode_bin="opencode"
-gate_exec="${OPENCODE_ROTATION_GATE_EXEC:-./lib/opencode_rotation_gate_exec.sh}"
-if [ ! -f "$gate_exec" ]; then
-	log "[FreeProbe] rotation gate helper missing; skip probes"
-	exit 0
+_probe_free_slot_delegate_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _probe_free_slot_delegate_script_dir=""
+_probe_free_slot_delegate_local_root="$_probe_free_slot_delegate_script_dir"
+_probe_free_slot_delegate_local_file="$_probe_free_slot_delegate_script_dir/probe_free_slot.sh"
+_probe_free_slot_delegate_target=""
+_probe_free_slot_delegate_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_probe_free_slot_delegate_root=""
+_probe_free_slot_delegate_candidate=""
+_probe_free_slot_delegate_resolved=""
+_probe_free_slot_delegate_root_prefix=""
+_probe_free_slot_delegate_local_resolved=""
+_probe_free_slot_delegate_identity=""
+_probe_free_slot_delegate_local_identity=""
+if [ -n "$_probe_free_slot_delegate_root_raw" ] && [ -n "$_probe_free_slot_delegate_local_root" ]; then
+	_probe_free_slot_delegate_root=$(cd -P "$_probe_free_slot_delegate_root_raw" 2>/dev/null && pwd -P) || _probe_free_slot_delegate_root=""
+	if [ -n "$_probe_free_slot_delegate_root" ]; then
+		_probe_free_slot_delegate_candidate="$_probe_free_slot_delegate_root/probe_free_slot.sh"
+		_probe_free_slot_delegate_resolved=$(_probe_free_slot_delegate_resolve_path "$_probe_free_slot_delegate_candidate") || _probe_free_slot_delegate_resolved=""
+		_probe_free_slot_delegate_root_prefix="${_probe_free_slot_delegate_root%/}/"
+		case "$_probe_free_slot_delegate_resolved" in
+		"$_probe_free_slot_delegate_root_prefix"*) ;;
+		*) _probe_free_slot_delegate_resolved="" ;;
+		esac
+		_probe_free_slot_delegate_local_resolved=$(_probe_free_slot_delegate_resolve_path "$_probe_free_slot_delegate_local_file") || _probe_free_slot_delegate_local_resolved=""
+		if [ -n "$_probe_free_slot_delegate_resolved" ] && [ -f "$_probe_free_slot_delegate_resolved" ]; then
+			_probe_free_slot_delegate_identity=$(_probe_free_slot_delegate_file_identity "$_probe_free_slot_delegate_resolved") || _probe_free_slot_delegate_identity=""
+		fi
+		if [ -n "$_probe_free_slot_delegate_local_resolved" ] && [ -f "$_probe_free_slot_delegate_local_resolved" ]; then
+			_probe_free_slot_delegate_local_identity=$(_probe_free_slot_delegate_file_identity "$_probe_free_slot_delegate_local_resolved") || _probe_free_slot_delegate_local_identity=""
+		fi
+		if [ -n "$_probe_free_slot_delegate_resolved" ] && [ -f "$_probe_free_slot_delegate_resolved" ] && [ -r "$_probe_free_slot_delegate_resolved" ] \
+			&& [ "$_probe_free_slot_delegate_resolved" != "$_probe_free_slot_delegate_local_resolved" ] \
+			&& [ -n "$_probe_free_slot_delegate_identity" ] && [ -n "$_probe_free_slot_delegate_local_identity" ] \
+			&& [ "$_probe_free_slot_delegate_identity" != "$_probe_free_slot_delegate_local_identity" ]; then
+			_probe_free_slot_delegate_target="$_probe_free_slot_delegate_resolved"
+		fi
+	fi
 fi
 
-IFS=',' read -ra _models <<<"$MODELS"
-for agent in "${_models[@]}"; do
-	agent="${agent#"${agent%%[![:space:]]*}"}"
-	agent="${agent%"${agent##*[![:space:]]}"}"
-	[ -z "$agent" ] && continue
-	model="$agent"
-	case "$agent" in
-	opencode:*) model="opencode/${agent#opencode:}" ;;
-	esac
-	key=$(printf '%s' "$agent" | tr ':/ ' '___')
-	state_file="$STATE_DIR/$key"
-	prev=""
-	[ -f "$state_file" ] && prev=$(cat "$state_file" 2>/dev/null)
-	queue_token=""
-	queue_token=$(AI_GENERATION_QUEUE_OWNER_PID="$$" ./lib/ai_generation_queue_cli.sh acquire radio)
-	queue_rc=$?
-	if [ "$queue_rc" -ne 0 ]; then
-		log "[FreeProbe] ${agent} skipped: AI queue unavailable (rc=${queue_rc})"
-		continue
-	fi
+if [ -n "$_probe_free_slot_delegate_target" ]; then
+	export SOREN_ROOT="$_probe_free_slot_delegate_local_root"
+	export DOCICH_ROOT="$_probe_free_slot_delegate_root"
+	exec bash "$_probe_free_slot_delegate_target" "$@"
+fi
 
-	case "$model" in
-	opencode/muse-spark-1.[23]-contributor-free)
-		out=$(python3 lib/opencode_rate_limit_guard.py "$TIMEOUT_SEC" bash "$gate_exec" "$opencode_bin" run --title docich:probe --print-logs --model "$model" \
-			'「はい」とだけ返してください。他の文字は出力しないでください。' </dev/null 2>&1)
-		;;
-	*)
-		out=$(timeout --kill-after=5s "$TIMEOUT_SEC" bash "$gate_exec" "$opencode_bin" run --title docich:probe --model "$model" \
-			'「はい」とだけ返してください。他の文字は出力しないでください。' </dev/null 2>&1)
-		;;
-	esac
-	rc=$?
-	[ -n "$queue_token" ] && AI_GENERATION_QUEUE_OWNER_PID="$$" ./lib/ai_generation_queue_cli.sh release radio "$queue_token" >/dev/null 2>&1 || true
-	if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'はい' && ! printf '%s' "$out" | grep -Eiq 'error|unexpected server'; then
-		printf 'ok %s\n' "$(date +%s)" >"$state_file"
-		if [ "${prev%% *}" != "ok" ] && [ -n "$prev" ]; then
-			log "[FreeProbe] ${agent} RECOVERED (prev=${prev})"
-			if [ -x ./overlay_notify.sh ]; then
-				./overlay_notify.sh radio "free枠復旧" "${agent} が応答を返しました。通常チェーンは休止期限後に再試行します。" "info" >/dev/null 2>&1 || true
-			fi
-		fi
-	else
-		reason="rc=$rc"
-		[ "$rc" -eq 79 ] && reason="rate_limited"
-		[ "$rc" -eq 124 ] && reason="timeout ${TIMEOUT_SEC}s"
-		printf '%s %s\n' "$(date +%s)" "$reason" >"$state_file"
-		log "[FreeProbe] ${agent} down (${reason})"
-	fi
-done
-exit 0
+# ADR 0006: 旧ローカル実装は撤去済み。docich委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する。
+echo "probe_free_slot.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+exit 78
