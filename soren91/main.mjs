@@ -1286,12 +1286,6 @@ async function main() {
   activeIsSharedMode = isSharedMode;
   activeOwnsContext = ownsContext;
 
-  if (isSharedMode) {
-    await setNormalGameLifecycle(browser, 'frozen').catch((err) => {
-      console.log(`[main] Normal sorengame freeze failed: ${err.message}`);
-    });
-  }
-
   let gamePage = null;
   try {
     if (isSharedMode && !ownsContext) {
@@ -1393,6 +1387,13 @@ async function main() {
 
     // タイトル画面: 名前入力 + PLAY
     await handleTitleScreen(gamePage);
+    // ready前の通常ゲームはまだ放送中の映像なので、準備中に凍結して
+    // 真っ黒/静止画へしない。代替画面の入力完了後にだけ停止する。
+    if (isSharedMode) {
+      await setNormalGameLifecycle(browser, 'frozen').catch((err) => {
+        console.log(`[main] Normal sorengame freeze before ready failed: ${err.message}`);
+      });
+    }
     writeFileSync(SOREN91_READY_FILE, new Date().toISOString() + '\n');
     console.log('[main] Soren91 ready marker written');
 
