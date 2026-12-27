@@ -1,10 +1,10 @@
 name: Overlay queue
 on:
   pull_request:
-    paths: ['overlay_notify.sh', 'generate_event_overlay.py', 'generate_soren_overlay.sh', 'tests/test_event_overlay_renderer.py', 'tests/test_overlay_notify_lock.py', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', '.github/workflows/overlay-queue.yml']
+    paths: ['overlay_notify.sh', 'generate_event_overlay.py', 'generate_soren_overlay.sh', 'tests/test_event_overlay_renderer.py', 'tests/test_overlay_notify_lock.py', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', 'system_progress_report.sh', 'tests/test_system_progress_report_delegation.sh', 'tests/fixtures/docich/system_progress_report.sh', '.github/workflows/overlay-queue.yml']
   push:
     branches: [main]
-    paths: ['overlay_notify.sh', 'generate_event_overlay.py', 'generate_soren_overlay.sh', 'tests/test_event_overlay_renderer.py', 'tests/test_overlay_notify_lock.py', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', '.github/workflows/overlay-queue.yml']
+    paths: ['overlay_notify.sh', 'generate_event_overlay.py', 'generate_soren_overlay.sh', 'tests/test_event_overlay_renderer.py', 'tests/test_overlay_notify_lock.py', 'tests/test_overlay_notify_delegation.sh', 'tests/fixtures/docich/lib/overlay_notify.sh', 'tests/fixtures/docich/src/docich/overlay_queue.py', 'system_progress_report.sh', 'tests/test_system_progress_report_delegation.sh', 'tests/fixtures/docich/system_progress_report.sh', '.github/workflows/overlay-queue.yml']
 permissions:
   contents: read
 jobs:
@@ -20,4 +20,5 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest tests.test_event_overlay_renderer tests.test_overlay_notify_lock tests.test_overlay_text
       - run: bash tests/test_overlay_notify_delegation.sh
-      - run: bash -n overlay_notify.sh
+      - run: bash tests/test_system_progress_report_delegation.sh
+      - run: bash -n overlay_notify.sh system_progress_report.sh
