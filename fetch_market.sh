@@ -69,7 +69,7 @@ if [ -n "$_fetch_market_delegate_root_raw" ] && [ -n "$_fetch_market_delegate_lo
 fi
 
 if [ -n "$_fetch_market_delegate_target" ]; then
-	export SOREN_ROOT="$_fetch_market_delegate_local_root"
+	export SOREN_ROOT="${SOREN_ROOT:-$_fetch_market_delegate_local_root}"
 	export DOCICH_ROOT="$_fetch_market_delegate_root"
 	exec bash "$_fetch_market_delegate_target" "$@"
 fi

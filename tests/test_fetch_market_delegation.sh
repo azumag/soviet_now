@@ -4,6 +4,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+unset SOREN_ROOT
 
 ok=0
 fail=0
@@ -40,6 +41,18 @@ fi
 out=$(DOCICH_ROOT="$TMP/docich" FETCH_MARKET_TEST_RC=23 bash "$ROOT/fetch_market.sh" --limit 3 2>/dev/null)
 rc=$?
 check "[ \"$rc\" -eq 23 ]" "canonical commandのexit statusを保持する"
+
+mkdir -p "$TMP/custom-runtime"
+out=$(DOCICH_ROOT="$TMP/docich" SOREN_ROOT="$TMP/custom-runtime" bash "$ROOT/fetch_market.sh" --limit 3 2>/dev/null)
+rc=$?
+check "[ \"$rc\" -eq 0 ]" "explicit SOREN_ROOTでもdelegationが成功する"
+if [ "$out" = "delegated:--limit 3:root:$TMP/custom-runtime" ]; then
+	printf 'ok - %s\n' "explicit SOREN_ROOTが保持される"
+	ok=$((ok + 1))
+else
+	printf 'not ok - %s\n' "explicit SOREN_ROOTが保持される"
+	fail=$((fail + 1))
+fi
 
 out=$(DOCICH_ROOT="$TMP/missing" bash "$ROOT/fetch_market.sh" --limit 3 2>"$TMP/missing.err")
 rc=$?
