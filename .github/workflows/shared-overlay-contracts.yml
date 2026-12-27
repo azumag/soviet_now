@@ -27,6 +27,8 @@ on:
       - 'tests/test_direct_overlay_surface_selection_delegate.mjs'
       - 'tests/test_twica_overlay_layout.mjs'
       - 'tests/test_twica_overlay_proxy.mjs'
+      - 'tests/test_twica_overlay_proxy_delegation.mjs'
+      - 'tests/fixtures/docich/lib/twica_overlay_proxy.cjs'
       - 'tests/test_twica_legacy_owner.mjs'
       - 'tests/test_game_lifecycle.sh'
   push:
@@ -56,6 +58,8 @@ on:
       - 'tests/test_direct_overlay_surface_selection_delegate.mjs'
       - 'tests/test_twica_overlay_layout.mjs'
       - 'tests/test_twica_overlay_proxy.mjs'
+      - 'tests/test_twica_overlay_proxy_delegation.mjs'
+      - 'tests/fixtures/docich/lib/twica_overlay_proxy.cjs'
       - 'tests/test_twica_legacy_owner.mjs'
       - 'tests/test_game_lifecycle.sh'
 
@@ -94,6 +98,7 @@ jobs:
           tests/test_overlay_monitor_animation_throttle.mjs
           tests/test_twica_overlay_layout.mjs
           tests/test_twica_overlay_proxy.mjs
+          tests/test_twica_overlay_proxy_delegation.mjs
           tests/test_twica_legacy_owner.mjs
       - name: Run direct stream and Hanjuku gap visibility regressions
         run: |

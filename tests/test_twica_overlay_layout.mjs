@@ -3,9 +3,13 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 import { installDirectOverlay, loadDirectOverlayConfig } from '../lib/direct_overlay.mjs';
+import { fileURLToPath } from 'node:url';
+
+const FIXTURE_DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 
 const base = {
   SOREN_STREAM_BACKEND: 'ffmpeg',
+  DOCICH_ROOT: FIXTURE_DOCICH_ROOT,
   SOREN_DIRECT_TWICA_OVERLAY_ENABLED: '1',
   SOREN_DIRECT_TWICA_OVERLAY_URL: 'https://twica.bluemoon.works/overlay/demo?pName=true',
 };

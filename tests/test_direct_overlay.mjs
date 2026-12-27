@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE_DOCICH_ROOT = path.join(TEST_DIR, 'fixtures', 'docich');
 
 
 test('direct overlay is enabled only for explicit Linux FFmpeg backend', () => {
@@ -114,6 +115,7 @@ test('overlay installer persists across reload and installs current page', async
 test('TwiCa external overlay rewrites to local proxy, keeps upstream, skips polling', () => {
   const config = loadDirectOverlayConfig({
     SOREN_STREAM_BACKEND: 'ffmpeg',
+    DOCICH_ROOT: FIXTURE_DOCICH_ROOT,
     SOREN_DIRECT_TWICA_OVERLAY_ENABLED: '1',
     SOREN_DIRECT_TWICA_OVERLAY_URL: 'https://twica.bluemoon.works/overlay/demo?pName=true',
   }, 'linux');
@@ -131,6 +133,7 @@ test('TwiCa external overlay rewrites to local proxy, keeps upstream, skips poll
   // プロキシポート変更も env で追随できる
   const custom = loadDirectOverlayConfig({
     SOREN_STREAM_BACKEND: 'ffmpeg',
+    DOCICH_ROOT: FIXTURE_DOCICH_ROOT,
     SOREN_DIRECT_TWICA_OVERLAY_ENABLED: '1',
     SOREN_DIRECT_TWICA_OVERLAY_URL: 'https://twica.bluemoon.works/overlay/demo?pName=true',
     SOREN_DIRECT_TWICA_PROXY_PORT: '19091',

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 import {
   rewriteTwicaOverlayUrl,
   startTwicaOverlayProxy,
