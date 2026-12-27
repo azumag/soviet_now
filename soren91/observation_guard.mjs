@@ -256,7 +256,7 @@ export function holdEscapeObservationReason(reason, { frameHealthy = false, loss
   return frameHealthy && !lossOverlay ? reason : 'uncalibrated';
 }
 
-export function markDropSent(calibration, now = Date.now(), { allowUnstable = false } = {}) {
+export function markDropSent(calibration, now = Date.now(), { allowUnstable = false, dropX = null } = {}) {
   if (!calibration || typeof calibration !== 'object') return false;
   const previous = observations.get(calibration);
   // The sent drop consumes the current piece, so its temporal identity must
@@ -277,8 +277,12 @@ export function markDropSent(calibration, now = Date.now(), { allowUnstable = fa
   // could not identify anything.
   pendingDrops.set(calibration, { at: now, previousAt: previous.at,
     previousCurrent: previewType(previous.next),
+    previousCurrentRadius: Number.isFinite(previous.next?.r) && previous.next.r > 0 ? previous.next.r : null,
+    previousStable: previous.stableFrames >= 2,
     previousPiecesLength: previous.pieces.length,
-    previousQueue: previous.detectedQueue.map(piece => piece ? { ...piece } : null) });
+    previousPieces: previous.pieces.map(piece => ({ ...piece })),
+    previousQueue: previous.detectedQueue.map(piece => piece ? { ...piece } : null),
+    dropX: Number.isFinite(dropX) ? dropX : null });
   pendingHolds.delete(calibration);
   return true;
 }
@@ -424,6 +428,104 @@ function measuredBoardRadius(piece) {
   return Number.isFinite(piece?.r) && piece.r > 0 ? piece.r : null;
 }
 
+const TEMPORAL_DROPSEED_MIN_RADIUS_RATIO = 0.58;
+const TEMPORAL_DROPSEED_MAX_RADIUS_RATIO = 1.35;
+const TEMPORAL_DROPSEED_MIN_HORIZONTAL = 1.2;
+const TEMPORAL_DROPSEED_HORIZONTAL_FACTOR = 1.8;
+const TEMPORAL_DROPSEED_MERGE_MARGIN = 1.0;
+
+function temporalReferenceRadius(piece, fallback = null) {
+  if (Number.isFinite(piece?.temporalPieceSeedMeasuredRadius) && piece.temporalPieceSeedMeasuredRadius > 0) {
+    return piece.temporalPieceSeedMeasuredRadius;
+  }
+  if (Number.isFinite(piece?.r) && piece.r > 0) return piece.r;
+  return fallback;
+}
+
+function temporalSeedMetadata(piece) {
+  const metadata = {};
+  if (piece?.temporalPieceSeedDropAt !== undefined) metadata.temporalPieceSeedDropAt = piece.temporalPieceSeedDropAt;
+  if (piece?.temporalPieceSeedMeasuredRadius !== undefined) {
+    metadata.temporalPieceSeedMeasuredRadius = piece.temporalPieceSeedMeasuredRadius;
+  }
+  return metadata;
+}
+
+function dropSeedMatchesPrevious(piece, previous) {
+  const radius = measuredBoardRadius(piece);
+  const previousMeasured = measuredBoardRadius(previous);
+  const previousReference = temporalReferenceRadius(previous, previousMeasured);
+  if (!Number.isFinite(piece?.x) || !Number.isFinite(piece?.y)
+      || !Number.isFinite(previous?.x) || !Number.isFinite(previous?.y)
+      || radius == null || previousMeasured == null || previousReference == null) return false;
+  const distance = Math.hypot(piece.x - previous.x, piece.y - previous.y);
+  if (distance > 0.28 + previousReference * 0.32) return false;
+  return [previousMeasured, previousReference].some(reference => reference > 0
+    && radius >= reference * 0.45 && radius <= reference * 1.35);
+}
+
+function dropSeedMergeRisk(candidate, pieces, type, radius, skipIndex = -1) {
+  if (!Array.isArray(pieces)) return false;
+  return pieces.some((piece, index) => {
+    if (index === skipIndex || !piece) return false;
+    const measured = measuredBoardRadius(piece);
+    const reference = temporalReferenceRadius(piece, measured);
+    if (measured == null || reference == null
+        || !Number.isFinite(piece?.x) || !Number.isFinite(piece?.y)) return false;
+    const sameType = piece.type === type;
+    const ambiguousSameSize = piece.type === 0
+      && measured >= radius * 0.75 && measured <= radius * TEMPORAL_DROPSEED_MAX_RADIUS_RATIO;
+    if (!sameType && !ambiguousSameSize) return false;
+    return Math.hypot(piece.x - candidate.x, piece.y - candidate.y)
+      <= radius + reference + TEMPORAL_DROPSEED_MERGE_MARGIN;
+  });
+}
+
+function seedDroppedPieceType(statePieces, pendingDrop, continuityPieces = []) {
+  if (!Array.isArray(statePieces) || statePieces.length === 0) return { pieces: statePieces, seeded: 0 };
+  const type = pendingDrop?.previousCurrent;
+  const radius = pendingDrop?.previousCurrentRadius;
+  const dropX = pendingDrop?.dropX;
+  if (!Number.isInteger(type) || type < TEMPORAL_PIECE_MIN_TYPE || type > 15
+      || !Number.isFinite(radius) || radius <= 0 || !Number.isFinite(dropX)
+      || pendingDrop?.previousStable !== true) {
+    return { pieces: statePieces, seeded: 0 };
+  }
+  const previousPieces = Array.isArray(pendingDrop?.previousPieces) ? pendingDrop.previousPieces : [];
+  const continuityMatches = Array.isArray(continuityPieces) ? continuityPieces : [];
+  const candidates = [];
+  for (let index = 0; index < statePieces.length; index++) {
+    const piece = statePieces[index];
+    if (piece?.type !== 0 || piece.fallback) continue;
+    const measured = measuredBoardRadius(piece);
+    if (!Number.isFinite(piece?.x) || !Number.isFinite(piece?.y) || measured == null) continue;
+    if (measured < radius * TEMPORAL_DROPSEED_MIN_RADIUS_RATIO
+        || measured > radius * TEMPORAL_DROPSEED_MAX_RADIUS_RATIO) continue;
+    if (Math.abs(piece.x - dropX) > Math.max(TEMPORAL_DROPSEED_MIN_HORIZONTAL,
+        radius * TEMPORAL_DROPSEED_HORIZONTAL_FACTOR)) continue;
+    if (previousPieces.some(previous => dropSeedMatchesPrevious(piece, previous))
+        || continuityMatches.some(previous => dropSeedMatchesPrevious(piece, previous))) continue;
+    candidates.push({ piece, index });
+  }
+  if (candidates.length !== 1) return { pieces: statePieces, seeded: 0 };
+  const [{ piece: candidate, index: candidateIndex }] = candidates;
+  if (dropSeedMergeRisk(candidate, previousPieces, type, radius)
+      || dropSeedMergeRisk(candidate, statePieces, type, radius, candidateIndex)) {
+    return { pieces: statePieces, seeded: 0 };
+  }
+  const pieces = statePieces.map((piece, index) => index === candidateIndex ? {
+    ...piece,
+    type,
+    r: radius,
+    typeEvidence: 'temporal-piece',
+    typeConfidence: TEMPORAL_PIECE_CARRY_CONFIDENCE,
+    temporalPiece: true,
+    temporalPieceSeedDropAt: pendingDrop.at,
+    temporalPieceSeedMeasuredRadius: measuredBoardRadius(candidate),
+  } : piece);
+  return { pieces, seeded: 1 };
+}
+
 // A piece cannot change type unless it is consumed by a merge. For the large,
 // sparse high types, a continuous one-to-one track is therefore stronger
 // evidence than a one-frame silhouette that lost its coloured flag fragments.
@@ -451,7 +553,7 @@ function temporalPieceAssignments(previousPieces, currentPieces) {
     const q = previousPieces[pi];
     if (!temporalTypeSource(q)) continue;
     const qRadius = measuredBoardRadius(q);
-    const referenceRadius = Number.isFinite(q?.r) && q.r > 0 ? q.r : qRadius;
+    const referenceRadius = temporalReferenceRadius(q, qRadius);
     if (!Number.isFinite(q?.x) || !Number.isFinite(q?.y) || qRadius == null || referenceRadius == null) continue;
     for (let ci = 0; ci < currentPieces.length; ci++) {
       const p = currentPieces[ci];
@@ -495,10 +597,10 @@ function temporalPieceAssignments(previousPieces, currentPieces) {
   return byCurrent;
 }
 
-function temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType) {
-  if (droppedType === previous.type) return true;
+function temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType, droppedAt = null) {
+  if (droppedType === previous.type && previous.temporalPieceSeedDropAt !== droppedAt) return true;
   const measured = measuredBoardRadius(previous);
-  const referenceRadius = Number.isFinite(previous?.r) && previous.r > 0 ? previous.r : measured;
+  const referenceRadius = temporalReferenceRadius(previous, measured);
   if (referenceRadius == null) return true;
   return continuityPieces.some((other, index) => {
     if (index === previousIndex) return false;
@@ -516,7 +618,7 @@ function temporalMergeVulnerable(previous, previousIndex, continuityPieces, drop
   });
 }
 
-function carryTemporalPieceTypes(statePieces, continuityPieces, { droppedType = null } = {}) {
+function carryTemporalPieceTypes(statePieces, continuityPieces, { droppedType = null, droppedAt = null } = {}) {
   if (!Array.isArray(statePieces) || !Array.isArray(continuityPieces)
       || continuityPieces.length === 0 || statePieces.length === 0) {
     return { pieces: statePieces, carried: 0 };
@@ -528,7 +630,7 @@ function carryTemporalPieceTypes(statePieces, continuityPieces, { droppedType = 
     if (previousIndex == null) return piece;
     const previous = continuityPieces[previousIndex];
     if (!temporalTypeSource(previous) || authoritativeCurrentType(piece)) return piece;
-    if (temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType)) return piece;
+    if (temporalMergeVulnerable(previous, previousIndex, continuityPieces, droppedType, droppedAt)) return piece;
     // A larger direct type may be the merged successor rather than a bad
     // reading of the parent. Never demote it back to the parent identity.
     if (piece.type > previous.type && piece.type <= 15) return piece;
@@ -544,6 +646,7 @@ function carryTemporalPieceTypes(statePieces, continuityPieces, { droppedType = 
       typeEvidence: 'temporal-piece',
       typeConfidence: sameTypeConfidence,
       temporalPiece: true,
+      ...temporalSeedMetadata(previous),
     };
   });
   return { pieces, carried };
@@ -767,11 +870,20 @@ export function gateObservation(state, calibration, now = Date.now()) {
     && Array.isArray(continuitySourcePieces)
     && Number.isFinite(continuitySourceAt) && now >= continuitySourceAt
     && now - continuitySourceAt <= TEMPORAL_CONTINUITY_MAX_AGE_MS;
+  const seedingFrameValid = state.mergeFlash !== true
+    && state.pieces.length <= 256
+    && state.pieces.every(piece => [piece.x, piece.y, piece.r].every(Number.isFinite) && piece.r > 0)
+    && usableCalibration(calibration, calibration.screen?.width, calibration.screen?.height);
+  const dropSeeded = postDropBoundary && seedingFrameValid && temporalPieceTypesEnabled()
+    ? seedDroppedPieceType(state.pieces, pendingDrop, continuitySourcePieces)
+    : { pieces: state.pieces, seeded: 0 };
   const temporalPieces = continuityUsable && temporalPieceTypesEnabled()
-    ? carryTemporalPieceTypes(state.pieces, continuitySourcePieces, {
+    ? carryTemporalPieceTypes(dropSeeded.pieces, continuitySourcePieces, {
       droppedType: postDropBoundary ? pendingDrop?.previousCurrent : null,
+      droppedAt: postDropBoundary ? pendingDrop?.at : null,
     })
-    : { pieces: state.pieces, carried: 0 };
+    : { pieces: dropSeeded.pieces, carried: 0 };
+  const temporalPieceCount = temporalPieces.carried + dropSeeded.seeded;
 
   const current = {
     ...state,
@@ -947,7 +1059,7 @@ export function gateObservation(state, calibration, now = Date.now()) {
       queueTransition: transition,
       frameGapMs: gapMs,
       sameTypeVerticalMotion,
-      temporalPieceTypes: temporalPieces.carried,
+      temporalPieceTypes: temporalPieceCount,
     },
   };
 }

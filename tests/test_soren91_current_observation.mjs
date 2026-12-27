@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { holdClickBoardX } from '../soren91/hold_input.mjs';
 import { createHoldEscapePolicy, gateObservation, holdEscapeFrames, holdEscapeIntervalMs,
   holdEscapeLimit, markDropSent, queueAdvanceEvidence } from '../soren91/observation_guard.mjs';
+import { TYPE_RADII } from '../soren91/strategy.mjs';
 
 const calibration = () => ({
   coordinateSchema: 2,
@@ -394,6 +395,155 @@ const untypedBoardPiece = (x, y, r, extra = {}) => ({
   type: 0, x, y, r, measuredRadius: r, confidence: 0.45,
   typeEvidence: 'untyped-silhouette', typeConfidence: 0, ...extra,
 });
+const highTypeObservation = (types, pieces = [], extra = {}) => {
+  const nextPieces = types.map(type => type == null ? null : ({
+    type, r: TYPE_RADII[type], confidence: 0.9,
+  }));
+  return {
+    state: 'MOVE',
+    pieces,
+    next: nextPieces[0],
+    nextPieces,
+    hold: null,
+    holdObservedEmpty: false,
+    garbage: { columns: [] },
+    ...extra,
+  };
+};
+
+test('a uniquely identified high-type drop seeds its known type onto an untyped landing silhouette', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.02, -3.41, 1.06),
+  ]), cal, 6000);
+  assert.equal(result.pieces[0].type, 11);
+  assert.equal(result.pieces[0].r, TYPE_RADII[11]);
+  assert.equal(result.pieces[0].typeEvidence, 'temporal-piece');
+  assert.equal(result.pieces[0].typeConfidence, 0.66);
+  assert.equal(result.perception.temporalPieceTypes, 1);
+
+  const carried = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.0, -3.4, 1.04),
+  ]), cal, 8200);
+  assert.equal(carried.pieces[0].type, 11);
+  assert.equal(carried.pieces[0].typeEvidence, 'temporal-piece');
+}));
+
+test('drop seeding uses drop x to reject shifted untyped distractors', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const before = [
+    untypedBoardPiece(-3.06, -3.53, 0.511),
+    untypedBoardPiece(-2.05, -3.03, 0.491),
+    untypedBoardPiece(2.73, -4.07, 0.31),
+  ];
+  gateObservation(highTypeObservation([11, 4, 6], before), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 4, 6], before), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([4, 6, 7], [
+    untypedBoardPiece(-1.02, -3.41, 1.038),
+    untypedBoardPiece(-2.61, -4.33, 0.577),
+    untypedBoardPiece(2.75, -4.77, 0.304),
+  ]), cal, 6000);
+  assert.equal(result.pieces[0].type, 11);
+  assert.equal(result.pieces[0].typeEvidence, 'temporal-piece');
+  assert.equal(result.pieces[1].type, 0);
+}));
+
+test('a seeded identity does not cross merge-like radius growth', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const seeded = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.0, -3.4, 1.0),
+  ]), cal, 6000);
+  assert.equal(seeded.pieces[0].type, 11);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.0, -3.4, 1.1),
+  ]), cal, 6200);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('drop seeding requires the recorded drop x', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.02, -3.41, 1.06),
+  ]), cal, 6000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('drop seeding does not claim a tracked untyped piece that drifts into the drop lane', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: 0 }), true);
+  const first = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(1.9, -3.2, 1.0),
+  ]), cal, 5000);
+  assert.equal(first.pieces[0].type, 0);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(1.7, -3.2, 1.0),
+  ]), cal, 6200);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('drop seeding rejects multiple untyped landing candidates', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.02, -3.41, 1.06),
+    untypedBoardPiece(0.7, -3.3, 1.0),
+  ]), cal, 6000);
+  assert.deepEqual(result.pieces.map(piece => piece.type), [0, 0]);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('drop seeding rejects a silhouette near a same-type merge partner', () => withRemoteCadence(() => {
+  const cal = calibration();
+  const partner = typedBoardPiece(11, 1.95, -3.2, 0.96, { r: TYPE_RADII[11] });
+  gateObservation(highTypeObservation([11, 2, 3], [partner]), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], [partner]), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-0.5, -3.15, 1.04),
+  ]), cal, 6000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('an unstable escape boundary cannot seed a dropped high-type piece', () => withRemoteCadence(() => {
+  const cal = calibration();
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000).perception.stableFrames, 1);
+  assert.equal(markDropSent(cal, 1500, { allowUnstable: true, dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.02, -3.41, 1.06),
+  ]), cal, 4500);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
+
+test('a merge flash cannot seed a dropped high-type piece', () => withRemoteCadence(() => {
+  const cal = calibration();
+  gateObservation(highTypeObservation([11, 2, 3], []), cal, 1000);
+  assert.equal(gateObservation(highTypeObservation([11, 2, 3], []), cal, 2200).state, 'MOVE');
+  assert.equal(markDropSent(cal, 2500, { dropX: -0.41 }), true);
+  const result = gateObservation(highTypeObservation([2, 3, 4], [
+    untypedBoardPiece(-1.02, -3.41, 1.06),
+  ], { mergeFlash: true }), cal, 6000);
+  assert.equal(result.pieces[0].type, 0);
+  assert.equal(result.perception.temporalPieceTypes, 0);
+}));
 
 test('a high-type piece identity survives a temporary untyped silhouette', () => withRemoteCadence(() => {
   const cal = calibration();
