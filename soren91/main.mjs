@@ -2298,6 +2298,7 @@ async function executeDrop(page, gameX, calibration, frame = null, options = {})
   // after an actual sent click; failed validation/aiming can never create it.
   markObservationDropSent(calibration, Date.now(), {
     allowUnstable: options.allowUnstableDropBoundary === true,
+    dropX: gameX,
   });
 }
 
