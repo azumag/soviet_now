@@ -1433,24 +1433,7 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
         # decide() のガードが全候補を skip → L2189 フォールバックが約25%の
         # ターンで強制発火 (DEADLINE_FALLBACK) → 早期ゲームオーバー (score 77〜827)
         # を招いたため revert。crosses_deadline は元の risk_top_after_drop を使用。
-        # docich#7420 (turn64/122/82): the elliptical compression can open a
-        # phantom pocket past a tall neighbour -- the piece then catches on the
-        # polygon flank high above the predicted landing and dies.  Where the
-        # uncompressed circle sweep disagrees with the ellipse by more than
-        # the divergence bound, the deep pocket is uncertain evidence, so the
-        # crossing evaluation (only -- scoring keeps the central estimate) is
-        # raised to the circle height.  Sparse early-game boards read identical
-        # landings under both models, so normal play is unaffected; measured
-        # on turn102's crowded non-death board 6/68 lanes stay non-crossing.
-        phantom_pocket_top = (
-            circle_ly + next_top_r
-            if circle_ly - ly_poly > PHANTOM_POCKET_DIVERGENCE
-            else None
-        )
-        deadline_risk_top = max(
-            risk_top_after_drop,
-            phantom_pocket_top if phantom_pocket_top is not None else risk_top_after_drop,
-        )
+        deadline_risk_top = risk_top_after_drop
         danger_direct_merge_available = any(
             m["grade"] == "DIRECT"
             and (
@@ -1528,6 +1511,16 @@ def analyze_drops(pieces, next_type, next_r, shapes=None, *, sample_xs_override=
                     if wall_hang_top_y is not None
                     else None,
                     "risk_top_y_after_drop": round(risk_top_after_drop, 3),
+                    # docich#7420 (turn82): divergence between the uncompressed
+                    # circle sweep and the elliptical landing.  A large positive
+                    # value means the deep pocket exists only under the
+                    # ellipse's horizontal compression -- the piece may catch
+                    # on a neighbour's polygon flank instead (phantom pocket).
+                    # Diagnostic for lane selection under uncertainty; the
+                    # crossing evaluation itself is unchanged because flagging
+                    # these lanes wholesale strips every safe lane from real
+                    # endgame boards (v747 turn149 fixture: 0/172 non-crossing).
+                    "pocket_divergence": round(circle_ly - ly_poly, 3),
                     "motion_uncertainty_margin": round(_motion_margin, 3),
                     "edge_occlusion_applied": bool(edge_occlusion.get("applied")),
                     "edge_occlusion_support_hit_id": edge_occlusion.get("support_hit_id"),
