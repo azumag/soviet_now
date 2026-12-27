@@ -1557,7 +1557,11 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
                         abs(float(item[1].get("x", 0.0) or 0.0)),
                     ),
                 )
-                if candidate_geom_top > best_safe_geom_top + 0.20:
+                # docich#7420 (turn82): only let geometry preempt toward a lane
+                # it reads as deadline-legal; escaping toward a lane geometry
+                # itself reads as deadly just reorders phantom lanes by noise.
+                if (candidate_geom_top > best_safe_geom_top + 0.20
+                        and best_safe_geom_top < deadline_y):
                     return best_safe_geom
                 # Keep the guard idempotent: once a lane is already the best
                 # geometric escape, do not fall through to the analyzer-risk
@@ -1627,6 +1631,23 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
         )
         if not deadline_escape and best_geom_top > candidate_geom_top - 0.25:
             return None
+        # docich#7420 (turn82): a least-bad swap among lanes geometry reads as
+        # over deadline reorders them by graze-inflated noise (turn82: phantom
+        # x=3.0 at geom 3.43 beat the genuinely marginal x=0.3).  When the
+        # pool holds a low-divergence lane whose penalty-adjusted risk is
+        # deadline-legal, the circle/ellipse agreement makes that analyzer
+        # reading trustworthy, so the confidence ordering downstream finds it
+        # without geometric noise -- yield to it.  When no confident legal
+        # lane exists (true despair or divergence unknown), the geometric
+        # least-bad swap remains the best available policy.  Divergence is
+        # the validator precisely because analyzer risk alone cannot be:
+        # this escape exists to catch analyzer underestimates.
+        if not deadline_escape and best_geom_top > deadline_y:
+            for option in deadline_landing_pool:
+                div = option.get("pocket_divergence")
+                if (type(div) in (int, float) and div < 0.5
+                        and risk_top(option) <= deadline_y):
+                    return None
         if (
             candidate.get("merge_grade", "NO") in ("DIRECT", "NEAR")
             and best_geom.get("merge_grade", "NO") == "NO"
