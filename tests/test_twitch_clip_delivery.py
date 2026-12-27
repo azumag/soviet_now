@@ -12,6 +12,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TOKEN_SENTINEL = "test-token-do-not-log"
+BEARER_PREFIX = "Authorization: " + "Bearer "
+
 
 
 class ClipSandbox(unittest.TestCase):
@@ -19,18 +22,19 @@ class ClipSandbox(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="soren-clip-test-")
         self.addCleanup(self.temporary.cleanup)
         self.work = Path(self.temporary.name)
-        for name in ("bin", "lib", "tmp/clip_queue/done", "tmp/markers", "tmp/debug"):
+        for name in ("bin", "lib", "docich/lib", "tmp/clip_queue/done", "tmp/markers", "tmp/debug"):
             (self.work / name).mkdir(parents=True, exist_ok=True)
         self.env = {
             "PATH": str(self.work / "bin") + os.pathsep + os.environ["PATH"],
             "TWITCH_CLIENT_ID": "test-client",
             "TWITCH_BROADCASTER_ID": "1234",
-            "TWITCH_CLIP_TOKEN": "test-token-do-not-log",
+            "TWITCH_CLIP_TOKEN": TOKEN_SENTINEL,
             "TWITCH_CLIP_ENABLED": "1",
             "TWITCH_CLIP_POLL_MAX": "2",
             "TWITCH_CLIP_POLL_INTERVAL_SEC": "0",
             "SOVIET_CELEBRATION_BLUESKY_ENABLED": "0",
         }
+        self.env["DOCICH_ROOT"] = str(self.work / "docich")
 
     def executable(self, path, source):
         target = self.work / path
@@ -48,6 +52,9 @@ class TwitchClipHTTPFixture(ClipSandbox):
     def setUp(self):
         super().setUp()
         shutil.copy(ROOT / "twitch_clip.sh", self.work / "twitch_clip.sh")
+        shutil.copy(ROOT / "tests/fixtures/docich/twitch_clip.sh", self.work / "docich/twitch_clip.sh")
+        shutil.copy(ROOT / "tests/fixtures/docich/lib/curl_secure.sh", self.work / "docich/lib/curl_secure.sh")
+        shutil.copy(ROOT / "lib/curl_secure.sh", self.work / "lib/curl_secure.sh")
         (self.work / "lib/outbound_queue.sh").write_text(
             'enqueue_chat_message() { printf "%s\\n" "$1" >> chat.txt; }\n'
         )
@@ -59,9 +66,16 @@ post = '-X' in args
 assert '--connect-timeout' in args and '--max-time' in args
 with open('http_calls.txt', 'a') as f:
     f.write(('POST' if post else 'GET') + '\\n')
+assert not any(a.startswith('Authorization:') for a in args), 'authorization must not be in argv'
+config = sys.stdin.read()
+auth = ''
+for line in config.splitlines():
+    if line.startswith('header = "Authorization:'):
+        auth = line[len('header = "'):-1]
 with open('auth_headers.txt', 'a') as f:
-    f.write(next((a for a in args if a.startswith('Authorization:')), '') + '\\n')
-mode = os.environ.get('HTTP_TEST_MODE', 'success')
+    f.write(auth + '\\n')
+mode_file = Path('http_mode.txt')
+mode = mode_file.read_text().strip() if mode_file.exists() else 'success'
 if post:
     if mode == 'timeout':
         print('000')
@@ -79,9 +93,9 @@ else:
 """)
 
     def run_clip(self, mode="success"):
-        self.env["HTTP_TEST_MODE"] = mode
+        (self.work / "http_mode.txt").write_text(mode)
         result = self.run_shell("bash ./twitch_clip.sh celebration soviet")
-        self.assertNotIn("test-token-do-not-log", result.stdout + result.stderr)
+        self.assertNotIn(TOKEN_SENTINEL, result.stdout + result.stderr)
         return result
 
 
@@ -125,6 +139,29 @@ class TwitchClipHTTPTests(TwitchClipHTTPFixture):
         self.assertEqual(result.returncode, 1)
         self.assertEqual((self.work / "http_calls.txt").read_text(), "POST\nGET\nGET\n")
         self.assertFalse((self.work / "chat.txt").exists())
+
+    def test_accepted_receipt_resume_uses_auth_on_get_without_reposting(self):
+        (self.work / "tools").mkdir()
+        shutil.copy(ROOT / "tests/fixtures/docich/tools/clip_receipt.py", self.work / "tools/clip_receipt.py")
+        receipt = self.work / "receipt.json"
+        setup = subprocess.run(
+            ["python3", str(self.work / "tools/clip_receipt.py"), str(receipt), "accepted", "TestClip"],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        result = self.run_shell(f"bash ./twitch_clip.sh celebration soviet {receipt}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.work / "http_calls.txt").read_text(), "GET\n")
+        self.assertEqual((self.work / "auth_headers.txt").read_text(),
+                         BEARER_PREFIX + TOKEN_SENTINEL + "\n")
+
+    def test_missing_canonical_target_fails_closed(self):
+        target = self.work / "docich/twitch_clip.sh"
+        target.rename(self.work / "docich/twitch_clip.sh.saved")
+        result = self.run_shell("bash ./twitch_clip.sh celebration soviet")
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("local implementation removed", result.stderr)
 
 
 class ClipQueueTests(ClipSandbox):
