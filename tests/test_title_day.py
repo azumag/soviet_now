@@ -5,10 +5,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+GOOD_TOKEN = "dummy-test-token-not-a-secret"
 
 
 def now_iso() -> str:
@@ -43,6 +43,7 @@ class TitleDayTest(unittest.TestCase):
         ops_brief=None,
         channel_failure=False,
         mode="--dry-run",
+        missing_canonical=False,
     ):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)
@@ -50,12 +51,23 @@ class TitleDayTest(unittest.TestCase):
             self.last_patch_log = ""
             (p / "lib").mkdir()
             (p / "docich" / "lib").mkdir(parents=True)
+            shutil.copy(ROOT / "update_stream_title_day.sh", p / "update_stream_title_day.sh")
             shutil.copy(ROOT / "lib/stream_title_public.py", p / "lib/stream_title_public.py")
             shutil.copy(ROOT / "lib/docich_queue_helper.py", p / "lib/docich_queue_helper.py")
+            shutil.copy(ROOT / "lib/curl_secure.sh", p / "lib/curl_secure.sh")
             shutil.copy(
                 ROOT / "tests/fixtures/docich/lib/stream_title_public.py",
                 p / "docich" / "lib" / "stream_title_public.py",
             )
+            shutil.copy(
+                ROOT / "tests/fixtures/docich/lib/curl_secure.sh",
+                p / "docich" / "lib" / "curl_secure.sh",
+            )
+            if not missing_canonical:
+                shutil.copy(
+                    ROOT / "tests/fixtures/docich/update_stream_title_day.sh",
+                    p / "docich" / "update_stream_title_day.sh",
+                )
             (p / "lib/stream_title_sync.py").write_text(
                 "\n".join([
                     "import os, sys",
@@ -67,7 +79,6 @@ class TitleDayTest(unittest.TestCase):
             )
             skip_log = p / "skip.log"
             patch_log = p / "patch.log"
-            shutil.copy(ROOT / "update_stream_title_day.sh", p)
 
             if viewer is not None or ops_brief is not None:
                 (p / "prompts").mkdir()
@@ -76,24 +87,28 @@ class TitleDayTest(unittest.TestCase):
             if ops_brief is not None:
                 (p / "prompts/ops_brief.md").write_text(ops_brief, encoding="utf-8")
 
+            (p / "owner.txt").write_text(owner, encoding="utf-8")
+            (p / "title.txt").write_text(title, encoding="utf-8")
+            if channel_failure:
+                (p / "channel_failure").write_text("1", encoding="utf-8")
             (p / "curl").write_text(
                 r'''#!/bin/bash
-if [ -n "${PATCH_LOG:-}" ]; then
-  case "$*" in
-   *"-X PATCH"*) printf '%s\n' "$*" >>"$PATCH_LOG" ;;
-  esac
-fi
+config=$(cat)
+printf '%s\n' "$config" >> curl_configs.txt
 case "$*" in
  *oauth2/validate*)
-  case "$*" in
-  *OAuth\ bad*) echo '{"client_id":"app","user_id":"123","scopes":[]}' ;;
-  *) printf '{"client_id":"app","user_id":"%s","scopes":["channel:manage:broadcast"]}' "$TEST_OWNER" ;;
+  case "$config" in
+  *"Authorization: OAuth bad"*) printf '{"client_id":"app","user_id":"%s","scopes":[]}' "$(cat owner.txt)" ;;
+  *) printf '{"client_id":"app","user_id":"%s","scopes":["channel:manage:broadcast"]}' "$(cat owner.txt)" ;;
   esac ;;
+ *"-X PATCH"*)
+  printf '%s\n' "$*" >> patch.log
+  printf '204' ;;
 *)
- if [ "$TEST_CHANNEL_FAILURE" = "1" ]; then
+ if [ -f channel_failure ]; then
   printf '{"data":[]}'
  else
-  printf '{"data":[{"title":"%s"}]}' "$TEST_TITLE"
+  printf '{"data":[{"title":"%s"}]}' "$(cat title.txt)"
  fi ;;
 esac
 '''
@@ -105,12 +120,8 @@ esac
                 "TWITCH_BROADCASTER_ID": "123",
                 "TWITCH_TITLE_TOKEN": "",
                 "TWITCH_PREDICTIONS_TOKEN": "bad",
-                "TWITCH_BOT_TOKEN": "good",
-                "TEST_OWNER": owner,
-                "TEST_TITLE": title,
-                "TEST_CHANNEL_FAILURE": "1" if channel_failure else "0",
+                "TWITCH_BOT_TOKEN": GOOD_TOKEN,
                 "SYNC_SKIP_LOG": str(skip_log),
-                "PATCH_LOG": str(patch_log),
                 "DOCICH_ROOT": str(p / "docich"),
             }
             result = subprocess.run(
@@ -123,6 +134,8 @@ esac
                 self.last_skip_log = skip_log.read_text(encoding="utf-8")
             if patch_log.exists():
                 self.last_patch_log = patch_log.read_text(encoding="utf-8")
+            self.last_patch_path = patch_log
+            self.last_root = p
             return result
 
     def test_scope_fallback_normalizes_day_prefix(self):
@@ -130,7 +143,7 @@ esac
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("TWITCH_BOT_TOKEN", r.stderr)
         self.assertRegex(r.stdout, r"^\[day\d+\] Keep Title intact\n$")
-        self.assertNotIn("good", r.stderr)
+        self.assertNotIn(GOOD_TOKEN, r.stderr)
 
     def test_twitch_read_failure_records_skip_before_returning(self):
         r = self.run_script(channel_failure=True)
@@ -150,7 +163,6 @@ esac
         )
 
     def test_bare_viewer_line_is_not_adopted(self):
-        # 契約メタデータ（確認段階・生成日時）のない旧形式は採用しない。
         r = self.run_script(viewer="# generated\n- 裸のタイトル行\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"^\[day\d+\] Keep Title intact\n$")
@@ -168,13 +180,11 @@ esac
         self.assertRegex(r.stdout, r"^\[day\d+\] Keep Title intact\n$")
 
     def test_scoped_viewer_title_requires_matching_game(self):
-        # curl stub は game_name を返さないため、scope付き候補は fail-closed で不採用。
         r = self.run_script(viewer=viewer_candidate(valid_scope="NetHack"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"^\[day\d+\] Keep Title intact\n$")
 
     def test_rejected_candidate_same_text_falls_back(self):
-        # 期限切れ候補の本文が現タイトル本文と同じなら、再採用せずfallbackへ。
         same_text = "NetHackでAIが長期攻略に挑戦"
         r = self.run_script(
             viewer=viewer_candidate(title=same_text, generated_at=iso_days_ago(8)),
@@ -187,7 +197,6 @@ esac
         )
 
     def test_scope_mismatched_candidate_same_text_falls_back(self):
-        # category-only で別カテゴリへ移った後の、scope不一致本文の維持を防ぐ。
         same_text = "NetHackでAIが長期攻略に挑戦"
         r = self.run_script(
             viewer=viewer_candidate(title=same_text, valid_scope="NetHack"),
@@ -246,6 +255,12 @@ esac
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"^\[day\d+\] play status\n$")
         self.assertNotIn("[Robots]", r.stdout)
+
+    def test_missing_canonical_target_fails_closed(self):
+        r = self.run_script(missing_canonical=True)
+        self.assertEqual(r.returncode, 78)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("local implementation removed", r.stderr)
 
 
 if __name__ == "__main__":
