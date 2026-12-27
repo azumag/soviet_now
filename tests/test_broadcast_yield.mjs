@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 
 import { broadcastYieldActive, broadcastYieldAudit } from '../lib/broadcast_yield.mjs';
 import { ExternalGameAudio } from '../external_game_audio.mjs';

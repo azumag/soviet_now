@@ -21,12 +21,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def write_yield_docich(root):
     target = os.path.join(root, "lib", "broadcast_yield.sh")
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    for name in ("broadcast_yield.sh", "chat_clip_queue.sh", "overlay_notify.sh"):
-        shutil.copy2(
-            os.path.join(REPO, "tests", "fixtures", "docich", "lib", name),
-            os.path.join(root, "lib", name),
-        )
-    for name in ("broadcast_yield_control.sh", "twitch_clip.sh"):
+    fixture_lib = os.path.join(REPO, "tests", "fixtures", "docich", "lib")
+    for name in os.listdir(fixture_lib):
+        source = os.path.join(fixture_lib, name)
+        if os.path.isfile(source):
+            shutil.copy2(source, os.path.join(root, "lib", name))
+    for name in ("broadcast_yield_control.sh", "twitch_clip.sh", "update_stream_game.sh"):
         shutil.copy2(
             os.path.join(REPO, "tests", "fixtures", "docich", name),
             os.path.join(root, name),
