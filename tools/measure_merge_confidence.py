@@ -6,11 +6,17 @@ DIRECT 格付けの 45% が overlap < 0.1 のナイフエッジという fixture
 どの程度の頻度で、どのマージン帯で起きているかを出す。これはナイフエッジ降格/免除ゲート
 の影響量の事前計測になる。
 
+さらに連続する行どうしを比較し、記録された decision_x への投下で実際に併合が起きたかを
+ピース数の増減から推定する。これはナイフエッジ帯の実成立率そのもので、fixture では
+得られない検証値になる。
+
 使い方:
     python3 tools/measure_merge_confidence.py --corpus <dir> [--limit 3000]
 """
 import argparse
 import collections
+import glob
+import json
 import os
 import sys
 
@@ -48,6 +54,91 @@ def band(ov):
     if ov < 0.2:
         return "shallow<0.2"
     return "solid>=0.2"
+
+
+def merge_outcome_rows(corpus, limit):
+    """連続する2行で、投下後に併合が起きたかをピース数差から推定する。
+
+    1手でピースは1個増え、併合1回で1個減る (2個が1個になる)。したがって
+    piece_count の差は 1 - 併合回数。turn が連続しない行・game 切替わりは捨てる。
+    """
+    paths = sorted(glob.glob(os.path.join(corpus, "*.jsonl")))
+    if not paths:
+        paths = sorted(glob.glob(os.path.join(corpus, "*", "*.jsonl")))
+    for path in paths:
+        if "latest" in path:
+            continue
+        try:
+            rows = [json.loads(l) for l in open(path) if l.strip()]
+        except Exception:
+            continue
+        rows = [r for r in rows if isinstance(r.get("turn"), int)]
+        rows.sort(key=lambda r: r["turn"])
+        for prev, cur in zip(rows, rows[1:]):
+            if cur["turn"] != prev["turn"] + 1:
+                continue
+            for row in (prev, cur):
+                if row.get("piece_count") is None:
+                    snap = (row.get("state_snapshot") or {}).get("pieces")
+                    if isinstance(snap, list):
+                        row["piece_count"] = len(snap)
+            if cur.get("piece_count") is None or prev.get("piece_count") is None:
+                continue
+            yield prev, cur
+
+
+def outcome_analysis(corpus, sr, ab, shapes, limit):
+    """記録された decision_x への投下について、overlap 帯ごとの実成立率を出す。"""
+    import collections as _c
+    seen = 0
+    bet_outcome = _c.Counter()   # (band, merged|no_merge)
+    totals = _c.Counter()
+    for prev, cur in merge_outcome_rows(corpus, limit):
+        ntype = prev.get("next_type")
+        x = prev.get("decision_x")
+        pieces = (prev.get("state_snapshot") or {}).get("pieces") or []
+        if not ntype or x is None or not pieces:
+            continue
+        types = {str(p["type"]) for p in pieces} | {str(ntype)}
+        gs = {
+            "state": "MOVE",
+            "score": prev.get("score", 0),
+            "pieceCount": prev.get("piece_count", len(pieces)),
+            "piece_count": prev.get("piece_count", len(pieces)),
+            "makeSorenCount": 0,
+            "record": 0,
+            "deadline_crossed": bool(prev.get("deadline_crossed")),
+            "deadline_y": prev.get("deadline_y", 3.32),
+            "pieces": [dict(p) for p in pieces],
+            "shapes": {k: v for k, v in shapes.items() if k in types},
+            "next": {"type": ntype, "r": ab.TYPE_RADII.get(ntype, 0.5), "x": 0},
+        }
+        try:
+            analysis = sr.build_analysis(gs)
+        except Exception:
+            continue
+        results = analysis.get("results") or []
+        if not results:
+            continue
+        lane = min(results, key=lambda r: abs(r["x"] - float(x)))
+        grade = str(lane.get("merge_grade", "NO"))
+        if grade not in ("DIRECT", "NEAR"):
+            continue
+        seen += 1
+        if seen > limit:
+            break
+        ov = overlap_of(lane)
+        delta = int(cur["piece_count"]) - int(prev["piece_count"])
+        merged = delta <= 0   # 1 - merges <= 0 なら1回以上併合が起きた
+        bet_outcome[(band(ov), "merged" if merged else "no_merge")] += 1
+        totals[band(ov)] += 1
+    print("merge bet outcomes by overlap band (recorded production decisions):")
+    for b in ("negative", "knife<0.1", "shallow<0.2", "solid>=0.2", "unknown"):
+        tot = totals.get(b, 0)
+        if not tot:
+            continue
+        m = bet_outcome.get((b, "merged"), 0)
+        print("  %-10s n=%-5d merged=%-5d rate=%.2f" % (b, tot, m, m / tot))
 
 
 def main():
@@ -109,6 +200,7 @@ def main():
     print("chosen DIRECT: %d  bands: %s" % (total_direct, dict(chosen_direct)))
     print("chosen DIRECT crossing-merge bets: %d  bands: %s" % (total_cross, dict(chosen_direct_crossing)))
     print("rescue merge available: %d turns, not taken (non-merge chosen): %d" % (rescue_turns, rescue_available_but_not_taken))
+    outcome_analysis(args.corpus, sr, ab, shapes, args.limit)
     return 0
 
 
