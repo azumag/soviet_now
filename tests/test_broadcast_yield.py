@@ -26,6 +26,11 @@ def write_yield_docich(root):
             os.path.join(REPO, "tests", "fixtures", "docich", "lib", name),
             os.path.join(root, "lib", name),
         )
+    for name in ("broadcast_yield_control.sh", "twitch_clip.sh"):
+        shutil.copy2(
+            os.path.join(REPO, "tests", "fixtures", "docich", name),
+            os.path.join(root, name),
+        )
     return root
 
 
