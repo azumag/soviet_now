@@ -30,6 +30,8 @@ on:
       - 'tests/test_twica_overlay_proxy_delegation.mjs'
       - 'tests/fixtures/docich/lib/twica_overlay_proxy.cjs'
       - 'tests/test_twica_legacy_owner.mjs'
+      - 'tests/test_twica_legacy_owner_delegation.mjs'
+      - 'tests/fixtures/docich/lib/twica_legacy_owner.cjs'
       - 'tests/test_game_lifecycle.sh'
   push:
     branches: [main]
@@ -61,6 +63,8 @@ on:
       - 'tests/test_twica_overlay_proxy_delegation.mjs'
       - 'tests/fixtures/docich/lib/twica_overlay_proxy.cjs'
       - 'tests/test_twica_legacy_owner.mjs'
+      - 'tests/test_twica_legacy_owner_delegation.mjs'
+      - 'tests/fixtures/docich/lib/twica_legacy_owner.cjs'
       - 'tests/test_game_lifecycle.sh'
 
 permissions:
@@ -100,6 +104,7 @@ jobs:
           tests/test_twica_overlay_proxy.mjs
           tests/test_twica_overlay_proxy_delegation.mjs
           tests/test_twica_legacy_owner.mjs
+          tests/test_twica_legacy_owner_delegation.mjs
       - name: Run direct stream and Hanjuku gap visibility regressions
         run: |
           python3 -m unittest discover -s tests -p test_hanjuku_gap_full_visibility.py
