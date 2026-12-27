@@ -8248,7 +8248,7 @@ class TestImproveOverlay(unittest.TestCase):
         config = (REPO_ROOT / "core/config.sh").read_text()
         improve = (REPO_ROOT / "strategy/improve.sh").read_text()
         monitor = (REPO_ROOT / "monitor_improve_runtime.sh").read_text()
-        overlay = (REPO_ROOT / "generate_improve_overlay.sh").read_text()
+        overlay = (REPO_ROOT / "tests" / "fixtures" / "docich" / "generate_improve_overlay.sh").read_text()
         loop = (REPO_ROOT / "soren_loop.sh").read_text()
 
         self.assertIn("IMPROVE_OVERLAY_HTML_FILE", config)
