@@ -109,6 +109,9 @@ class SorenOverlayCacheTests(unittest.TestCase):
         docich_helper = self.root / "docich-fixture" / "lib" / "viewer_chat_cache.py"
         docich_helper.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / "tests/fixtures/docich/lib/viewer_chat_cache.py", docich_helper)
+        docich_monitor = self.root / "docich-fixture" / "viewer_chat_monitor.sh"
+        shutil.copyfile(ROOT / "tests/fixtures/docich/viewer_chat_monitor.sh", docich_monitor)
+        docich_monitor.chmod(0o755)
         shutil.copyfile(ROOT / "viewer_chat_monitor.sh",
                         self.root / "viewer_chat_monitor.sh")
         (self.root / "viewer_chat_monitor.sh").chmod(0o755)

@@ -1,126 +1,80 @@
-#!/bin/bash
-# viewer_chat_monitor.sh - summarize recent viewer chat for monitoring surfaces.
+#!/usr/bin/env bash
+# viewer_chat_monitor.sh - docich canonical viewer chat monitor delegation shim.
+# The implementation moved to docich viewer_chat_monitor.sh (ADR 0006).
+# This shim validates the delegation target before exec so a missing or
+# symlink-escaping deployment fails closed instead of silently using a stale
+# local copy.
+#
+# Usage (docich 委譲前と同一): ./viewer_chat_monitor.sh [line|json]
 
-set -euo pipefail
-cd "$(dirname "$0")"
+set -u
 
-[ -f .env ] && set -a && . ./.env && set +a
-# shellcheck source=/dev/null
-source ./eloop_lib.sh
-
-mode="${1:-line}"
-
-python3 - \
-	"${VIEWER_CHAT_MONITOR_SOURCE:-tmp/.twitch_chat/comment_context_history.log}" \
-	"${VIEWER_CHAT_MONITOR_FILE:-tmp/state/viewer_chat_monitor.json}" \
-	"${VIEWER_CHAT_MONITOR_LOOKBACK:-200}" \
-	"$mode" <<'PY'
-import json
-import os
-import re
-import sys
-import time
-
-from lib.viewer_chat_cache import monitor_lookback, source_snapshot
-
-source_file, out_file, lookback_raw, mode = sys.argv[1:5]
-CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-def as_int(value, default):
-    try:
-        return int(value)
-    except Exception:
-        return default
-
-def is_observer_comment(line):
-    if looks_like_binary_noise(line):
-        return False
-    text = sanitize_text(line).strip()
-    if not text:
-        return False
-    low = text.lower()
-    if low.startswith(("streamelements:", "nightbot:")):
-        return False
-    # Card gacha/result lines dominate comment history but are operational
-    # noise for strategy monitoring.
-    if text.startswith("@") and ("獲得しました" in text or "連ガチャ" in text):
-        return False
-    if "Twitchエモート:" in text or "種中" in text:
-        return False
-    if re.search(r"https?://", text):
-        return False
-    if ":" not in text:
-        return False
-    message = text.split(":", 1)[1].strip()
-    if len(message) < 2:
-        return False
-    if looks_like_emote_only(message):
-        return False
-    return True
-
-def looks_like_emote_only(message):
-    parts = message.split()
-    if len(parts) != 1:
-        return False
-    token = parts[0]
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,40}", token):
-        return False
-    return bool(re.search(r"[a-z][A-Z]", token) or token.lower().startswith(("azumag", "unagee")))
-
-def looks_like_binary_noise(line):
-    if not line:
-        return False
-    control_count = len(CONTROL_RE.findall(line))
-    return control_count >= 3 or control_count > max(1, len(line) // 8)
-
-def sanitize_text(line):
-    return CONTROL_RE.sub(" ", line)
-
-def compact(line):
-    return re.sub(r"\s+", " ", sanitize_text(line).strip())[:96]
-
-lookback = monitor_lookback(lookback_raw)
-try:
-    stream = open(source_file, encoding="utf-8", errors="ignore")
-except FileNotFoundError:
-    snapshot = None
-    raw_lines = []
-except OSError:
-    # A transient read failure must not publish an empty successful watermark.
-    # Preserve the previous summary and let the next render retry.
-    sys.exit(1)
-else:
-    try:
-        with stream as f:
-            # Record the opened input before read, not the later JSON write time.
-            # Changes during read/publication remain visible to the next refresh.
-            snapshot = source_snapshot(os.fstat(f.fileno()))
-            raw_lines = f.read().splitlines()
-    except OSError:
-        sys.exit(1)
-
-lines = [compact(raw) for raw in raw_lines[-lookback:] if is_observer_comment(raw)]
-recent = lines[-3:]
-latest = recent[-1] if recent else ""
-payload = {
-    "epoch": int(time.time()),
-    "source": source_file,
-    "source_snapshot": snapshot,
-    "lookback": lookback,
-    "latest": latest,
-    "recent": recent,
-    "count": len(lines),
+_viewer_chat_monitor_delegate_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
 }
-os.makedirs(os.path.dirname(out_file) or ".", exist_ok=True)
-tmp = out_file + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(payload, f, ensure_ascii=False)
-os.replace(tmp, out_file)
 
-if mode == "json":
-    print(json.dumps(payload, ensure_ascii=False))
-elif latest:
-    print(latest)
-else:
-    print("none")
-PY
+_viewer_chat_monitor_delegate_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
+}
+
+_viewer_chat_monitor_delegate_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _viewer_chat_monitor_delegate_script_dir=""
+_viewer_chat_monitor_delegate_local_root="$_viewer_chat_monitor_delegate_script_dir"
+_viewer_chat_monitor_delegate_local_file="$_viewer_chat_monitor_delegate_script_dir/viewer_chat_monitor.sh"
+_viewer_chat_monitor_delegate_target=""
+_viewer_chat_monitor_delegate_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_viewer_chat_monitor_delegate_root=""
+_viewer_chat_monitor_delegate_candidate=""
+_viewer_chat_monitor_delegate_resolved=""
+_viewer_chat_monitor_delegate_root_prefix=""
+_viewer_chat_monitor_delegate_local_resolved=""
+_viewer_chat_monitor_delegate_identity=""
+_viewer_chat_monitor_delegate_local_identity=""
+if [ -n "$_viewer_chat_monitor_delegate_root_raw" ] && [ -n "$_viewer_chat_monitor_delegate_local_root" ]; then
+	_viewer_chat_monitor_delegate_root=$(cd -P "$_viewer_chat_monitor_delegate_root_raw" 2>/dev/null && pwd -P) || _viewer_chat_monitor_delegate_root=""
+	if [ -n "$_viewer_chat_monitor_delegate_root" ]; then
+		_viewer_chat_monitor_delegate_candidate="$_viewer_chat_monitor_delegate_root/viewer_chat_monitor.sh"
+		_viewer_chat_monitor_delegate_resolved=$(_viewer_chat_monitor_delegate_resolve_path "$_viewer_chat_monitor_delegate_candidate") || _viewer_chat_monitor_delegate_resolved=""
+		_viewer_chat_monitor_delegate_root_prefix="${_viewer_chat_monitor_delegate_root%/}/"
+		case "$_viewer_chat_monitor_delegate_resolved" in
+		"$_viewer_chat_monitor_delegate_root_prefix"*) ;;
+		*) _viewer_chat_monitor_delegate_resolved="" ;;
+		esac
+		_viewer_chat_monitor_delegate_local_resolved=$(_viewer_chat_monitor_delegate_resolve_path "$_viewer_chat_monitor_delegate_local_file") || _viewer_chat_monitor_delegate_local_resolved=""
+		if [ -n "$_viewer_chat_monitor_delegate_resolved" ] && [ -f "$_viewer_chat_monitor_delegate_resolved" ]; then
+			_viewer_chat_monitor_delegate_identity=$(_viewer_chat_monitor_delegate_file_identity "$_viewer_chat_monitor_delegate_resolved") || _viewer_chat_monitor_delegate_identity=""
+		fi
+		if [ -n "$_viewer_chat_monitor_delegate_local_resolved" ] && [ -f "$_viewer_chat_monitor_delegate_local_resolved" ]; then
+			_viewer_chat_monitor_delegate_local_identity=$(_viewer_chat_monitor_delegate_file_identity "$_viewer_chat_monitor_delegate_local_resolved") || _viewer_chat_monitor_delegate_local_identity=""
+		fi
+		if [ -n "$_viewer_chat_monitor_delegate_resolved" ] && [ -f "$_viewer_chat_monitor_delegate_resolved" ] && [ -r "$_viewer_chat_monitor_delegate_resolved" ] \
+			&& [ "$_viewer_chat_monitor_delegate_resolved" != "$_viewer_chat_monitor_delegate_local_resolved" ] \
+			&& [ -n "$_viewer_chat_monitor_delegate_identity" ] && [ -n "$_viewer_chat_monitor_delegate_local_identity" ] \
+			&& [ "$_viewer_chat_monitor_delegate_identity" != "$_viewer_chat_monitor_delegate_local_identity" ]; then
+			_viewer_chat_monitor_delegate_target="$_viewer_chat_monitor_delegate_resolved"
+		fi
+	fi
+fi
+
+if [ -n "$_viewer_chat_monitor_delegate_target" ]; then
+	export SOREN_ROOT="$_viewer_chat_monitor_delegate_local_root"
+	export DOCICH_ROOT="$_viewer_chat_monitor_delegate_root"
+	exec bash "$_viewer_chat_monitor_delegate_target" "$@"
+fi
+
+# ADR 0006: 旧ローカル実装は撤去済み。docich委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する。
+echo "viewer_chat_monitor.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+exit 78

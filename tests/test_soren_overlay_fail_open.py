@@ -88,6 +88,9 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
         )
         viewer_cache = docich / "lib" / "viewer_chat_cache.py"
         shutil.copy2(ROOT / "tests/fixtures/docich/lib/viewer_chat_cache.py", viewer_cache)
+        viewer_monitor = docich / "viewer_chat_monitor.sh"
+        shutil.copy2(ROOT / "tests/fixtures/docich/viewer_chat_monitor.sh", viewer_monitor)
+        viewer_monitor.chmod(0o755)
         background_priority = docich / "lib" / "background_priority.sh"
         shutil.copy2(ROOT / "tests/fixtures/docich/lib/background_priority.sh", background_priority)
         shutil.copy2(
