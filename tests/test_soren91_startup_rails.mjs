@@ -17,7 +17,7 @@ async function simulate({ remote = false, readyError = false } = {}) {
     evaluate: async () => true,
   };
   const context = {
-    gamePage: page, context: {}, gameUrl: 'https://example.invalid', isSharedMode: true,
+    gamePage: page, context: {}, browser: {}, gameUrl: 'https://example.invalid', isSharedMode: true,
     ownsContext: false, audioGainMultiplier: 1, audioOutputLabel: '', anchorPage: {},
     gotoGamePageWithRecovery: async () => page,
     process: { env: { SOREN91_BRING_TO_FRONT: '1' } }, console: { log() {} },
@@ -46,6 +46,7 @@ async function simulate({ remote = false, readyError = false } = {}) {
       events.push('reveal');
     },
     handleTitleScreen: async () => events.push('title'),
+    setNormalGameLifecycle: async (_browser, state) => events.push(`normal-${state}`),
     writeFileSync: () => events.push('ready-marker'), SOREN91_READY_FILE: '', Date,
   };
   await vm.runInNewContext(`(async () => {${startup}})()`, context);
@@ -61,6 +62,8 @@ test('real startup code publishes state and renders rails before raising/fullscr
     assert.ok(events.indexOf(name) > events.indexOf('reveal'));
   }
   assert.ok(events.indexOf('state') < events.indexOf('iframes'));
+  assert.ok(events.indexOf('normal-frozen') > events.indexOf('title'));
+  assert.ok(events.indexOf('ready-marker') > events.indexOf('normal-frozen'));
   assert.ok(events.indexOf('ready-marker') > events.indexOf('raise'));
 });
 test('rail timeout continues only after the stage and bounded wait attempt', async () => {
