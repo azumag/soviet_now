@@ -26,6 +26,7 @@ crossing フラグ自体は変更しない — 実終盤盤面 (v747 turn149 fix
 この統合は別途設計が必要。
 """
 
+import io
 import json
 import os
 import sys
@@ -155,6 +156,42 @@ class TestTurn82EndToEndEnforcement(unittest.TestCase):
         )
         lane = _lane(results, final_x)
         self.assertLess(lane["pocket_divergence"], 0.6)
+
+
+class TestPocketDivergenceHistoryProjection(unittest.TestCase):
+    def _record(self, lane):
+        analysis = {
+            "deadline": {
+                "deadline_y": 3.38,
+                "top_edge_y": 0.0,
+                "deadline_crossed": False,
+                "danger_piece_count": 0,
+            },
+            "reactor": {"reactive_pairs": []},
+            "results": [lane],
+            "same_type": [],
+        }
+        game_state = {
+            "pieces": [],
+            "next": {"type": 2, "r": 0.341},
+            "nextNext": {"type": 1, "r": 0.24},
+            "score": 0,
+        }
+        out = io.StringIO()
+        sr.record_turn(out, 1, game_state, {"x": lane["x"], "reason": "t"}, analysis, strategy_hash="test")
+        return json.loads(out.getvalue())
+
+    def test_record_turn_projects_chosen_lane_divergence(self):
+        lane = {"x": 0.0, "pocket_divergence": 1.4567, "crosses_deadline": False}
+        self.assertEqual(self._record(lane)["decision_pocket_divergence"], 1.457)
+
+    def test_record_turn_keeps_legacy_lane_without_divergence_empty(self):
+        lane = {"x": 0.0, "crosses_deadline": False}
+        self.assertIsNone(self._record(lane)["decision_pocket_divergence"])
+
+    def test_record_turn_omits_nonfinite_divergence(self):
+        lane = {"x": 0.0, "pocket_divergence": float("nan"), "crosses_deadline": False}
+        self.assertIsNone(self._record(lane)["decision_pocket_divergence"])
 
 
 if __name__ == "__main__":
