@@ -1,180 +1,87 @@
 #!/bin/bash
-# VOICEVOX 歌声合成ラッパー
-# Usage:
+# voicevox_sing.sh - docich canonical singing command delegation shim.
+# The implementation moved to docich scripts/audio/voicevox_sing.sh (ADR 0006).
+# This shim validates the delegation target before exec so a missing or
+# symlink-escaping deployment fails closed instead of silently using a stale
+# local copy.
+#
+# Usage (docich 委譲前と同一):
 #   ./voicevox_sing.sh --singers              # シンガー一覧
 #   ./voicevox_sing.sh --test                 # テスト歌唱（デフォルト楽譜）
 #   ./voicevox_sing.sh -o out.wav score.json  # 楽譜ファイルから合成
 #   ./voicevox_sing.sh -o out.wav -           # stdin から楽譜JSON
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-[ -z "${VOICEVOX_URL:-}" ] && [ -f "$SCRIPT_DIR/.env" ] && . "$SCRIPT_DIR/.env"
-VOICEVOX_URL="${VOICEVOX_URL:-http://127.0.0.1:50021}"
-VOICEVOX_SING_SPEAKER="${VOICEVOX_SING_SPEAKER:-6000}"  # 波音リツ (sing用)
-VOICEVOX_SING_TIMEOUT="${VOICEVOX_SING_TIMEOUT:-120}"
-DEFAULT_SCORE="$SCRIPT_DIR/data/songs/default.json"
+set -euo pipefail
 
-check_server() {
-    if ! curl -s --max-time 3 "$VOICEVOX_URL/singers" > /dev/null 2>&1; then
-        echo "ERROR: VOICEVOX engine is not running or singing API unavailable at $VOICEVOX_URL" >&2
-        return 1
-    fi
+_docich_delegation_resolve_path() {
+	local target="$1" link dir base depth=0
+	[ -n "$target" ] || return 1
+	while [ -L "$target" ]; do
+		depth=$((depth + 1))
+		[ "$depth" -le 40 ] || return 1
+		link=$(readlink "$target") || return 1
+		case "$link" in
+		/*) target="$link" ;;
+		*) target="$(dirname "$target")/$link" ;;
+		esac
+	done
+	dir=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || return 1
+	base=$(basename "$target") || return 1
+	printf '%s/%s\n' "$dir" "$base"
 }
 
-show_singers() {
-    check_server || return 1
-    echo "=== Singers (sing_frame_audio_query 用) ==="
-    curl -s "$VOICEVOX_URL/singers" | python3 -c "
-import json, sys
-singers = json.load(sys.stdin)
-for s in singers:
-    print(f\"{s['name']}\")
-    for st in s.get('styles', []):
-        t = st.get('type', 'unknown')
-        print(f\"  [{st['id']}] {st['name']} (type={t})\")
-"
-    echo ""
-    echo "=== Singers with frame_decode support (frame_synthesis 用) ==="
-    curl -s "$VOICEVOX_URL/singers" | python3 -c "
-import json, sys
-singers = json.load(sys.stdin)
-for s in singers:
-    fd_styles = [st for st in s.get('styles', []) if st.get('type') == 'frame_decode']
-    if fd_styles:
-        print(f\"{s['name']}\")
-        for st in fd_styles:
-            print(f\"  [{st['id']}] {st['name']} (frame_decode)\")
-"
+_docich_delegation_file_identity() {
+	stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null
 }
 
-# 歌声シンガー選択: 中華AI=九州そら(3016), メリケンAI=冥鳴ひまり(3014)
-pick_synth_speaker() {
-    local mode="${VOICEVOX_SING_HOST_MODE:-}"
-    if [ "$mode" = "soren91" ]; then
-        printf '%s' "${VOICEVOX_SING_SPEAKER_SOREN91:-3014}"
-        return
-    elif [ -n "$mode" ]; then
-        printf '%s' "${VOICEVOX_SING_SPEAKER_MAIN:-3016}"
-        return
-    fi
-    # ホストモード未設定時はデフォルト: 九州そら
-    printf '%s' "${VOICEVOX_SING_SPEAKER_MAIN:-3016}"
-}
-
-synthesize_song() {
-    local score_file="$1"
-    local output="$2"
-
-    check_server || return 1
-
-    # 楽譜JSONを読み込み
-    local score_json
-    if [ "$score_file" = "-" ]; then
-        score_json=$(cat)
-    else
-        score_json=$(cat "$score_file")
-    fi
-
-    # バリデーション
-    if ! echo "$score_json" | python3 -c "import json,sys; d=json.load(sys.stdin); assert 'notes' in d" 2>/dev/null; then
-        echo "ERROR: invalid score JSON (missing 'notes' key)" >&2
-        return 1
-    fi
-
-    # Step 1: sing_frame_audio_query
-    echo "Generating frame audio query (speaker=$VOICEVOX_SING_SPEAKER)..." >&2
-    local frame_query
-    frame_query=$(curl -s --max-time "$VOICEVOX_SING_TIMEOUT" \
-        -X POST "$VOICEVOX_URL/sing_frame_audio_query?speaker=$VOICEVOX_SING_SPEAKER" \
-        -H "Content-Type: application/json" \
-        -d "$score_json")
-
-    if [ -z "$frame_query" ]; then
-        echo "ERROR: sing_frame_audio_query returned empty response" >&2
-        return 1
-    fi
-    if ! echo "$frame_query" | python3 -c "import json,sys; d=json.load(sys.stdin); assert 'f0' in d" 2>/dev/null; then
-        echo "ERROR: sing_frame_audio_query failed (no 'f0' in response)" >&2
-        echo "$frame_query" | head -3 >&2
-        return 1
-    fi
-
-    # Step 2: frame_synthesis — frame_decode スピーカーでランダム合成
-    local synth_speaker
-    synth_speaker=$(pick_synth_speaker)
-    if [ -z "$synth_speaker" ]; then
-        echo "ERROR: no frame_decode speaker found" >&2
-        return 1
-    fi
-    echo "Synthesizing with frame_decode speaker=$synth_speaker..." >&2
-
-    local http_code
-    http_code=$(curl -s --max-time "$VOICEVOX_SING_TIMEOUT" \
-        -X POST "$VOICEVOX_URL/frame_synthesis?speaker=$synth_speaker" \
-        -H "Content-Type: application/json" \
-        -d "$frame_query" \
-        --output "$output" \
-        -w '%{http_code}')
-
-    if [ "$http_code" != "200" ] || [ ! -s "$output" ]; then
-        echo "ERROR: frame_synthesis failed (HTTP $http_code)" >&2
-        rm -f "$output" 2>/dev/null
-        return 1
-    fi
-
-    echo "OK: $output" >&2
-}
-
-# --- main ---
-OUTPUT=""
-SCORE_FILE=""
-
-case "${1:-}" in
-    --singers)
-        show_singers
-        exit $?
-        ;;
-    --test)
-        OUTPUT="/tmp/voicevox_sing_test.wav"
-        SCORE_FILE="$DEFAULT_SCORE"
-        if [ ! -f "$SCORE_FILE" ]; then
-            echo "ERROR: default score not found: $SCORE_FILE" >&2
-            exit 1
-        fi
-        synthesize_song "$SCORE_FILE" "$OUTPUT" || exit 1
-        echo "Playing: $OUTPUT"
-        afplay "$OUTPUT"
-        exit 0
-        ;;
-    -o)
-        OUTPUT="$2"
-        SCORE_FILE="$3"
-        shift 3
-        ;;
-    ""|--help|-h)
-        echo "Usage:"
-        echo "  $0 --singers              シンガー一覧表示"
-        echo "  $0 --test                 テスト歌唱（デフォルト楽譜）"
-        echo "  $0 -o out.wav score.json  楽譜ファイルから合成"
-        echo "  $0 -o out.wav -           stdin から楽譜JSON"
-        echo ""
-        echo "Environment variables:"
-        echo "  VOICEVOX_URL            (default: http://127.0.0.1:50021)"
-        echo "  VOICEVOX_SING_SPEAKER   (default: 6000 = 波音リツ)"
-        echo "  VOICEVOX_SING_TIMEOUT   (default: 120)"
-        exit 0
-        ;;
-    *)
-        echo "ERROR: unknown option: $1" >&2
-        echo "Run '$0 --help' for usage" >&2
-        exit 1
-        ;;
-esac
-
-if [ -z "$SCORE_FILE" ]; then
-    echo "ERROR: no score file specified" >&2
-    exit 1
+_docich_delegation_script_dir=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || _docich_delegation_script_dir=""
+_docich_delegation_local_root="$_docich_delegation_script_dir"
+_docich_delegation_local_file="$_docich_delegation_script_dir/voicevox_sing.sh"
+_docich_delegation_target=""
+_docich_delegation_root_raw="${DOCICH_ROOT-/home/ubuntu/docich}"
+_docich_delegation_root=""
+_docich_delegation_candidate=""
+_docich_delegation_resolved=""
+_docich_delegation_root_prefix=""
+_docich_delegation_local_resolved=""
+_docich_delegation_identity=""
+_docich_delegation_local_identity=""
+if [ -n "$_docich_delegation_root_raw" ] && [ -n "$_docich_delegation_local_root" ]; then
+	_docich_delegation_root=$(cd -P "$_docich_delegation_root_raw" 2>/dev/null && pwd -P) || _docich_delegation_root=""
+	if [ -n "$_docich_delegation_root" ]; then
+		_docich_delegation_candidate="$_docich_delegation_root/scripts/audio/voicevox_sing.sh"
+		_docich_delegation_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_candidate") || _docich_delegation_resolved=""
+		_docich_delegation_root_prefix="${_docich_delegation_root%/}/"
+		case "$_docich_delegation_resolved" in
+		"$_docich_delegation_root_prefix"*) ;;
+		*) _docich_delegation_resolved="" ;;
+		esac
+		_docich_delegation_local_resolved=$(_docich_delegation_resolve_path "$_docich_delegation_local_file") || _docich_delegation_local_resolved=""
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ]; then
+			_docich_delegation_identity=$(_docich_delegation_file_identity "$_docich_delegation_resolved") || _docich_delegation_identity=""
+		fi
+		if [ -n "$_docich_delegation_local_resolved" ] && [ -f "$_docich_delegation_local_resolved" ]; then
+			_docich_delegation_local_identity=$(_docich_delegation_file_identity "$_docich_delegation_local_resolved") || _docich_delegation_local_identity=""
+		fi
+		if [ -n "$_docich_delegation_resolved" ] && [ -f "$_docich_delegation_resolved" ] && [ -r "$_docich_delegation_resolved" ] \
+			&& [ "$_docich_delegation_resolved" != "$_docich_delegation_local_resolved" ] \
+			&& [ -n "$_docich_delegation_identity" ] && [ -n "$_docich_delegation_local_identity" ] \
+			&& [ "$_docich_delegation_identity" != "$_docich_delegation_local_identity" ]; then
+			_docich_delegation_target="$_docich_delegation_resolved"
+		fi
+	fi
 fi
+if [ -n "$_docich_delegation_target" ]; then
+	export SOREN_ROOT="${SOREN_ROOT:-$_docich_delegation_local_root}"
+	export DOCICH_ROOT="$_docich_delegation_root"
+	unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity
+	unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
+	exec "${BASH:-bash}" "$_docich_delegation_target" "$@"
+fi
+unset _docich_delegation_script_dir _docich_delegation_local_root _docich_delegation_local_file _docich_delegation_root_raw _docich_delegation_root _docich_delegation_candidate _docich_delegation_resolved _docich_delegation_root_prefix _docich_delegation_local_resolved _docich_delegation_identity _docich_delegation_local_identity _docich_delegation_target
+unset -f _docich_delegation_resolve_path _docich_delegation_file_identity 2>/dev/null || true
 
-synthesize_song "$SCORE_FILE" "$OUTPUT" || exit 1
-
-echo "Saved: $OUTPUT"
+# ADR 0006: 旧ローカル実装は撤去済み。docich 委譲先が解決・検証できない場合は
+# 暗黙フォールバックせず fail-closed で停止する（source 時は return 1、実行時は exit 78）。
+echo "voicevox_sing.sh: docich delegation target unavailable or failed validation; local implementation removed (ADR 0006)" >&2
+return 1 2>/dev/null || exit 78
