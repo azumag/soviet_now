@@ -124,6 +124,7 @@ test('TwiCa external overlay rewrites to local proxy, keeps upstream, skips poll
   // X-Frame-Options: SAMEORIGIN を回避する同一オリジンプロキシ経由に書き換わる
   assert.equal(twica.srcUrl, 'http://127.0.0.1:18080/overlay/demo?pName=true');
   assert.equal(twica.upstreamUrl, 'https://twica.bluemoon.works/overlay/demo?pName=true');
+  assert.equal(config.docichRoot, FIXTURE_DOCICH_ROOT);
   assert.equal(twica.route, '/__soren_overlay/twica');
   assert.equal(twica.style.zIndex, '2147483645');
   assert.equal(twica.style.inset, '0');
