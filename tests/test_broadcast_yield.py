@@ -26,7 +26,7 @@ def write_yield_docich(root):
         source = os.path.join(fixture_lib, name)
         if os.path.isfile(source):
             shutil.copy2(source, os.path.join(root, "lib", name))
-    for name in ("broadcast_yield_control.sh", "twitch_clip.sh", "update_stream_game.sh"):
+    for name in ("broadcast_yield_control.sh", "twitch_clip.sh", "update_stream_game.sh", "generate_improve_overlay.sh"):
         shutil.copy2(
             os.path.join(REPO, "tests", "fixtures", "docich", name),
             os.path.join(root, name),
