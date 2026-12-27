@@ -33,6 +33,7 @@ async function enforceVisibleWindow(page) {
 }
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const fixtureDocichRoot = path.join(root, 'tests', 'fixtures', 'docich');
 const run = promisify(execFile);
 const html = fs.readFileSync(path.join(root, 'overlays/direct_broadcast_overlay.html'), 'utf8');
 const expectedGame = [64, 128, 191];
@@ -92,7 +93,7 @@ async function contract(headed) {
         origin: [0, 0], screen: [1280, 720], dpr: 1, canvas: [0, 90, 960, 540]});
     }
     const gameSession = await page.evaluate(() => window.fixtureSession);
-    const config = loadDirectOverlayConfig({SOREN_STREAM_BACKEND: 'ffmpeg'}, 'linux');
+    const config = loadDirectOverlayConfig({SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: fixtureDocichRoot}, 'linux');
     config.surfaces = config.surfaces.filter(s => s.region === 'game-gap');
     config.surfaces[0].pollMs = 100;
     const id = config.surfaces[0].elementId;
