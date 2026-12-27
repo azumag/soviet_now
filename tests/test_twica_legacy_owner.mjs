@@ -6,6 +6,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { installTwicaLegacyOwner, readLegacyPolicy } from '../lib/twica_legacy_owner.mjs';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 
 function fixture() {
   const page = new EventEmitter();
