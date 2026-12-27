@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_EXEC_SCRIPTS = [
     "say_enqueue.sh",
     "voicevox_tts.sh",
+    "voicevox_sing.sh",
     "google_tts.sh",
     "coeiroink_tts.sh",
     "english_tts.sh",
