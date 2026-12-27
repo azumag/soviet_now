@@ -8201,7 +8201,7 @@ class TestImproveOverlay(unittest.TestCase):
     def test_codex_work_indicator_uses_event_overlay_not_systemmsg(self):
         config = (REPO_ROOT / "core/config.sh").read_text()
         generator = (REPO_ROOT / "generate_event_overlay.py").read_text()
-        notify = (REPO_ROOT / "overlay_notify.sh").read_text()
+        notify = (REPO_ROOT / "tests/fixtures/docich/lib/overlay_notify.sh").read_text()
         indicator = (REPO_ROOT / "codex_work_indicator.sh").read_text()
         agents = (REPO_ROOT / "AGENTS.md").read_text()
 
@@ -13165,7 +13165,8 @@ PY
 
     def test_viewer_chat_monitor_filters_recent_observer_comments(self):
         config = (REPO_ROOT / "core/config.sh").read_text()
-        script = (REPO_ROOT / "viewer_chat_monitor.sh").read_text()
+        shim = (REPO_ROOT / "viewer_chat_monitor.sh").read_text()
+        script = (REPO_ROOT / "tests/fixtures/docich/viewer_chat_monitor.sh").read_text()
         dashboard = (REPO_ROOT / "status_dashboard.py").read_text()
         status = (REPO_ROOT / "show_status.sh").read_text()
 
@@ -13174,6 +13175,8 @@ PY
         self.assertIn("VIEWER_CHAT_MONITOR_LOOKBACK", config)
         self.assertIn("comment_context_history.log", config)
         self.assertIn("viewer_chat_monitor.json", config)
+        self.assertIn("docich canonical viewer chat monitor delegation shim", shim)
+        self.assertIn("DOCICH_ROOT", shim)
         self.assertIn("comment_context_history.log", script)
         self.assertIn("is_observer_comment", script)
         self.assertIn("looks_like_emote_only", script)
