@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOCICH_ROOT = fileURLToPath(new URL('./fixtures/docich', import.meta.url));
 
 import { installAnimationFrameLimit } from '../browser_frame_limiter.mjs';
 
