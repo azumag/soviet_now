@@ -1439,13 +1439,41 @@ def enforce_deadline_safety(decision, analysis, game_state=None, strategy_module
     # （併合成立率 97% で落下ピースは消える。宣言の無い戦略には完全に不活性）。
     # docich#6097: merge_result_crosses_deadline=True は「併合が成立しても超過する」
     # 証拠なので免除しない。死活的併合も、deadline 内に代替候補がある場合は免除しない。
+    def direct_merge_contact_overlap(option):
+        """Overlap (contact_r - dist) of the grading-relevant merge entry:
+        the hit target when present, else the nearest.  Deep positive values
+        mean the paths intersect far inside the contact zone; near zero or
+        negative means tangential, rotation-decided contact."""
+        try:
+            entries = [
+                m for m in (option.get("merges") or [])
+                if type(m.get("contact_r")) in (int, float)
+                and type(m.get("dist")) in (int, float)
+            ]
+            if not entries:
+                return None
+            hit = option.get("landing_hit_id")
+            hits = [m for m in entries if m.get("id") == hit]
+            entry = hits[0] if hits else min(entries, key=lambda q: q["dist"])
+            value = float(entry["contact_r"]) - float(entry["dist"])
+            return value if math.isfinite(value) else None
+        except Exception:
+            return None
+
+    _chosen_overlap = direct_merge_contact_overlap(chosen)
+    _knife_edge_block = (
+        _chosen_overlap is not None
+        and _chosen_overlap < 0.1
+        and (_safe_alternative_exists or geometric_safe_alternative_exists())
+    )
     if (
         strategy_module is not None
         and bool(getattr(strategy_module, "DEADLINE_ALLOW_DIRECT_CROSS", False))
         and (
             (reason_tag_lib.has_marker(decision, "DEADLINE_GUARD_DIRECT_MERGE_CROSSING")
              and chosen.get("merge_grade", "NO") == "DIRECT"
-             and not chosen.get("merge_result_crosses_deadline", False))
+             and not chosen.get("merge_result_crosses_deadline", False)
+             and not _knife_edge_block)
             # docich#6097: 死活的併合は「他に手が無い」ときの最終手段。deadline 内に
             # 着地できる代替候補があるなら免除せず、通常の安全弁に判断を返す。
             # (v747 の CROSSING 免除は併合成立率 97% の設計なので従来どおり残す)
