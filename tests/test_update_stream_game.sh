@@ -6,7 +6,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 TEST_ROOT="$TMP/soren"
-mkdir -p "$TMP/bin" "$TMP/games" "$TEST_ROOT/lib" "$TMP/docich/lib"
+mkdir -p "$TMP/bin" "$TMP/games" "$TEST_ROOT/lib" "$TMP/docich/lib" "$TEST_ROOT/.stub"
+STUB_DIR="$TEST_ROOT/.stub"
 cp "$ROOT/update_stream_game.sh" "$TEST_ROOT/update_stream_game.sh"
 cp "$ROOT/lib/stream_title_sync.py" "$TEST_ROOT/lib/stream_title_sync.py"
 cp "$ROOT/lib/stream_title_public.py" "$TEST_ROOT/lib/stream_title_public.py"
@@ -14,6 +15,9 @@ cp "$ROOT/lib/docich_queue_helper.py" "$TEST_ROOT/lib/docich_queue_helper.py"
 cp "$ROOT/tests/fixtures/docich/lib/stream_title_public.py" "$TMP/docich/lib/stream_title_public.py"
 cp "$ROOT/tests/fixtures/docich/lib/stream_title_sync.py" "$TMP/docich/lib/stream_title_sync.py"
 cp "$ROOT/tests/fixtures/docich/lib/youtube_broadcast_guard.py" "$TMP/docich/lib/youtube_broadcast_guard.py"
+cp "$ROOT/tests/fixtures/docich/lib/curl_secure.sh" "$TMP/docich/lib/curl_secure.sh"
+cp "$ROOT/tests/fixtures/docich/update_stream_game.sh" "$TMP/docich/update_stream_game.sh"
+cp "$ROOT/lib/curl_secure.sh" "$TEST_ROOT/lib/curl_secure.sh"
 export DOCICH_ROOT="$TMP/docich"
 chmod +x "$TEST_ROOT/update_stream_game.sh"
 (
@@ -30,57 +34,57 @@ BIN="$TEST_ROOT/update_stream_game.sh"
 # --- curl stub ---
 cat >"$TMP/bin/curl" <<'SH'
 #!/bin/bash
-out="" method="GET" url=""
+config=$(cat)
+printf '%s\n' "$config" >> curl_configs.txt
+url="" method="GET" body="" out="" want_code=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     -w) want_code=1; shift 2 ;;
     -X) method="$2"; shift 2 ;;
-    -H) case "$2" in "Authorization: "*) auth="$2" ;; "Client-Id: "*) client="$2" ;; esac; shift 2 ;;
     -d) body="$2"; shift 2 ;;
     http*) url="$1"; shift ;;
     *) shift ;;
   esac
 done
-emit() { # $1=text: -o があればファイルへ、無ければ stdout へ
+emit() {
   if [ -n "$out" ]; then printf '%s' "$1" >"$out"; else printf '%s' "$1"; fi
-  if [ "${want_code:-}" = "1" ]; then printf '%s' "${STUB_HTTP_CODE:-200}"; fi
+  if [ "${want_code:-}" = "1" ]; then printf '%s' "${2:-200}"; fi
 }
-# 既定応答 (${VAR:-...} は既定値内の } と衝突するため if で設定する)
-if [ -z "${STUB_VALIDATE+x}" ]; then STUB_VALIDATE='{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:broadcast"]}'; fi
-if [ -z "${STUB_CHANNELS+x}" ]; then STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'; fi
-if [ -z "${STUB_GAMES+x}" ]; then STUB_GAMES='{"data":[{"id":"11585","name":"Robots"}]}'; fi
-if [ -z "${STUB_SEARCH+x}" ]; then STUB_SEARCH='{"data":[{"id":"11585","name":"Robots"}]}'; fi
+stub_file() { cat ".stub/$1" 2>/dev/null; }
 case "$url" in
   *oauth2/validate*)
-    if [ "${STUB_CREDENTIAL_CASE:-}" = "1" ]; then
-      case "${auth:-}" in
-        *expired*) emit '{"status":401,"message":"PRIVATE"}' ;;
-        *limited*) emit '{"client_id":"cid","user_id":"test-bid","scopes":[]}' ;;
-        *foreign*) emit '{"client_id":"cid","user_id":"other","scopes":["channel:manage:broadcast"]}' ;;
-        *malformed*) emit '[]' ;;
+    if [ -f .stub/credential_case ]; then
+      case "$config" in
+        *"Authorization: OAuth expired"*) emit '{"status":401,"message":"PRIVATE"}' ;;
+        *"Authorization: OAuth limited"*) emit '{"client_id":"cid","user_id":"test-bid","scopes":[]}' ;;
+        *"Authorization: OAuth foreign"*) emit '{"client_id":"cid","user_id":"other","scopes":["channel:manage:broadcast"]}' ;;
+        *"Authorization: OAuth malformed"*) emit '[]' ;;
         *) emit '{"client_id":"fallbackcid","user_id":"test-bid","scopes":["channel:manage:broadcast"]}' ;;
       esac
     else
-      emit "$STUB_VALIDATE"
+      emit "$(stub_file validate)"
     fi ;;
-  *helix/channels*\&broadcaster_id=*|*helix/channels\?broadcaster_id=*)
-    if [ "${STUB_CREDENTIAL_CASE:-}" = "1" ] && { [ "${auth:-}" != "Authorization: Bearer test-token" ] || [ "${client:-}" != "Client-Id: fallbackcid" ]; }; then
-      emit '{"error":"credential pair mismatch"}'; exit 0
+  *helix/channels*)
+    if [ -f .stub/credential_case ]; then
+      case "$config" in
+        *"Authorization: Bearer test-token"*Client-Id:\ fallbackcid*|*Client-Id:\ fallbackcid*"Authorization: Bearer test-token"*) ;;
+        *) emit '{"error":"credential pair mismatch"}'; exit 0 ;;
+      esac
     fi
     if [ "$method" = "PATCH" ]; then
-      printf '%s' "${body:-}" >"${STUB_PATCH_OUT:-/dev/null}"
-      printf '1' >>"${STUB_PATCH_COUNT:-/dev/null}"
-      # Twitch PATCH /helix/channels は成功時 204
+      printf '%s\n' "$@" >> patch_argv_lines.txt
+      printf '%s' "${body:-}" > patch_body
+      printf '1' >> patch_count
       if [ -n "$out" ]; then : >"$out"; fi
       printf '204'
     else
-      emit "$STUB_CHANNELS"
+      emit "$(stub_file channels)"
     fi ;;
   *helix/games*)
-    emit "$STUB_GAMES" ;;
+    emit "$(stub_file games)" ;;
   *helix/search/categories*)
-    emit "$STUB_SEARCH" ;;
+    emit "$(stub_file search)" ;;
   *) emit '{"message":"unexpected"}' ;;
 esac
 SH
@@ -146,15 +150,21 @@ export TWITCH_GAME_TOKEN=test-token
 export STREAM_GAME_LOG_FILE="$TMP/game.log"
 export STREAM_VIEWER_TITLE_FILE="$TMP/viewer_title.md"
 export STREAM_DAY_EPOCH=2026-03-14 STREAM_DAY_TZ=Asia/Tokyo
-export STUB_PATCH_OUT="$TMP/patch_body" STUB_PATCH_COUNT="$TMP/patch_count"
+STUB_PATCH_OUT="$TEST_ROOT/patch_body"
+STUB_PATCH_COUNT="$TEST_ROOT/patch_count"
 rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
+set_stub() { printf '%s' "$2" >"$STUB_DIR/$1"; }
+set_stub validate '{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:broadcast"]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
+set_stub games '{"data":[{"id":"11585","name":"Robots"}]}'
+set_stub search '{"data":[{"id":"11585","name":"Robots"}]}'
 
 pass=0 fail=0
 ok() { pass=$((pass + 1)); printf 'ok %d - %s\n' "$pass" "$1"; }
 not_ok() { fail=$((fail + 1)); printf 'not ok - %s\n' "$1"; }
 
 # 1. dry-run: [dayN] + activity + strategy の組成。ゲーム prefix は無視する。
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
 out="$(TWITCH_GAME_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" --dry-run 2>"$TMP/e1")"
 echo "$out" | grep -q '^\[day[0-9]*\] AIの取引コーナーからゲームへ、画面切替を改善 root継続$' && ok "compose public title" || not_ok "compose public title: $out"
 echo "$out" | grep -q '\[Robots\]' && not_ok "game prefix leaked into title: $out" || ok "game prefix omitted"
@@ -169,7 +179,7 @@ printf 'viewer_title: AIの取引コーナーからゲームへ、画面切替�
 # 1c. scope照合の対: 通常切替は切替先(Robots)、--title-only は実カテゴリ(live)で判定する。
 # live=NetHack のまま title-only した場合、Robots スコープの候補は採用しない（docich#789 review）。
 printf 'viewer_title: Robots用の候補文面\nrationale: Robots配信用の根拠\nstatus: deployed\ngenerated_at: %s\nvalid_scope: Robots\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$TMP/viewer_title.md"
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"NetHack"}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"NetHack"}]}'
 out="$(TWITCH_GAME_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" --title-only --dry-run 2>/dev/null)"
 echo "$out" | grep -q '^\[day[0-9]*\] AIたちがゲーム・ニュース・会話に挑戦する実験配信$' && ok "title-only uses live scope" || not_ok "title-only adopted wrong-scope candidate: $out"
 out="$(TWITCH_GAME_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" --title-only --dry-run 2>/dev/null)"
@@ -193,11 +203,11 @@ PY
 # 3. 冪等: 同一 title+game なら PATCH しない (exit 0)
 rm -f "$STUB_PATCH_COUNT"
 cur_title="$(python3 -c "import json; print(json.load(open('$STUB_PATCH_OUT'))['title'])")"
-export STUB_CHANNELS="{\"data\":[{\"title\":\"$cur_title\",\"game_id\":\"11585\",\"game_name\":\"Robots\"}]}"
+set_stub channels "{\"data\":[{\"title\":\"$cur_title\",\"game_id\":\"11585\",\"game_name\":\"Robots\"}]}"
 "$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
 rc=$?
 [ "$rc" = "0" ] && [ ! -f "$STUB_PATCH_COUNT" ] && ok "idempotent skip" || not_ok "idempotent skip rc=$rc"
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
 
 # 4. toml 不在 → exit 1 / [twitch] 不在 → exit 1 / 非数値 id → exit 1
 "$BIN" --game nosuch --games-dir "$TMP/games" >/dev/null 2>&1
@@ -208,10 +218,10 @@ export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}
 [ "$?" = "1" ] && ok "non-numeric id rc=1" || not_ok "non-numeric id rc"
 
 # 5. scope 不足 → exit 3
-export STUB_VALIDATE='{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:predictions"]}'
+set_stub validate '{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:predictions"]}'
 "$BIN" --game robots --games-dir "$TMP/games" >/dev/null 2>&1
 [ "$?" = "3" ] && ok "missing scope rc=3" || not_ok "missing scope rc"
-export STUB_VALIDATE='{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:broadcast"]}'
+set_stub validate '{"client_id":"cid","login":"tester","user_id":"test-bid","scopes":["channel:manage:broadcast"]}'
 
 # 6. token 優先順位: GAME > TITLE (TITLE を無効値にしても成功する)
 export TWITCH_GAME_TOKEN=test-token TWITCH_TITLE_TOKEN=bogus
@@ -220,7 +230,7 @@ export TWITCH_GAME_TOKEN=test-token TWITCH_TITLE_TOKEN=bogus
 unset TWITCH_TITLE_TOKEN
 
 # A rejected earlier credential must not shadow a later usable credential.
-export STUB_CREDENTIAL_CASE=1
+printf '1' >"$STUB_DIR/credential_case"
 for rejected in expired limited foreign malformed; do
   rm -f "$STUB_PATCH_COUNT"
   TWITCH_GAME_TOKEN="$rejected" TWITCH_TITLE_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" >"$TMP/fallback.out" 2>"$TMP/fallback.err"
@@ -234,26 +244,26 @@ rc=$?
 grep -Eq 'PRIVATE|expired|limited|foreign|malformed' "$TMP/rejected.err" && not_ok "credential details leaked" || ok "credential failure stays generic"
 TWITCH_GAME_TOKEN=limited "$BIN" --verify --game robots --games-dir "$TMP/games" >/dev/null 2>&1
 [ "$?" = "0" ] && ok "read-only verify does not require broadcast scope" || not_ok "read-only verify"
-unset STUB_CREDENTIAL_CASE
+rm -f "$STUB_DIR/credential_case"
 
 # 7. --verify 一致 → 0 / 不一致 → 5
-export STUB_GAMES='{"data":[{"id":"11585","name":"Robots"}]}'
+set_stub games '{"data":[{"id":"11585","name":"Robots"}]}'
 "$BIN" --verify --game robots --games-dir "$TMP/games" >/dev/null 2>&1
 [ "$?" = "0" ] && ok "verify match" || not_ok "verify match"
-export STUB_GAMES='{"data":[{"id":"11585","name":"Robots 2"}]}'
+set_stub games '{"data":[{"id":"11585","name":"Robots 2"}]}'
 "$BIN" --verify --game robots --games-dir "$TMP/games" >/dev/null 2>&1
 [ "$?" = "5" ] && ok "verify mismatch rc=5" || not_ok "verify mismatch rc"
 
 # 8. --resolve は候補を表示し PATCH しない
 rm -f "$STUB_PATCH_COUNT"
-export STUB_SEARCH='{"data":[{"id":"11585","name":"Robots"},{"id":"313473","name":"Robots Love Ice Cream"}]}'
+set_stub search '{"data":[{"id":"11585","name":"Robots"},{"id":"313473","name":"Robots Love Ice Cream"}]}'
 out="$("$BIN" --resolve "Robots" 2>/dev/null)"
 echo "$out" | grep -q '11585 | Robots' && ok "resolve list" || not_ok "resolve list: $out"
 [ ! -f "$STUB_PATCH_COUNT" ] && ok "resolve no PATCH" || not_ok "resolve PATCHed"
 
 # 9. --title-only は game_id を維持し、タイトルは [dayN] のまま
 rm -f "$STUB_PATCH_OUT"
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"999","game_name":"Keep"}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"999","game_name":"Keep"}]}'
 "$BIN" --game robots --games-dir "$TMP/games" --title-only >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "title-only keeps game" || not_ok "title-only: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
 import json, sys
@@ -262,7 +272,7 @@ assert d["game_id"] == "999", d
 assert d["title"].startswith("[day"), d
 assert "[Robots]" not in d["title"], d
 PY
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"Old"}]}'
 
 # 10. --title-prefix は互換のため受理するが表示には使わない
 out="$("$BIN" --game robots --games-dir "$TMP/games" --title-prefix '[LegacyGame]' --dry-run 2>/dev/null)"
@@ -275,7 +285,7 @@ out="$("$BIN" --game robots --games-dir "$TMP/games" --activity "$WORDS" --strat
 
 # 12. --category-only は現在のタイトルをそのまま保持する
 rm -f "$STUB_PATCH_OUT"
-export STUB_CHANNELS='{"data":[{"title":"[Soren] keep this title","game_id":"1","game_name":"Old"}]}'
+set_stub channels '{"data":[{"title":"[Soren] keep this title","game_id":"1","game_name":"Old"}]}'
 "$BIN" --game robots --games-dir "$TMP/games" --category-only >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "category-only preserves title" || not_ok "category-only: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
 import json, sys
@@ -335,7 +345,7 @@ check_private_mode "$TEST_ROOT/tmp/logs/stream_game.log" "stream_game.log"
 
 # 16. [twitch].tags は通常切替の PATCH に含まれる
 rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"1","game_name":"Old","tags":[]}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"1","game_name":"Old","tags":[]}]}'
 "$BIN" --game speedrun --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags applied on game switch" || not_ok "tags applied on game switch: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
 import json, sys
@@ -347,7 +357,7 @@ PY
 
 # 17. タグが一致していれば title/game/tags すべて不変で PATCH しない
 cur_title="$(python3 -c "import json; print(json.load(open('$STUB_PATCH_OUT'))['title'])")"
-export STUB_CHANNELS="$(python3 - "$cur_title" <<'PY'
+set_stub channels "$(python3 - "$cur_title" <<'PY'
 import json, sys
 print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"21236","game_name":"Hanjuku Hero","tags":["RTA","Speedrun","スピードラン"]}]}, ensure_ascii=False))
 PY
@@ -358,7 +368,7 @@ rc=$?
 [ "$rc" = "0" ] && [ ! -f "$STUB_PATCH_COUNT" ] && ok "tags idempotent skip" || not_ok "tags idempotent skip rc=$rc"
 
 # 18. title/game が同じでもタグだけ違えばタグを同期する
-export STUB_CHANNELS="$(python3 - "$cur_title" <<'PY'
+set_stub channels "$(python3 - "$cur_title" <<'PY'
 import json, sys
 print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"21236","game_name":"Hanjuku Hero","tags":[]}]}, ensure_ascii=False))
 PY
@@ -372,7 +382,7 @@ assert d["tags"] == ["RTA", "Speedrun", "スピードラン"], d
 PY
 
 # 19. タグ未指定のゲームへ戻ると、コーナー中のタグを外す
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"21236","game_name":"Hanjuku Hero","tags":["RTA","Speedrun","スピードラン"]}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"21236","game_name":"Hanjuku Hero","tags":["RTA","Speedrun","スピードラン"]}]}'
 rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
 "$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "tags cleared after corner" || not_ok "tags cleared after corner: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
@@ -384,7 +394,7 @@ PY
 
 # 19b. title/game が既に一致していても、タグが残っていれば外す PATCH をする
 robots_title="$(TWITCH_GAME_TOKEN=test-token "$BIN" --game robots --games-dir "$TMP/games" --strategy "root継続" --dry-run 2>/dev/null)"
-export STUB_CHANNELS="$(python3 - "$robots_title" <<'PY'
+set_stub channels "$(python3 - "$robots_title" <<'PY'
 import json, sys
 print(json.dumps({"data":[{"title":sys.argv[1],"game_id":"11585","game_name":"Robots","tags":["RTA","Speedrun","スピードラン"]}]}, ensure_ascii=False))
 PY
@@ -398,7 +408,7 @@ assert d["tags"] == [], d
 PY
 
 # 20. --title-only は現在のタグを変更しない
-export STUB_CHANNELS='{"data":[{"title":"old","game_id":"999","game_name":"Keep","tags":["RTA","Speedrun","スピードラン"]}]}'
+set_stub channels '{"data":[{"title":"old","game_id":"999","game_name":"Keep","tags":["RTA","Speedrun","スピードラン"]}]}'
 rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
 "$BIN" --game robots --games-dir "$TMP/games" --title-only >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "title-only preserves tags" || not_ok "title-only preserves tags: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
@@ -408,7 +418,7 @@ assert "tags" not in d, d
 PY
 
 # 21. --category-only は現在のタグを変更しない
-export STUB_CHANNELS='{"data":[{"title":"[Soren] keep this title","game_id":"1","game_name":"Old","tags":["RTA","Speedrun","スピードラン"]}]}'
+set_stub channels '{"data":[{"title":"[Soren] keep this title","game_id":"1","game_name":"Old","tags":["RTA","Speedrun","スピードラン"]}]}'
 rm -f "$STUB_PATCH_OUT" "$STUB_PATCH_COUNT"
 "$BIN" --game robots --games-dir "$TMP/games" --category-only >/dev/null 2>&1
 python3 - "$STUB_PATCH_OUT" <<'PY' 2>/dev/null && ok "category-only preserves tags" || not_ok "category-only preserves tags: $(cat "$STUB_PATCH_OUT" 2>/dev/null)"
