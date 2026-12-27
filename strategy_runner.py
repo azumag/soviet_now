@@ -1025,6 +1025,26 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
     # が存在したかを decision 履歴から直接読めるようにする。turn109 の解剖では
     # merge_result_crosses_deadline=True で rescue は存在しなかった — このフィールドで
     # 本当に rescue を逃した死亡かどうかがインシデントごとに判別できる。
+    # 採用レーンの併合接触マージン: 実測で DIRECT 格付けの 33% が overlap < 0.05 の
+    # ナイフエッジ (turn109 は接触隙間 0.0 で併合不発死)。インシデント分析で
+    # 「致命的な併合賭けがナイフエッジだったか」を履歴から直接読めるようにする。
+    # overlap は grading に効いた merge エントリ (contact_gap 最小) の contact_r - dist。
+    # 大きいほど接触が確実で、0 付近以下は回転次第のコインフリップ。
+    chosen_merge_contact_overlap = None
+    if chosen_result and str(chosen_result.get("merge_grade", "NO")) in ("DIRECT", "NEAR"):
+        try:
+            _cmm = [
+                m for m in (chosen_result.get("merges") or [])
+                if type(m.get("contact_r")) in (int, float) and type(m.get("dist")) in (int, float)
+            ]
+            if _cmm:
+                _cm = min(_cmm, key=lambda q: q.get("contact_gap", 99) or 99)
+                _ov = float(_cm["contact_r"]) - float(_cm["dist"])
+                if math.isfinite(_ov):
+                    chosen_merge_contact_overlap = round(_ov, 3)
+        except Exception:
+            chosen_merge_contact_overlap = None
+
     rescue_merge_lane_count = 0
     rescue_merge_direct_count = 0
     rescue_merge_best_x = None
@@ -1086,6 +1106,7 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_pocket_divergence": chosen_pocket_divergence,
         "decision_covers_nextnext_open_target": covers_nnt_target,
         "decision_covers_nextnext_open_target_id": covers_nnt_target_id,
+        "decision_merge_contact_overlap": chosen_merge_contact_overlap,
         "rescue_merge_lane_count": rescue_merge_lane_count,
         "rescue_merge_direct_count": rescue_merge_direct_count,
         "rescue_merge_best_x": rescue_merge_best_x,

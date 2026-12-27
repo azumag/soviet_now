@@ -88,6 +88,21 @@ class RescueMergeAuditTest(unittest.TestCase):
         else:
             self.assertIsNotNone(row["rescue_merge_best_x"])
 
+    def test_merge_contact_overlap_recorded_for_merge_lane(self):
+        # t9 真上への直撃: 深い接触なので overlap は正で大きいはず
+        pieces = [
+            {"id": 1, "type": 9, "x": 0.0, "y": -3.9, "r": ab.TYPE_RADII[9], "angle": 0.0},
+        ]
+        row = _record(pieces, 0.0, nt=9, nnt=5)
+        self.assertEqual(row["best_merge_grade"], "DIRECT")
+        self.assertIsNotNone(row["decision_merge_contact_overlap"])
+        self.assertGreater(row["decision_merge_contact_overlap"], 0.5)
+
+    def test_merge_contact_overlap_none_for_non_merge(self):
+        row = _record(_board(), -2.9)
+        if row["best_merge_grade"] == "NO":
+            self.assertIsNone(row["decision_merge_contact_overlap"])
+
     def test_rescue_lane_detected_when_merge_result_legal(self):
         # 床の t9 へ t9 を落とす盤面: DIRECT 併合で結果はデッドライン (3.32) より低い
         pieces = [
