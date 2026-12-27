@@ -1284,8 +1284,8 @@ export async function detectRankingScreen(screenshotPath) {
   const { data } = await image.raw().ensureAlpha().toBuffer({ resolveWithObject: true });
   const { width, height } = metadata;
 
-  // 1. 赤い星の数字を直接探す (最も信頼性が高い — 星があれば即確定)
-  const starRank = readRankFromRedStar(data, width, height);
+  // 1. 星(赤/金)の数字を直接探す (最も信頼性が高い — 星があれば即確定)
+  const starRank = readRankFromStar(data, width, height);
   if (starRank != null && starRank >= 1 && starRank <= 91) {
     return starRank;
   }
@@ -1421,24 +1421,32 @@ function readRankFromLargeVictoryOverlay(data, width, height) {
 }
 
 /**
- * ランキング画面の赤い星の中の白い数字を読み取る
- * 星は画面上部(5-33%)の中央右寄り(55-72%)に表示される
+ * ランキング画面の星の中の白い数字を読み取る
+ * 星は画面上部(5-33%)の中央右寄り(55-72%)に表示される。
+ * 2位以降は赤い星、1位は金色の星になる (game_0052 実測: 1位画面の赤ピクセルは
+ * 1076個しかなく1500個のゲートに届かず null を返していた)。
  */
-function readRankFromRedStar(data, width, height) {
+function readRankFromStar(data, width, height) {
   const digitY1 = Math.floor(height * 0.05);
   const digitY2 = Math.floor(height * 0.24);
   const digitX1 = Math.floor(width * 0.55);
   const digitX2 = Math.floor(width * 0.72);
 
-  // 0. 検索エリアに赤い星(集中した赤ピクセル)が存在するか確認
-  let redInArea = 0;
+  // 0. 検索エリアに星(集中した暖色ピクセル)が存在するか確認。
+  // 赤星: r>180,g<100,b<80。金星: 濃い橙〜金色 (160,64,0)〜(224,192,96) 帯。
+  let starPixels = 0;
   for (let y = digitY1; y < digitY2; y += 3) {
     for (let x = digitX1; x < digitX2; x += 3) {
       const idx = (y * width + x) * 4;
-      if (data[idx] > 180 && data[idx + 1] < 100 && data[idx + 2] < 80) redInArea++;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+      const isRed = r > 180 && g < 100 && b < 80;
+      const isGold = r > 140 && r - g > 40 && g > 30 && b < 110;
+      if (isRed || isGold) starPixels++;
     }
   }
-  if (redInArea < 1500) return null; // 星がなければスキップ (ranking≈2200, game-over≈500-1200)
+  // 星がなければスキップ (1位金星 ranking≈2500, 赤星 ranking≈2200,
+  // game-over/対戦中の夕焼け空/MATCHING は≈500-700)。
+  if (starPixels < 1500) return null;
 
   // 1. 白ピクセル(RGB全チャンネル>180)の列分布で桁候補セグメントを検出
   const colWhite = new Array(digitX2 - digitX1).fill(0);
