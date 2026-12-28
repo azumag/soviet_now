@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import os
 import shutil
 import subprocess
@@ -19,44 +18,31 @@ def write_docich_helper(root: Path, body: str) -> Path:
     return target
 
 
+def write_docich_goal_worker(root: Path, body: str) -> Path:
+    target = root / "scripts" / "twitch" / "goal_worker.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
+def copy_goal_worker(local_root: Path) -> Path:
+    target = local_root / "workers" / "goal_worker.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "workers" / "goal_worker.sh", target)
+    return target
+
+
+def delegation_prefix(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    return text[text.index("_docich_delegation_resolve_path() {"):text.index("\n# ADR 0006:")]
+
+
 def env_with_docich(docich: Path, **updates):
     env = os.environ.copy()
     env["DOCICH_ROOT"] = str(docich)
     env.update({key: str(value) for key, value in updates.items()})
     return env
-
-
-FAKE_CROSSING_HELPER = r'''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-response, state_path = sys.argv[1:3]
-try:
-    state = json.load(open(state_path, encoding="utf-8"))
-except (OSError, json.JSONDecodeError):
-    state = {}
-payload = json.load(open(response, encoding="utf-8"))
-row = payload["data"][0]
-goal_id = row["id"]
-current = int(row["current_amount"])
-target = int(row["target_amount"])
-complete = current >= target
-known = state.setdefault("goals", {})
-previous = known.get(goal_id)
-if previous is not None and not previous.get("complete") and complete:
-    print(json.dumps({
-        "id": goal_id,
-        "type": row.get("type", ""),
-        "description": row.get("description", ""),
-        "current_amount": current,
-        "target_amount": target,
-    }, ensure_ascii=False))
-known[goal_id] = {"complete": complete}
-os.makedirs(os.path.dirname(state_path), exist_ok=True)
-with open(state_path, "w", encoding="utf-8") as handle:
-    json.dump(state, handle)
-'''
 
 
 class TwitchGoalMonitorDelegationTest(unittest.TestCase):
@@ -117,101 +103,77 @@ class TwitchGoalMonitorDelegationTest(unittest.TestCase):
         self.assertIn("local implementation removed", result.stderr)
 
 
-class GoalWorkerIntegrationTest(unittest.TestCase):
-    def goal(self, current=9, target=10, goal_id="g1", goal_type="follower"):
-        return {"data": [{"id": goal_id, "type": goal_type, "description": "同志100人", "current_amount": current, "target_amount": target, "created_at": "2026-09-01T00:00:00Z"}]}
+class GoalWorkerDelegationTest(unittest.TestCase):
+    def test_wrapper_delegation_block_matches_the_reviewed_worker_shape(self):
+        audio = delegation_prefix(ROOT / "workers" / "audio_worker.sh")
+        expected = audio.replace(
+            '_docich_delegation_local_file="$_docich_delegation_script_dir/audio_worker.sh"',
+            '_docich_delegation_local_file="$_docich_delegation_script_dir/goal_worker.sh"',
+        ).replace(
+            '_docich_delegation_candidate="$_docich_delegation_root/scripts/audio/audio_worker.sh"',
+            '_docich_delegation_candidate="$_docich_delegation_root/scripts/twitch/goal_worker.sh"',
+        )
+        self.assertEqual(delegation_prefix(ROOT / "workers" / "goal_worker.sh"), expected)
 
-    def test_worker_queues_one_synthetic_comment_on_crossing(self):
+    def test_worker_delegates_and_preserves_arguments_roots_and_cmdline(self):
         with tempfile.TemporaryDirectory() as tmp_raw:
             tmp = Path(tmp_raw)
+            local_root = tmp / "local"
+            script = copy_goal_worker(local_root)
             docich = tmp / "docich"
-            write_docich_helper(docich, FAKE_CROSSING_HELPER)
-            fake_bin = tmp / "bin"
-            fake_bin.mkdir()
-            fake_curl = fake_bin / "curl"
-            fake_curl.write_text(
-                """#!/bin/bash
-out=''
-while [ $# -gt 0 ]; do
-  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
-done
-cp "$GOAL_PAYLOAD" "$out"
-printf '200'
-""",
-                encoding="utf-8",
-            )
-            fake_curl.chmod(0o755)
-            payload = tmp / "payload.json"
-            state = tmp / "state.json"
-            chat_dir = tmp / "chat"
-            env = env_with_docich(
+            cmdline_out = tmp / "cmdline.txt"
+            target = write_docich_goal_worker(
                 docich,
-                PATH=f"{fake_bin}:{os.environ['PATH']}",
-                GOAL_PAYLOAD=payload,
-                TWITCH_GOALS_ENABLED="1",
-                TWITCH_GOALS_TOKEN="test-token",
-                TWITCH_CLIENT_ID="test-client",
-                TWITCH_BROADCASTER_ID="test-broadcaster",
-                TWITCH_GOALS_STATE_FILE=state,
-                TWITCH_CHAT_DIR=chat_dir,
+                "printf 'delegated=1 argc=%s one=%s source=%s soren=%s docich=%s\\n' "
+                '"$#" "${1:-}" "${BASH_SOURCE[0]}" "$SOREN_ROOT" "$DOCICH_ROOT"\n'
+                "if [ -r \"/proc/$$/cmdline\" ]; then tr '\\0' ' ' < \"/proc/$$/cmdline\" > \"$CMDLINE_OUT\"; fi\n"
+                "return 37\n",
             )
+            env = env_with_docich(docich, CMDLINE_OUT=cmdline_out)
+            env.pop("SOREN_ROOT", None)
+            result = subprocess.run(
+                ["bash", str(script), "--once"], cwd=local_root, env=env,
+                text=True, capture_output=True, timeout=10, check=False,
+            )
+            self.assertEqual(result.returncode, 37, result.stderr)
+            self.assertIn("delegated=1 argc=1 one=--once", result.stdout)
+            self.assertIn(f"source={target.resolve()}", result.stdout)
+            self.assertIn(f"soren={local_root.resolve()}", result.stdout)
+            self.assertIn(f"docich={docich.resolve()}", result.stdout)
+            if cmdline_out.exists():
+                cmdline = cmdline_out.read_text(encoding="utf-8")
+                self.assertIn("workers/goal_worker.sh", cmdline)
+                self.assertNotIn("scripts/twitch/goal_worker.sh", cmdline)
 
-            payload.write_text(json.dumps(self.goal(current=9)), encoding="utf-8")
-            subprocess.run(["bash", "workers/goal_worker.sh", "--once"], cwd=ROOT, env=env, check=True)
-            self.assertFalse((chat_dir / "raw.log").exists())
-
-            payload.write_text(json.dumps(self.goal(current=10)), encoding="utf-8")
-            subprocess.run(["bash", "workers/goal_worker.sh", "--once"], cwd=ROOT, env=env, check=True)
-            lines = (chat_dir / "raw.log").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(1, len(lines))
-            self.assertIn("[配信目標達成] フォロワー目標", lines[0])
-            self.assertIn("10/10", lines[0])
-
-            subprocess.run(["bash", "workers/goal_worker.sh", "--once"], cwd=ROOT, env=env, check=True)
-            self.assertEqual(lines, (chat_dir / "raw.log").read_text(encoding="utf-8").splitlines())
-
-    def test_worker_uses_rotated_token_from_env_file_not_inherited_one(self):
+    def test_worker_preserves_a_preset_soren_root(self):
         with tempfile.TemporaryDirectory() as tmp_raw:
             tmp = Path(tmp_raw)
-            for rel in ("workers/goal_worker.sh", "lib/twitch_goal_monitor.py", "lib/docich_queue_helper.py"):
-                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ROOT / rel, tmp / rel)
+            local_root = tmp / "local"
+            script = copy_goal_worker(local_root)
             docich = tmp / "docich"
-            write_docich_helper(docich, "import sys\nsys.exit(0)\n")
-            (tmp / ".env").write_text("TWITCH_GOALS_ENABLED=1\nexport TWITCH_PREDICTIONS_TOKEN='fresh-token'\n", encoding="utf-8")
-            fake_bin = tmp / "bin"
-            fake_bin.mkdir()
-            (fake_bin / "curl").write_text(
-                """#!/bin/bash
-out=''
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
-    -H) case "$2" in Authorization:*) printf '%s\n' "$2" >>"$AUTH_LOG" ;; esac; shift 2 ;;
-    *) shift ;;
-  esac
-done
-printf '{"data":[]}' >"$out"
-printf '200'
-""",
-                encoding="utf-8",
+            custom_soren = tmp / "custom-soren"
+            write_docich_goal_worker(docich, "printf 'soren=%s\\n' \"$SOREN_ROOT\"\nreturn 0\n")
+            env = env_with_docich(docich, SOREN_ROOT=custom_soren)
+            result = subprocess.run(
+                ["bash", str(script)], cwd=local_root, env=env,
+                text=True, capture_output=True, timeout=10, check=False,
             )
-            (fake_bin / "curl").chmod(0o755)
-            env = env_with_docich(
-                docich,
-                PATH=f"{fake_bin}:{os.environ['PATH']}",
-                AUTH_LOG=tmp / "auth.log",
-                TWITCH_GOALS_TOKEN="stale-inherited",
-                TWITCH_PREDICTIONS_TOKEN="stale-inherited",
-                TWITCH_CLIENT_ID="test-client",
-                TWITCH_BROADCASTER_ID="test-broadcaster",
-                TWITCH_GOALS_STATE_FILE=tmp / "state.json",
-                TWITCH_CHAT_DIR=tmp / "chat",
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"soren={custom_soren}", result.stdout)
+
+    def test_worker_fails_closed_without_the_canonical_worker(self):
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            local_root = tmp / "local"
+            script = copy_goal_worker(local_root)
+            docich = tmp / "docich"
+            docich.mkdir()
+            result = subprocess.run(
+                ["bash", str(script), "--once"], cwd=local_root, env=env_with_docich(docich),
+                text=True, capture_output=True, timeout=10, check=False,
             )
-            subprocess.run(["bash", "workers/goal_worker.sh", "--once"], cwd=tmp, env=env, check=True,
-                           capture_output=True)
-            self.assertEqual(["Authorization: Bearer fresh-token"],
-                             (tmp / "auth.log").read_text(encoding="utf-8").splitlines())
+            self.assertEqual(result.returncode, 78)
+            self.assertIn("local implementation removed", result.stderr)
 
     def test_goal_event_is_wired_into_ai_comment_path(self):
         response = (ROOT / "prompts/comment_response_default.md").read_text(encoding="utf-8")

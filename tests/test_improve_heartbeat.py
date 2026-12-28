@@ -84,7 +84,7 @@ class HeartbeatLifecycle(unittest.TestCase):
     def test_workers_ignore_their_own_pid_in_the_pidfile(self):
         # The supervisor may record our PID before the single-instance check.
         root = Path(__file__).resolve().parents[1]
-        for name in ('kick_worker', 'youtube_worker', 'goal_worker', 'deadline_monitor'):
+        for name in ('kick_worker', 'youtube_worker', 'deadline_monitor'):
             with self.subTest(worker=name):
                 lines = (root / 'workers' / f'{name}.sh').read_text().splitlines()
                 index = next(i for i, line in enumerate(lines) if 'already running (PID=$old_pid)' in line)
