@@ -364,19 +364,13 @@ class TestClipQueueGate(unittest.TestCase):
 class TestOverlayRenderGates(unittest.TestCase):
     """render_once を持つ生成系は watch ループを殺さず描画だけを止める構造であること。"""
 
-    def test_render_gate_present_in_generators(self):
-        for script, component in (
-            ("generate_status_overlay.sh", "generate_status_overlay"),
-        ):
-            with open(os.path.join(REPO, script), encoding="utf-8") as fh:
-                body = fh.read()
-            self.assertIn("render_once()", body, script)
-            gate_pos = body.find("broadcast_yield_active")
-            render_pos = body.find("render_once()")
-            self.assertGreater(gate_pos, render_pos, f"{script}: gate must be inside render_once")
-            self.assertIn(component, body)
-            # watch ループ生存のため exit ではなく return 0 で抜けること
-            self.assertIn("render_suppressed", body)
+    def test_status_overlay_yield_gate_is_not_duplicated_in_the_shim(self):
+        with open(os.path.join(REPO, "generate_status_overlay.sh"), encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertNotIn("render_once()", body)
+        self.assertNotIn("broadcast_yield_active", body)
+        self.assertNotIn("render_suppressed", body)
+        self.assertIn("docich canonical legacy status overlay worker delegation shim", body)
 
     def test_soren_overlay_yield_gate_is_not_duplicated_in_the_shim(self):
         with open(os.path.join(REPO, "generate_soren_overlay.sh"), encoding="utf-8") as fh:
