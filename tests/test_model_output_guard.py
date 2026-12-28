@@ -2,15 +2,36 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "lib"))
+HELPER = REPO_ROOT / "lib" / "model_output_guard.py"
+FIXTURE_DOCICH_ROOT = REPO_ROOT / "tests" / "fixtures" / "docich"
 
-from model_output_guard import extract_final_text  # noqa: E402
+
+def load_delegated_module():
+    old = os.environ.get("DOCICH_ROOT")
+    os.environ["DOCICH_ROOT"] = str(FIXTURE_DOCICH_ROOT)
+    try:
+        spec = importlib.util.spec_from_file_location("model_output_guard_shim", HELPER)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if old is None:
+            os.environ.pop("DOCICH_ROOT", None)
+        else:
+            os.environ["DOCICH_ROOT"] = old
+
+
+extract_final_text = load_delegated_module().extract_final_text
 
 
 class ModelOutputGuardTests(unittest.TestCase):
@@ -299,6 +320,23 @@ class ModelOutputGuardTests(unittest.TestCase):
         # それらの語を含まない現実的な英語混じり本文には影響しないことを確認。
         source = "The output was great and the command performed well today." + "あ" * 100
         self.assertEqual(extract_final_text(source), source)
+
+
+class ModelOutputGuardDelegationTests(unittest.TestCase):
+    def test_cli_fails_closed_without_docich_target(self):
+        env = dict(os.environ, DOCICH_ROOT="")
+        result = subprocess.run(
+            [sys.executable, str(HELPER)],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("local implementation removed", result.stderr)
+
+    def test_behavior_implementation_stays_out_of_this_repository(self):
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertIn("docich delegation target unavailable", text)
+        for marker in ("def extract_final_text", "WORK_NOTE_RE", "REASONING_BLOCK_RE"):
+            self.assertNotIn(marker, text)
 
 
 if __name__ == "__main__":
