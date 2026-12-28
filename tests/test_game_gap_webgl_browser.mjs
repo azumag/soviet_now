@@ -61,7 +61,18 @@ async function contract(headed) {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(feed()));
     } else {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(req.url === '/' ? game : html + `<!-- fixture-template-${version} -->`);
+      if (req.url === '/') {
+        res.end(game);
+      } else {
+        // Hidden buffer iframes can have their timers throttled before the
+        // first asynchronous state poll wins the race against a test mutation.
+        // Embed the same state snapshot that caused this template refresh so
+        // the fixture exposes deterministic health even before that poll.
+        const initialState = JSON.stringify(feed()).replace(/</g, '\\u003c');
+        const rendered = html.replace('/* fixture-initial-state */ null', initialState);
+        assert.notEqual(rendered, html, 'fixture template must accept the initial state snapshot');
+        res.end(rendered + `<!-- fixture-template-${version} -->`);
+      }
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -12,7 +12,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
   // the measured game-gap contract needed to verify iframe cropping, buffer
   // swaps, srcdoc install, expiry and WebGL compositing without duplicating
   // docich's presentation implementation.
-  let state = null;
+  let state = /* fixture-initial-state */ null;
   function render() {
     const text = String(state?.feeds?.showStatusG?.text || '');
     const match = text.match(/投影余白:\s*side=left\s+x=0\s+w=(\d+)\s+until=(\d+)/);
@@ -47,6 +47,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
     }
     render();
   }
+  render();
   void refresh();
   setInterval(refresh, 100);
   setInterval(render, 100);
