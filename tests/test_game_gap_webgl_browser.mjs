@@ -143,6 +143,14 @@ async function contract(headed) {
       if (gap) assert.notDeepEqual(at(100, 500), expectedGame, `${label}: card must render in padding`);
       else assert.deepEqual(at(100, 500), expectedGame, `${label}: cleared padding`);
     }
+    const publishState = () => page.evaluate(({id, state}) => {
+      // The fixture verifies cropping/compositing, not browser timer throttling.
+      // Push each mutated snapshot directly into both swap frames so hidden
+      // iframes do not depend on throttled polling to observe the transition.
+      for (const frameId of [id, `${id}-buffer`]) {
+        document.getElementById(frameId)?.contentWindow?.__sorenBroadcastOverlayFixture?.setState(state);
+      }
+    }, {id, state: feed()});
     const waitHidden = () => page.waitForFunction(({id, marker}) => [id, `${id}-buffer`].some(id =>
       document.getElementById(id)?.contentWindow?.__sorenBroadcastOverlayHealth?.showStatusGLineCount === marker)
       && [id, `${id}-buffer`].every(id => {
@@ -166,7 +174,7 @@ async function contract(headed) {
     await pixels('empty');
     await waitHidden();
     const startFrame = await page.evaluate(() => window.fixtureFrame);
-    setGap(); await waitCard();
+    setGap(); await publishState(); await waitCard();
     let visible = (await frames()).filter(f => f.visible);
     assert.equal(visible.length, 1); assert.deepEqual(visible[0].box, [0, 90, 239, 540]);
     assert.match(visible[0].text, /fixture-gap-card/);
@@ -184,25 +192,25 @@ async function contract(headed) {
     assert.equal(visible.length, 1); assert.deepEqual(visible[0].box, [0, 90, 239, 540]);
     await pixels('buffer-swap', true);
     await page.evaluate(stamp => window.fixtureNow = stamp, now + 31);
-    await waitHidden(); await pixels('expired');
+    await publishState(); await waitHidden(); await pixels('expired');
     await page.evaluate(stamp => window.fixtureNow = stamp, now);
     text = 'SOREN/CORNER: RETRO / another-game / 進行中'; marker++; version++;
-    await waitHidden(); await pixels('other-game');
-    setGap(240); await waitCard();
+    await publishState(); await waitHidden(); await pixels('other-game');
+    setGap(240); await publishState(); await waitCard();
     visible = (await frames()).filter(f => f.visible);
     assert.deepEqual(visible[0].box, [0, 90, 240, 540]); await pixels('reshown', true);
-    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await waitHidden(); await pixels('restored');
+    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await publishState(); await waitHidden(); await pixels('restored');
     // The single inline frame has the same hide/crop/reshow contract.
     await page.evaluate(id => {document.getElementById(id)?.remove();document.getElementById(`${id}-buffer`)?.remove();}, id);
     await installInlineDirectBroadcastOverlay(page, config, {watch: false});
     await waitHidden(); await pixels('inline-empty');
-    setGap(); await waitCard();
+    setGap(); await publishState(); await waitCard();
     // A freshly (re)created inline iframe exposes its text before the
     // compositor presents the surface. Let one presentable frame land before
     // the X11 pixel contract reads the padding.
     await page.waitForTimeout(250);
     assert.deepEqual((await frames())[0].box, [0, 90, 239, 540]); await pixels('inline-card', true);
-    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await waitHidden(); await pixels('inline-restored');
+    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await publishState(); await waitHidden(); await pixels('inline-restored');
     assert.ok(await page.evaluate(start => window.fixtureFrame > start, startFrame));
     assert.equal(await page.evaluate(() => window.fixtureSession), gameSession);
     assert.deepEqual(await page.evaluate(() => [document.querySelector('canvas').width, document.querySelector('canvas').height]), [576, 324]);
