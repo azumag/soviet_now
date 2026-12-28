@@ -83,6 +83,8 @@ test('multigame broadcast HTML resolves from docich first and standalone falls b
     assert.deepEqual(standalone.surfaces.map((item) => item.key), [
       'event', 'stats', 'ops', 'improve', 'wildcard', 'avsync', 'twica',
     ], 'standalone Soviet keeps the legacy dashboard surfaces');
+    assert.equal(standalone.stage.enabled, false,
+      'standalone Soviet must not shrink the game into empty broadcast rails');
     assert.equal(standalone.broadcast, null);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
