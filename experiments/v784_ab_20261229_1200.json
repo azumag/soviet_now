@@ -4,13 +4,13 @@
   "design_note": "B腕は candidates/strategy_v784_radius_scaled_burial.py — 現 root strategy.py からのコピーに axis 5.5 の2窓だけを変更。埋没幅を max(0.484, seed_horiz_radius(target_type)) に、アクセス劣化窓を max(1.0, 埋没幅+0.516) にする (従来 1.0 = 0.484+0.516 の関係を保存)。max で下限を従来幅に固定しているため小型型の挙動は一切変わらず、保護の追加のみで削らない最小差分。helper/analyzer/runner/game rule/env は不変で、root strategy.py も変更しない。",
   "evidence": {
     "shadow": {
-      "final_diff": 172,
       "n": 3000,
       "rate": 0.0573,
       "dx_median": 0.2,
       "dx_max": 6.0,
       "next_type_distribution": "全型で 3-8% に一様分布 (偏りなし)",
-      "corpus": "2026-12-28 export の実戦 129 試合からの replay (tools/replay_shadow.py --limit 3000)"
+      "corpus": "2026-12-28 export の実戦 129 試合からの replay (tools/replay_shadow.py --limit 3000)",
+      "changed": 172
     },
     "mechanism_observation": "変更判定 91/1500 手を再構成: landing_y delta 平均 +0.059 (min -1.72 max +1.57)、risk_top_y_after_drop delta 平均 +0.054。埋没回避の代替レーンはわずかに高いが、crosses_deadline False→True は 0/91 — deadline を新たに越える手は生じない",
     "motivation_measurement": "soviet_now#1073 の実測: 露出同型の 22.3% が次の1投で埋没、Next 埋没率 13.4%、deadline 超過非併合ターン 56件中 44件 (79%) は全レーンで接触ギャップ 0.4 超の物理到達不能。axis 5.5 は next_next_type のみを保護するが、その固定幅は大型ピースで窓外漏れを起こしていた"
@@ -34,5 +34,42 @@
     "depends_on": [
       "v783_REACHABLE_SURFACE_DIVERSITY_vs_root"
     ]
+  },
+  "power": {
+    "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+    "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+    "chosen_k": 110,
+    "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計 (v783 と同一)。埋没防止が併合供給へ効くならこの級、無効・有害なら harm/futility 停止が早期に終わらせる。"
+  },
+  "preregistration": {
+    "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+    "secondary": "turns, score, T14/T15 到達率, pieces_at_40, final_piece_count, end_area, area_relief_per_turn, multi_merge_turns, max_type, first_turn_t13/t14/t15, 110+ ターン到達率, deadline_crossed 終了理由の割合",
+    "guardrail": [
+      "score の block diff 90% CI 下限 > -300",
+      "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+    ],
+    "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771/v772/v783 と同じ理由 (帰無でも採用を止めうる実測、issue #132 P0-1)。",
+    "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+    "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+    "final": "k=110 (各 220 試合)",
+    "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。shadow 上では safety override、masked change、last10/max_y>=2、merge_grade NO 以外への変化、wall_rotation_risk、landing/risk_top_y を監視する。",
+    "rule": {
+      "primary": "merges_per_turn",
+      "primary_kind": "block_diff",
+      "adopt_ci_lower_gt": 0.0,
+      "harm_min_blocks": 10,
+      "harm_ucb_lt": 0.0,
+      "harm_z": 2.3263,
+      "futility_cp_lt": 0.1,
+      "futility_min_blocks": 20,
+      "guardrail_t15_ratio": 0.0,
+      "final_blocks": 110,
+      "final_games_per_arm": 220,
+      "score_ci90_lower_gt": -300.0,
+      "merge_choice_rate_max_relative_drop": 0.1
+    }
+  },
+  "sha256": {
+    "candidates/strategy_v784_radius_scaled_burial.py": "582016ebb91950eead714dfa1cf3525320ca659fbfd0199d0654a59d58ad0bdd"
   }
 }
