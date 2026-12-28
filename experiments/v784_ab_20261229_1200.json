@@ -5,12 +5,12 @@
   "evidence": {
     "shadow": {
       "n": 3000,
-      "rate": 0.0573,
+      "rate": 0.0623,
       "dx_median": 0.2,
       "dx_max": 6.0,
       "next_type_distribution": "全型で 3-8% に一様分布 (偏りなし)",
       "corpus": "2026-12-28 export の実戦 129 試合からの replay (tools/replay_shadow.py --limit 3000)",
-      "changed": 172
+      "changed": 187
     },
     "mechanism_observation": "変更判定 91/1500 手を再構成: landing_y delta 平均 +0.059 (min -1.72 max +1.57)、risk_top_y_after_drop delta 平均 +0.054。埋没回避の代替レーンはわずかに高いが、crosses_deadline False→True は 0/91 — deadline を新たに越える手は生じない",
     "motivation_measurement": "soviet_now#1073 の実測: 露出同型の 22.3% が次の1投で埋没、Next 埋没率 13.4%、deadline 超過非併合ターン 56件中 44件 (79%) は全レーンで接触ギャップ 0.4 超の物理到達不能。axis 5.5 は next_next_type のみを保護するが、その固定幅は大型ピースで窓外漏れを起こしていた"
@@ -23,7 +23,7 @@
     },
     "B": {
       "role": "candidate",
-      "decide_hash": "15f6dfc30c38",
+      "decide_hash": "0e720a65bc1a",
       "candidate_file": "candidates/strategy_v784_radius_scaled_burial.py"
     }
   },
@@ -70,6 +70,6 @@
     }
   },
   "sha256": {
-    "candidates/strategy_v784_radius_scaled_burial.py": "582016ebb91950eead714dfa1cf3525320ca659fbfd0199d0654a59d58ad0bdd"
+    "candidates/strategy_v784_radius_scaled_burial.py": "cc45ed81bd05d11df6d8039b35ebe65d5c6ef8b64fbc91deca4b673274c49208"
   }
 }

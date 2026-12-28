@@ -3188,6 +3188,12 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
         # nextNext typeが盤面上にある場合、着地位置がそのtypeの上になる配置では未来の併合機会を潰すためペナルティを与える。
         # これにより2手先の併合可能性を最大化し、即時併合機会の取りこぼしを削減する構造的改善。
         if not death_spiral:
+            # v784 (review 修正): 同型が複数あるとき弱化窓で先に break すると
+            # 後続の駒の真上埋没 (強減点) を取りこぼす。全走査して最強の抵触だけを適用する。
+            # 単一駒では従来と同一の結果になり、consumes 時に全ペナルティを止める既存の振る舞いもそのまま保存する。
+            _v784_destroyed = False
+            _v784_degraded = False
+            _v784_consumed = False
             for p in pieces:
                 if p.get("type") == next_next_type:
                     piece_y = p.get("y", -17)
@@ -3199,6 +3205,7 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
                         and result.get("landing_hit_id") == p.get("id")
                     )
                     if _nnt_consumes:
+                        _v784_consumed = True
                         break
                     horiz_dist = abs(x - p["x"])
                     if landing_y > piece_y:
@@ -3214,17 +3221,21 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
                         except Exception:
                             _v784_width = 0.4840
                         if horiz_dist < _v784_width:  # 着地位置がピースの真上に近い
-                            score -= 311.7  # DESTROYED: 未来の併合機会を潰す
-                            reasons.append("AVOID_BLOCK_NEXTNEXT")
-                            break
+                            _v784_destroyed = True
+                            break  # 最強の抵触 — これ以上探す必要はない
                         # DEGRADED (#397): future A が左右から target へ接触する
                         # 進入レーンを、真上でない位置からも塞ぐ配置に弱いペナルティ。
                         # 片側レーンのみなので真上埋没よりはるかに弱い係数にする。
                         elif horiz_dist < max(1.0, _v784_width + 0.516):
                             # v784: アクセス劣化窓も同じスケールでずらす (従来 1.0 = 0.484+0.516 の関係を保存)
-                            score -= 96.5
-                            reasons.append("DEGRADE_NEXTNEXT_ACCESS")
-                            break
+                            _v784_degraded = True  # 記録だけして真上埋没を探し続ける
+            if not _v784_consumed:
+                if _v784_destroyed:
+                    score -= 311.7  # DESTROYED: 未来の併合機会を潰す
+                    reasons.append("AVOID_BLOCK_NEXTNEXT")
+                elif _v784_degraded:
+                    score -= 96.5
+                    reasons.append("DEGRADE_NEXTNEXT_ACCESS")
 
         # ----- evaluation axis 5.6: growth center proximity (v370: all-reactive, congestion-aware) -----
         # v364→v370: Extended growth center proximity to fire at ALL reactive levels.
