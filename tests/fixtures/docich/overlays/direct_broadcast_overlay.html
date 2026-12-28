@@ -19,6 +19,13 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
     const active = /hanjuku-hero/.test(text) && match && Number(match[2]) >= Date.now() / 1000;
     const surface = document.getElementById('hanjuku-gap');
     const frame = window.frameElement;
+    // Publish synchronization health before hiding the host frame.  The test
+    // uses this value to prove that the latest state reached the iframe even
+    // when the visible card itself is going away.
+    window.__sorenBroadcastOverlayHealth = {
+      updatedAt: Number(state?.updatedAt || 0),
+      showStatusGLineCount: Number(state?.feeds?.showStatusG?.lineCount || 0),
+    };
     if (active) {
       const width = Number(match[1]);
       if (frame) {
@@ -33,10 +40,6 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
       surface.style.display = 'none';
       if (frame) frame.style.display = 'none';
     }
-    window.__sorenBroadcastOverlayHealth = {
-      updatedAt: Number(state?.updatedAt || 0),
-      showStatusGLineCount: Number(state?.feeds?.showStatusG?.lineCount || 0),
-    };
   }
   async function refresh() {
     try {
