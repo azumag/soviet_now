@@ -1,33 +1,56 @@
-"""Preserve machine-readable overlay rows across terminal-width fitting.
+#!/usr/bin/env python3
+"""overlay_machine_rows.py の委譲入口。
 
-The status dashboard is allowed to wrap human-readable rows for the narrow
-terminal, but JSON/projection rows are consumed by broadcast code.  Truncating
-one makes it invalid data rather than merely shorter text.  The HTML overlay
-entry point installs this small adapter before rendering; keeping it beside the
-other overlay helpers also keeps it deployable as broadcast UI rather than game
-judgement code.
+実装の正本は docich の lib/overlay_machine_rows.py（ADR 0006）。
+status overlay renderer互換のため、このパスは fail-closed の委譲 shim
+として残す。
 """
+from __future__ import annotations
 
-MACHINE_ROW_PREFIXES = (
-    '  投影余白:', '  余白占領記録:', '  余白駐留:', '  余白行軍:', '  余白出撃:', '  余白出撃意図:', '  余白交戦HP:',
-    '  余白交戦兵数:', '  余白戦闘計画:', '  余白切り札:', '  余白戦闘判断:', '  余白卵対策:',
-    '  余白進行:', '  余白判断:', '  余白進軍数:', '  余白帰還:', '  余白城座標:',
-    '  出撃意図:', '  敵将軍:', '  味方将軍:', '  卵落:', '  切り札:', '  切り札在庫:',
-    '  HANJUKU_EGG_JSON:', '  HANJUKU_MONSTER_JSON:',
-)
+import importlib.util
+import os
+from pathlib import Path
+import sys
 
 
-def install_machine_row_preservation(status_dashboard):
-    """Wrap ``status_dashboard.fit_dashboard_lines`` once, preserving data rows."""
-    if getattr(status_dashboard, '_overlay_machine_rows_installed', False):
-        return
-    original_fit = status_dashboard.fit_dashboard_lines
-    default_width = status_dashboard.W
+def _load_docich_queue_helper():
+    helper_path = Path(__file__).resolve().parent / "docich_queue_helper.py"
+    try:
+        if not helper_path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_soviet_docich_queue_helper", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except OSError:
+        return None
 
-    def fit_with_machine_rows(lines, width=default_width):
-        fitted = original_fit(lines, width)
-        return [line if line.startswith(MACHINE_ROW_PREFIXES) else fitted_line
-                for line, fitted_line in zip(lines, fitted)]
 
-    status_dashboard.fit_dashboard_lines = fit_with_machine_rows
-    status_dashboard._overlay_machine_rows_installed = True
+_docich_queue_helper = _load_docich_queue_helper()
+_DOCICH_TARGET = None
+if _docich_queue_helper is not None:
+    _DOCICH_TARGET = _docich_queue_helper.resolve_docich_helper(
+        Path(__file__).name,
+        local_file=Path(__file__).resolve(),
+        subdir=("lib",),
+    )
+
+if _DOCICH_TARGET is not None and __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, str(_DOCICH_TARGET), *sys.argv[1:]])
+
+if _DOCICH_TARGET is not None:
+    _docich_module = _docich_queue_helper.load_docich_module(
+        _DOCICH_TARGET, module_name="docich_delegate_" + Path(__file__).stem
+    )
+    _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
+else:
+    _FAIL_CLOSED_MSG = (
+        "lib/overlay_machine_rows.py: docich delegation target unavailable or "
+        "failed validation; local implementation removed (ADR 0006)"
+    )
+    if __name__ == "__main__":
+        print(_FAIL_CLOSED_MSG, file=sys.stderr)
+        sys.exit(78)
+    raise ImportError(_FAIL_CLOSED_MSG)
