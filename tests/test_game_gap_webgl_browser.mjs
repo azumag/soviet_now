@@ -45,6 +45,7 @@ async function contract(headed) {
   let text = 'SOREN/CORNER: SOREN / sorengame / 進行中';
   let version = 1;
   let marker = 8;
+  const gapUntil = now + 3600;
   const feed = () => ({gameGapEnabled: true, updatedAt: now, feeds: {
     showStatusG: {text, updatedAt: now, lineCount: marker},
   }, notifications: {events: [], generators: [], work: {active: false}}});
@@ -53,7 +54,7 @@ async function contract(headed) {
     .rail{position:fixed;left:0;top:0;width:960px;height:90px;background:#20a040}
     .side{position:fixed;left:960px;top:0;width:320px;height:720px;background:#d06020}</style>
     <div class="rail"></div><div class="side"></div><canvas id="game" width="576" height="324"></canvas>
-    <script>window.fixtureFrame=0;window.fixtureNow=${now};window.fixtureSession=crypto.randomUUID();
+    <script>window.fixtureFrame=0;window.fixtureSession=crypto.randomUUID();
     const gl=document.querySelector('canvas').getContext('webgl',{preserveDrawingBuffer:false});
     function draw(){gl.clearColor(.25,.5,.75,1);gl.clear(gl.COLOR_BUFFER_BIT);window.fixtureFrame++;requestAnimationFrame(draw)}draw();</script>`;
   const server = http.createServer((req, res) => {
@@ -90,7 +91,6 @@ async function contract(headed) {
   });
   try {
     page = await browser.newPage({viewport: headed ? null : {width: 1280, height: 720}});
-    await page.addInitScript(() => { Date.now = () => (window.parent.fixtureNow || window.fixtureNow) * 1000; });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.waitForFunction(() => window.fixtureFrame > 2);
     if (headed) {
@@ -165,8 +165,8 @@ async function contract(headed) {
     const setGap = (width = 239) => {
       marker++;
       text = `SOREN/CORNER: RETRO / hanjuku-hero / 進行中\n半熟英雄 / 最終観測・記録\n第2話 / 所持金 123G\n`
-        + `投影余白: side=left x=0 w=${width} until=${now+30}\n余白占領記録: アルマムーン / ナキューメラ\n`
-        + `余白駐留: until=${now+30} アルマムーン=将軍その一/将軍その二/将軍その三`;
+        + `投影余白: side=left x=0 w=${width} until=${gapUntil}\n余白占領記録: アルマムーン / ナキューメラ\n`
+        + `余白駐留: until=${gapUntil} アルマムーン=将軍その一/将軍その二/将軍その三`;
     };
     await installDirectOverlay(page, config);
     await page.waitForFunction(id => [id, `${id}-buffer`].some(id =>
@@ -191,9 +191,12 @@ async function contract(headed) {
     visible = (await frames()).filter(f => f.visible);
     assert.equal(visible.length, 1); assert.deepEqual(visible[0].box, [0, 90, 239, 540]);
     await pixels('buffer-swap', true);
-    await page.evaluate(stamp => window.fixtureNow = stamp, now + 31);
+    // Expiry is part of the fixture state itself.  This keeps the contract
+    // independent of whether Chromium applies page init scripts inside srcdoc
+    // frames in the exact headed/headless mode used by CI.
+    marker++;
+    text = text.replaceAll(`until=${gapUntil}`, `until=${now-1}`);
     await publishState(); await waitHidden(); await pixels('expired');
-    await page.evaluate(stamp => window.fixtureNow = stamp, now);
     text = 'SOREN/CORNER: RETRO / another-game / 進行中'; marker++; version++;
     await publishState(); await waitHidden(); await pixels('other-game');
     setGap(240); await publishState(); await waitCard();
