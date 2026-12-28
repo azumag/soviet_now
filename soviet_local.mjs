@@ -57,8 +57,8 @@ import {
 } from './lib/yield_startup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Shared broadcast-state rendering is owned by docich. Loading the reviewed
-// docich module at boot leaves a bundled, standalone Soviet fallback.
+// Shared broadcast-state rendering is owned by docich. Loading it at boot is
+// intentional: this bridge fails closed if the canonical contract is absent.
 const buildDirectBroadcastOverlayState = await loadBroadcastStateBuilder();
 
 function loadDotEnv() {

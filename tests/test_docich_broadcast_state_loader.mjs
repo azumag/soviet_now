@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { loadBroadcastStateBuilder } from '../lib/docich_broadcast_state_loader.mjs';
-import { buildDirectBroadcastOverlayState as legacyBuilder } from '../lib/direct_broadcast_overlay.mjs';
 
 const makeRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'soren-docich-state-'));
 const writeDocich = (root, source) => {
@@ -13,7 +13,7 @@ const writeDocich = (root, source) => {
   fs.writeFileSync(file, source);
 };
 
-test('state builder uses docich contract when installed, not the Soviet fallback', async () => {
+test('state builder uses the docich contract when installed', async () => {
   const root = makeRoot();
   try {
     writeDocich(root, `
@@ -26,16 +26,24 @@ test('state builder uses docich contract when installed, not the Soviet fallback
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('missing, invalid and malformed docich modules fail open to Soviet', async () => {
+test('missing, invalid and malformed docich modules fail closed', async () => {
   const root = makeRoot();
   try {
-    assert.equal(await loadBroadcastStateBuilder({ DOCICH_ROOT: root }), legacyBuilder);
+    await assert.rejects(loadBroadcastStateBuilder({ DOCICH_ROOT: root }), /unavailable/);
     writeDocich(root, 'export const DIRECT_BROADCAST_VERSION = 99;');
-    assert.equal(await loadBroadcastStateBuilder({ DOCICH_ROOT: root }), legacyBuilder);
+    await assert.rejects(loadBroadcastStateBuilder({ DOCICH_ROOT: root }), /contract mismatch/);
     const broken = makeRoot();
     try {
       writeDocich(broken, 'export const BROKEN = ;');
-      assert.equal(await loadBroadcastStateBuilder({ DOCICH_ROOT: broken }), legacyBuilder);
+      await assert.rejects(loadBroadcastStateBuilder({ DOCICH_ROOT: broken }), /unavailable/);
     } finally { fs.rmSync(broken, { recursive: true, force: true }); }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('production consumers do not import the legacy state builder directly', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  for (const file of ['soviet_local.mjs', 'soren91/main.mjs', 'lib/direct_overlay.mjs']) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8');
+    assert.doesNotMatch(source, /from ['"][^'"]*direct_broadcast_overlay\.mjs['"]/);
+  }
 });
