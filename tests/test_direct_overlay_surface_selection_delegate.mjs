@@ -12,7 +12,7 @@ function probe(docichRoot,flags={}) {
   const script=[
     "import {loadDirectOverlayConfig} from './lib/direct_overlay.mjs';",
     'const flags=JSON.parse(process.env.OVERLAY_SELECTION_FLAGS);',
-    "const config=loadDirectOverlayConfig({SOREN_STREAM_BACKEND:'ffmpeg',...flags},'linux');",
+    "const config=loadDirectOverlayConfig({SOREN_STREAM_BACKEND:'ffmpeg',DOCICH_ROOT:process.env.DOCICH_ROOT,...flags},'linux');",
     'process.stdout.write(JSON.stringify({keys:config.surfaces.map(x=>x.key),',
     'broadcast:config.broadcast?.gameGapEnabled??null,docich:config.surfaces[0]?.__docich===true}));',
   ].join('');
@@ -41,10 +41,12 @@ export function selectDirectOverlaySurfaces({stage,env,broadcastSurfaces,twicaSu
 test('docich selection is accepted only for matching full ordered surfaces',()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'soren-overlay-selection-'));
   try {
-    assert.deepEqual(probe(root),{keys:dashboard,broadcast:true,docich:false});
+    assert.deepEqual(probe(root),{keys:fullscreen,broadcast:null,docich:false},
+      'without a docich template the standalone checkout keeps legacy surfaces');
     const folder=path.join(root,'overlays');fs.mkdirSync(folder);
     const modulePath=path.join(folder,'direct_overlay_surface_selection.mjs');
     fs.writeFileSync(modulePath,goodModule);
+    fs.writeFileSync(path.join(folder,'direct_broadcast_overlay.html'),'<!doctype html><title>fixture</title>');
     assert.deepEqual(probe(root),{keys:dashboard,broadcast:true,docich:true});
     assert.deepEqual(probe(root,{SOREN_DIRECT_STAGE_LAYOUT:'fullscreen'}),{
       keys:fullscreen,broadcast:null,docich:true,

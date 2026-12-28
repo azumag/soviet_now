@@ -7,14 +7,8 @@ on:
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
       - 'lib/direct_overlay.mjs'
-      - 'overlays/direct_broadcast_overlay.html'
-      - 'tests/test_direct_broadcast_overlay.mjs'
-      - 'tests/test_overlay_monitor_animation_throttle.mjs'
-      - 'tests/test_direct_broadcast_overlay_browser.mjs'
-      - 'tests/test_soren_monitor_browser.mjs'
-      - 'tests/test_hanjuku_gap_browser.mjs'
-      - 'tests/test_hanjuku_gap_full_visibility.py'
       - 'tests/test_game_gap_webgl_browser.mjs'
+      - 'tests/fixtures/docich/overlays/direct_broadcast_overlay.html'
       - 'lib/twica_overlay_proxy.mjs'
       - 'lib/twica_legacy_owner.mjs'
       - 'game_lifecycle_control.sh'
@@ -39,14 +33,8 @@ on:
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
       - 'lib/direct_overlay.mjs'
-      - 'overlays/direct_broadcast_overlay.html'
-      - 'tests/test_direct_broadcast_overlay.mjs'
-      - 'tests/test_overlay_monitor_animation_throttle.mjs'
-      - 'tests/test_direct_broadcast_overlay_browser.mjs'
-      - 'tests/test_soren_monitor_browser.mjs'
-      - 'tests/test_hanjuku_gap_browser.mjs'
-      - 'tests/test_hanjuku_gap_full_visibility.py'
       - 'tests/test_game_gap_webgl_browser.mjs'
+      - 'tests/fixtures/docich/overlays/direct_broadcast_overlay.html'
       - 'lib/twica_overlay_proxy.mjs'
       - 'lib/twica_legacy_owner.mjs'
       - 'game_lifecycle_control.sh'
@@ -96,23 +84,18 @@ jobs:
           tests/test_direct_overlay_visibility_delegate.mjs
           tests/test_direct_game_stage_dom_delegate.mjs
           tests/test_direct_overlay_surface_selection_delegate.mjs
-          tests/test_direct_broadcast_overlay.mjs
-          tests/test_overlay_monitor_animation_throttle.mjs
           tests/test_twica_overlay_layout.mjs
           tests/test_twica_overlay_proxy.mjs
           tests/test_twica_overlay_proxy_delegation.mjs
           tests/test_twica_legacy_owner.mjs
           tests/test_twica_legacy_owner_delegation.mjs
-      - name: Run direct stream and Hanjuku gap visibility regressions
-        run: |
-          python3 -m unittest discover -s tests -p test_hanjuku_gap_full_visibility.py
       - name: Install isolated Chromium for overlay geometry regression
         run: npx playwright install --with-deps chromium
       - name: Check approved design with synthetic states and cropped surfaces
         env:
           SOREN_OVERLAY_BROWSER_TESTS: '1'
           SOREN_OVERLAY_ARTIFACT_DIR: ${{ runner.temp }}/overlay-v2-screens
-        run: node --test tests/test_direct_broadcast_overlay_browser.mjs tests/test_soren_monitor_browser.mjs tests/test_hanjuku_gap_browser.mjs tests/test_game_gap_webgl_browser.mjs
+        run: node --test tests/test_game_gap_webgl_browser.mjs
       - name: Check actual Xvfb WebGL input across gap transitions
         env:
           SOREN_OVERLAY_XVFB_TESTS: '1'

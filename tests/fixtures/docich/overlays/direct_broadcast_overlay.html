@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#hanjuku-gap{display:none;box-sizing:border-box;height:100%;padding:12px;background:#102030;color:#fff;font:16px sans-serif}
+</style>
+<section id="hanjuku-gap"></section>
+<script>
+(() => {
+  // Minimal integration fixture for the Soviet direct-overlay runtime.  It is
+  // intentionally not the production broadcast template: it implements only
+  // the measured game-gap contract needed to verify iframe cropping, buffer
+  // swaps, srcdoc install, expiry and WebGL compositing without duplicating
+  // docich's presentation implementation.
+  let state = null;
+  function render() {
+    const text = String(state?.feeds?.showStatusG?.text || '');
+    const match = text.match(/投影余白:\s*side=left\s+x=0\s+w=(\d+)\s+until=(\d+)/);
+    const active = /hanjuku-hero/.test(text) && match && Number(match[2]) >= Date.now() / 1000;
+    const surface = document.getElementById('hanjuku-gap');
+    const frame = window.frameElement;
+    if (active) {
+      const width = Number(match[1]);
+      if (frame) {
+        frame.style.left = '0px';
+        frame.style.width = `${width}px`;
+        frame.style.display = 'block';
+      }
+      surface.style.width = '100%';
+      surface.textContent = 'fixture-gap-card';
+      surface.style.display = 'block';
+    } else {
+      surface.style.display = 'none';
+      if (frame) frame.style.display = 'none';
+    }
+    window.__sorenBroadcastOverlayHealth = {
+      updatedAt: Number(state?.updatedAt || 0),
+      showStatusGLineCount: Number(state?.feeds?.showStatusG?.lineCount || 0),
+    };
+  }
+  async function refresh() {
+    try {
+      const response = await fetch('/__soren_overlay/broadcast/state', {cache: 'no-store'});
+      if (response.ok) state = await response.json();
+    } catch {
+      // Overlay verification must not affect the game page.
+    }
+    render();
+  }
+  void refresh();
+  setInterval(refresh, 100);
+  setInterval(render, 100);
+})();
+</script>

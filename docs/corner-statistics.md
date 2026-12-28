@@ -90,15 +90,14 @@ switch 中・identity 不一致・30秒超過・終了確定時は `fresh` を�
 
 ```sh
 python3 -m unittest tests.test_docich_corner_stats tests.test_status_dashboard_ab tests.test_status_dashboard_founding_rate tests.test_dashboard_data
-node --test tests/test_direct_broadcast_overlay.mjs
+node --test tests/test_direct_overlay.mjs
 bash -n generate_status_overlay.sh
 ```
 
-HTML回帰テストは本番と同じ埋め込みPythonを実行し、コーナー統計の可視性と
-通常ヘッダーの非表示を確認する。`the card parsers still read every field the real
-renderer emits` は `status_dashboard.py` の実出力（`load_active_corner` 経由）を
-そのまま卡片パスへ通し、パーサと行格式のずれを検出する。fixture を手で書く関連
-テストがこれを手放さないこと。運用state・ゲーム・OBSへの書き込みは行わない。
+HTML表示契約とcard parser回帰はdocich canonical側のbroadcast overlay testsへ移った。
+Soviet側の検証は、direct overlay runtimeがcanonical templateを選択できること、
+standalone時に欠けたtemplateを参照せずlegacy dashboard surfacesへ落ちることに限定する。
+運用state・ゲーム・OBSへの書き込みは行わない。
 
 本番反映はdocichのPR/main/canonical gateway経路を使う。
 Pythonの読み取り処理は毎回起動されるが、HTML変換関数は既存の
