@@ -1,4 +1,5 @@
-"""Shared broadcast cards: docich preferred, Soviet standalone fallback retained."""
+"""Shared broadcast cards: fail-closed docich delegation contract."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "lib" / "overlay_dashboard_cards.py"
+FIXTURE_DOCICH_ROOT = ROOT / "tests" / "fixtures" / "docich"
 RENDERER_PATH = Path("src/docich/broadcast_dashboard_cards.py")
 GAME = (
     "SOREN/CORNER: SOREN91 / soren91 / ACTIVE\n"
@@ -15,72 +18,61 @@ GAME = (
 )
 
 
+def run_import(root):
+    script = (
+        "import json; from lib.overlay_dashboard_cards import "
+        "render_game_dashboard,render_ops_dashboard,dashboard_css;"
+        "game=" + repr(GAME) + ";"
+        "print(json.dumps([render_game_dashboard(game),"
+        "render_ops_dashboard('Workers 3/3 ONLINE\\nBackend LIVE'),"
+        "dashboard_css()]))"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT, env={**os.environ, "DOCICH_ROOT": str(root)},
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+
+
 class DashboardDelegationTest(unittest.TestCase):
-    def _render(self, root):
-        script = (
-            "import json; from lib.overlay_dashboard_cards import "
-            "render_game_dashboard,render_ops_dashboard,dashboard_css;"
-            "game=" + repr(GAME) + ";"
-            "print(json.dumps([render_game_dashboard(game),"
-            "render_ops_dashboard('Workers 3/3 ONLINE\\nBackend LIVE'),"
-            "dashboard_css()]))"
-        )
-        run = subprocess.run(
-            [sys.executable, "-c", script],
-            cwd=ROOT, env={**os.environ, "DOCICH_ROOT": str(root)},
-            capture_output=True, text=True, timeout=10, check=False,
-        )
+    def test_valid_docich_target_supplies_the_public_renderer_contract(self):
+        run = run_import(FIXTURE_DOCICH_ROOT)
         self.assertEqual(run.returncode, 0, run.stderr)
-        import json
-        return json.loads(run.stdout)
+        game, ops, css = json.loads(run.stdout)
+        self.assertIn("GAME PERFORMANCE", game)
+        self.assertIn("SYSTEM HEALTH", ops)
+        self.assertIn(".broadcast-card", css)
 
-    def test_missing_invalid_and_failing_docich_keep_local_renderer(self):
+    def test_missing_docich_target_fails_closed(self):
+        env = dict(os.environ, DOCICH_ROOT="")
+        result = subprocess.run(
+            [sys.executable, str(HELPER)],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("local implementation removed", result.stderr)
+
+    def test_broken_docich_target_does_not_use_a_local_fallback(self):
         with tempfile.TemporaryDirectory(prefix="soren-cards-") as tmp:
             root = Path(tmp)
-            initial = self._render(root)
-            self.assertIn("GAME PERFORMANCE", initial[0])
-            self.assertIn("SYSTEM HEALTH", initial[1])
-            self.assertIn(".broadcast-card", initial[2])
+            target = root / RENDERER_PATH
+            target.parent.mkdir(parents=True)
+            target.write_text("raise RuntimeError('broken canonical')\n", encoding="utf-8")
+            run = run_import(root)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("GAME PERFORMANCE", run.stdout)
 
-            file = root / RENDERER_PATH
-            file.parent.mkdir(parents=True)
-            file.write_text("not valid python!", encoding="utf-8")
-            self.assertEqual(self._render(root), initial)
-
-            file.write_text(
-                "DASHBOARD_CARDS_CONTRACT_VERSION=999\n"
-                "def render_game_dashboard(*x):return 'WRONG'\n"
-                "def render_ops_dashboard(*x):return 'WRONG'\n"
-                "def dashboard_css():return 'WRONG'\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(self._render(root), initial)
-
-            file.write_text(
-                "DASHBOARD_CARDS_CONTRACT_VERSION=1\n"
-                "def render_game_dashboard(*x):raise SystemExit(1)\n"
-                "def render_ops_dashboard(*x):raise RuntimeError('failed')\n"
-                "def dashboard_css():raise RuntimeError('failed')\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(self._render(root), initial)
-
-    def test_compatible_docich_module_has_priority(self):
-        with tempfile.TemporaryDirectory(prefix="soren-cards-") as tmp:
-            root = Path(tmp)
-            file = root / RENDERER_PATH
-            file.parent.mkdir(parents=True)
-            file.write_text(
-                "DASHBOARD_CARDS_CONTRACT_VERSION=1\n"
-                "def render_game_dashboard(*x):return 'DOCICH_GAME'\n"
-                "def render_ops_dashboard(*x):return 'DOCICH_OPS'\n"
-                "def dashboard_css():return 'DOCICH_CSS'\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(
-                self._render(root),
-                ["DOCICH_GAME", "DOCICH_OPS", "DOCICH_CSS"],
-            )
+    def test_behavior_implementation_stays_out_of_this_repository(self):
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertIn("docich delegation target unavailable", text)
+        for marker in (
+            "def render_game_dashboard",
+            "def render_ops_dashboard",
+            "def dashboard_css",
+            "def _root_disk_metric",
+            "DASHBOARD_CARDS_CONTRACT_VERSION = 1",
+        ):
+            self.assertNotIn(marker, text)
 
 
 if __name__ == "__main__":

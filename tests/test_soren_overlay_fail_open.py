@@ -101,6 +101,12 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             ROOT / "tests/fixtures/docich/lib/overlay_machine_rows.py",
             docich / "lib" / "overlay_machine_rows.py",
         )
+        dashboard_cards = docich / "src" / "docich" / "broadcast_dashboard_cards.py"
+        dashboard_cards.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(
+            ROOT / "tests/fixtures/docich/src/docich/broadcast_dashboard_cards.py",
+            dashboard_cards,
+        )
         # These two shell entrypoints are deliberately side-effect-free stubs.
         (self.root / "eloop_lib.sh").write_text(
             'ELOOP_LIB_DIR="$PWD"\n', encoding="utf-8"
