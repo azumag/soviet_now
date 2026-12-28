@@ -47,11 +47,13 @@ class OverlayMachineRowsTest(unittest.TestCase):
         self.assertNotIn('…', fitted[0])
         self.assertTrue(fitted[1].endswith('…'))
 
-    def test_status_overlay_entry_installs_the_adapter_before_rendering(self):
+    def test_status_overlay_worker_is_a_fail_closed_docich_shim_without_renderer_duplication(self):
         script = (REPO_ROOT / 'generate_status_overlay.sh').read_text(encoding='utf-8')
-        self.assertIn('from lib.overlay_machine_rows import install_machine_row_preservation', script)
-        self.assertIn('install_machine_row_preservation(status_dashboard)', script)
-        self.assertIn('print(status_dashboard.render_dashboard_text())', script)
+        self.assertIn('docich canonical legacy status overlay worker delegation shim', script)
+        self.assertIn('exec bash "$_generate_status_overlay_delegate_target" "$@"', script)
+        self.assertNotIn('from lib.overlay_machine_rows import install_machine_row_preservation', script)
+        self.assertNotIn('install_machine_row_preservation(status_dashboard)', script)
+        self.assertNotIn('print(status_dashboard.render_dashboard_text())', script)
         self.assertNotIn('overlay_docich_corner_bridge', script)
 
     def test_unified_overlay_entrypoint_is_a_fail_closed_docich_shim(self):

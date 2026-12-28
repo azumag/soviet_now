@@ -123,40 +123,6 @@ class DocichCornerStatsDelegationTest(unittest.TestCase):
 
 
 class DocichCornerStatsIntegrationTest(unittest.TestCase):
-    def setUp(self):
-        self.tempdir = tempfile.TemporaryDirectory()
-        self.root = Path(self.tempdir.name)
-
-    def tearDown(self):
-        self.tempdir.cleanup()
-
-    def _render_html(self, raw):
-        script = (REPO_ROOT / "generate_status_overlay.sh").read_text()
-        python = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        output = self.root / "overlay.html"
-        subprocess.run([sys.executable, "-", str(output), "560", "820"],
-                       input=python, text=True, cwd=REPO_ROOT, check=True,
-                       env={**os.environ,
-                            "DOCICH_ROOT": str(FIXTURE_DOCICH_ROOT),
-                            "STATUS_OVERLAY_RAW": raw})
-        return output.read_text()
-
-    def test_html_does_not_hide_corner_graph_after_closed_backoff_box(self):
-        backoff = ["┌── AI BACKOFF ──┐", "│ no backoff    │", "└───────────────┘", ""]
-        corner = {"kind": "retro", "label": "RETRO", "status": "active", "game": "robots",
-                  "scores": [{"score": score} for score in [2, 10, 5, 30]],
-                  "session_matches": 4, "target_matches": 4}
-        raw = "\n".join(backoff + sd.render_docich_corner_stats(corner))
-        html = self._render_html(raw)
-        self.assertNotIn('<span class="rail-only">', html)
-        self.assertIn("Score Timeline", html)
-        self.assertIn("Stats: 4 results", html)
-
-    def test_html_still_hides_regular_soren_header_box(self):
-        html = self._render_html("┌───────────────┐\n│ SOREN/OBS    │\n└───────────────┘\nScore Timeline")
-        self.assertIn('<span class="rail-only">', html)
-        self.assertIn('</span>\nScore Timeline', html)
-
     def test_dashboard_main_switches_to_corner_feed_before_soren_history(self):
         corner = {
             "kind": "soren91",
