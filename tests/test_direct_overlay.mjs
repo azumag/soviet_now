@@ -75,8 +75,27 @@ test('multigame broadcast HTML resolves from docich first and standalone falls b
       ...env,
       SOREN_DIRECT_BROADCAST_OVERLAY_HTML_FILE: override,
     }).htmlFile, override, 'the operator override must take precedence');
+    for (const legacyOverride of [
+      'overlays/direct_broadcast_overlay.html',
+      path.join(path.resolve(TEST_DIR, '..'), 'overlays/direct_broadcast_overlay.html'),
+    ]) {
+      assert.equal(surfaceFor({
+        ...env,
+        SOREN_DIRECT_BROADCAST_OVERLAY_HTML_FILE: legacyOverride,
+      }).htmlFile, template,
+        'the historical repository-template override follows the docich template after migration');
+    }
 
     fs.unlinkSync(template);
+    const legacyOverrideStandalone = loadDirectOverlayConfig({
+      SOREN_STREAM_BACKEND: 'ffmpeg',
+      ...env,
+      SOREN_DIRECT_BROADCAST_OVERLAY_HTML_FILE: 'overlays/direct_broadcast_overlay.html',
+    }, 'linux');
+    assert.equal(legacyOverrideStandalone.surfaces.some((item) => item.key === 'broadcastSidebar'), false,
+      'standalone Soviet must not reference the missing historical template override');
+    assert.equal(legacyOverrideStandalone.stage.enabled, false,
+      'standalone Soviet with the historical override keeps the fullscreen fallback');
     const standalone = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', ...env }, 'linux');
     assert.equal(standalone.surfaces.some((item) => item.key === 'broadcastSidebar'), false,
       'standalone Soviet must not reference a missing broadcast template');
