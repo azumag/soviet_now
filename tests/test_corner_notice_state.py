@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -8,9 +9,27 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+HELPER = REPO_ROOT / "lib" / "corner_notice_state.py"
+FIXTURE_DOCICH_ROOT = REPO_ROOT / "tests" / "fixtures" / "docich"
 
-from lib import corner_notice_state as cns
+
+def load_delegated_module():
+    old = os.environ.get("DOCICH_ROOT")
+    os.environ["DOCICH_ROOT"] = str(FIXTURE_DOCICH_ROOT)
+    try:
+        spec = importlib.util.spec_from_file_location("corner_notice_state_shim", HELPER)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if old is None:
+            os.environ.pop("DOCICH_ROOT", None)
+        else:
+            os.environ["DOCICH_ROOT"] = old
+
+
+cns = load_delegated_module()
 
 
 class CornerNoticeStateTest(unittest.TestCase):
@@ -271,7 +290,7 @@ class CornerNoticeStateTest(unittest.TestCase):
 
     def test_cli_modes(self):
         script = REPO_ROOT / "lib" / "corner_notice_state.py"
-        env = dict(os.environ, DOCICH_STATE_DIR=str(self.state))
+        env = dict(os.environ, DOCICH_STATE_DIR=str(self.state), DOCICH_ROOT=str(FIXTURE_DOCICH_ROOT))
         now = int(time.time())
         self.write(hold="prediction-pending", due_at=now + 600, updated_at=now)
         result = subprocess.run(
@@ -312,6 +331,22 @@ class CornerNoticeStateTest(unittest.TestCase):
             env=env, capture_output=True, text=True, check=True,
         )
         self.assertEqual(result.stdout.strip(), "1")
+
+
+    def test_cli_fails_closed_without_docich_target(self):
+        env = dict(os.environ, DOCICH_STATE_DIR=str(self.state), DOCICH_ROOT="")
+        result = subprocess.run(
+            [sys.executable, str(HELPER), "mode"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("local implementation removed", result.stderr)
+
+    def test_behavior_implementation_stays_out_of_this_repository(self):
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertIn("docich delegation target unavailable", text)
+        for marker in ("def prediction_blocked", "def improvement_blocked", "corner_rotation.json"):
+            self.assertNotIn(marker, text)
 
 
 if __name__ == "__main__":
