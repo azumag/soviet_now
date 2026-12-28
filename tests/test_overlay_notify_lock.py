@@ -110,7 +110,7 @@ class TestNativeOverlayLock(unittest.TestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(json.loads(events[0])["title"], "owned")
 
-    def test_broken_docich_renderer_falls_back_after_single_queue_append(self):
+    def test_broken_docich_renderer_fails_closed_after_single_queue_append(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             prepare_root(root)
@@ -121,10 +121,11 @@ class TestNativeOverlayLock(unittest.TestCase):
             env = dict(native_env(root), DOCICH_ROOT=str(docich))
             result = subprocess.run(native_command(root, "fallback"), env=env,
                                     capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr.decode())
-            self.assertIn(b"falling back to legacy", result.stderr)
-            html = (root / "tmp/state/event_overlay.html").read_text(encoding="utf-8")
-            self.assertIn("fallback", html)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"falling back to legacy", result.stderr)
+            html_path = root / "tmp/state/event_overlay.html"
+            if html_path.exists():
+                self.assertNotIn("fallback", html_path.read_text(encoding="utf-8"))
             events = (root / "tmp/state/overlay_events.jsonl").read_text().splitlines()
             self.assertEqual(len(events), 1)
 
