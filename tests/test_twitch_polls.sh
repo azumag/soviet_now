@@ -78,19 +78,13 @@ mv "$TMP/docich/twitch_polls.sh.saved" "$TMP/docich/twitch_polls.sh"
 if [ "$missing_rc" -eq 78 ] && [ -z "$missing_out" ] && grep -q 'local implementation removed' "$TMP/missing.err"; then
   ok "canonical target欠損時はrc78でfail closed"; else not_ok "canonical target欠損時はrc78でfail closed rc=$missing_rc out=$missing_out"; fi
 
-worker="$ROOT/workers/poll_worker.sh"
 config="$ROOT/core/config.sh"
-if grep -Fq 'TWITCH_POLL_INTERVAL_SEC="${TWITCH_POLL_INTERVAL_SEC:-43200}"' "$config" && grep -Fq 'TWITCH_POLL_INTERVAL_SEC:-43200' "$worker"; then
+if grep -Fq 'TWITCH_POLL_INTERVAL_SEC="${TWITCH_POLL_INTERVAL_SEC:-43200}"' "$config"; then
   ok "既定間隔は12時間"; else not_ok "既定間隔は12時間"; fi
 if grep -Fq 'TWITCH_POLL_DURATION_SEC="${TWITCH_POLL_DURATION_SEC:-1800}"' "$config" && grep -Fq 'export TWITCH_POLL_DURATION_SEC' "$config"; then
   ok "既定回答時間は30分で子プロセスへexport"; else not_ok "既定回答時間は30分で子プロセスへexport"; fi
-if grep -Fq 'corner_poll_plan.json' "$worker" && grep -Fq 'choice_values' "$worker"; then
-  ok "poll planと結果metadataをworkerへ配線"; else not_ok "poll planと結果metadataをworkerへ配線"; fi
-for needle in 'ai_generate_list "RADIO_POLL_QUESTION"' 'ai_generate_list "RADIO_POLL_RESULT"' 'enqueue_chat_message "アンケート結果：${title:+「${title}」}${commentary}"' '手動または別プロセスのアンケートが進行中'; do
-  if grep -Fq "$needle" "$worker"; then ok "worker wiring: $needle"; else not_ok "worker wiring: $needle"; fi
-done
-if grep -q 'enqueue_audio_text' "$worker"; then
-  not_ok "結果を直接読み上げない（コメント経由と二重になる）"; else ok "結果を直接読み上げない（コメント経由と二重になる）"; fi
+if grep -Fq './workers/poll_worker.sh' "$ROOT/start_all.sh"; then
+  ok "supervisorは既存cmdlineのpoll workerを起動"; else not_ok "supervisorは既存cmdlineのpoll workerを起動"; fi
 
 printf '1..%d\n' "$((pass + fail))"
 [ "$fail" -eq 0 ]

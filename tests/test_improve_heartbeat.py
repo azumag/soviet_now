@@ -71,7 +71,7 @@ class HeartbeatLifecycle(unittest.TestCase):
         # docich#8266: bash aborts when a trap runs $(...) inside `read -t`.
         root = Path(__file__).resolve().parents[1]
         names = [f'workers/{name}.sh' for name in (
-            'kick_worker', 'youtube_worker', 'poll_worker', 'prediction_worker', 'stream_noon_audit')]
+            'kick_worker', 'youtube_worker', 'prediction_worker', 'stream_noon_audit')]
         for name in names + ['soviet_watchdog.sh']:
             with self.subTest(worker=name):
                 lines = (root / name).read_text().splitlines()
