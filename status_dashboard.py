@@ -26,7 +26,16 @@ from lib.country_names import (
     country_named_reason,
     last_drop_turn_country_label,
 )
-from lib.docich_corner_stats import load_active_corner
+try:
+    from lib.docich_corner_stats import load_active_corner
+except ImportError as exc:
+    # docich is absent in a standalone game-only checkout.  External corners
+    # cannot be active there, so keep the core Soren dashboard available.
+    # A present but broken canonical package must remain a loud failure.
+    if "docich delegation target unavailable or failed validation" not in str(exc):
+        raise
+    def load_active_corner(state_dir=None, *, soren_root=None, now=None):
+        return None
 try:
     from lib.docich_corner_text_loader import load_docich_corner_text as _load_docich_corner_text
 except Exception:  # isolated fail-open copies may not ship the helper module
