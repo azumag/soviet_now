@@ -78,6 +78,7 @@ test('multigame broadcast HTML resolves from docich first and standalone falls b
     for (const legacyOverride of [
       'overlays/direct_broadcast_overlay.html',
       path.join(path.resolve(TEST_DIR, '..'), 'overlays/direct_broadcast_overlay.html'),
+      `${path.resolve(TEST_DIR, '..')}//overlays/direct_broadcast_overlay.html`,
     ]) {
       assert.equal(surfaceFor({
         ...env,
