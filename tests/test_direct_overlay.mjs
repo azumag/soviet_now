@@ -85,6 +85,19 @@ test('multigame broadcast HTML resolves from docich first and standalone falls b
     ], 'standalone Soviet keeps the legacy dashboard surfaces');
     assert.equal(standalone.stage.enabled, false,
       'standalone Soviet must not shrink the game into empty broadcast rails');
+    assert.equal(standalone.stage.outputWidth, 1280,
+      'fullscreen fallback keeps the configured browser output width');
+    assert.equal(standalone.stage.outputHeight, 720,
+      'fullscreen fallback keeps the configured browser output height');
+    const customStandalone = loadDirectOverlayConfig({
+      SOREN_STREAM_BACKEND: 'ffmpeg',
+      ...env,
+      SOREN_DIRECT_STREAM_SIZE: '1920x1080',
+      SOREN_DIRECT_GAME_DISPLAY_SIZE: '1600x900',
+    }, 'linux');
+    assert.equal(customStandalone.stage.enabled, false);
+    assert.equal(customStandalone.stage.outputWidth, 1920);
+    assert.equal(customStandalone.stage.outputHeight, 1080);
     assert.equal(standalone.broadcast, null);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
