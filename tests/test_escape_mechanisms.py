@@ -8206,12 +8206,11 @@ class TestImproveOverlay(unittest.TestCase):
         agents = (REPO_ROOT / "AGENTS.md").read_text()
 
         self.assertIn("CODEX_WORK_OVERLAY_STATE_FILE", config)
-        self.assertIn("read_work_indicator", generator)
-        self.assertIn("work-indicator", generator)
-        self.assertIn("システム自動分析・修正作業中", generator)
-        self.assertIn(".toast.chat .title", generator)
-        self.assertIn(".toast.chat .body", generator)
-        self.assertIn("font-size: 22px", generator)
+        # Renderer style/content contracts moved to canonical docich tests with
+        # the implementation; Soviet keeps only the fail-closed delegation path.
+        self.assertIn("broadcast_event_overlay.py", generator)
+        self.assertIn("local implementation removed", generator)
+        self.assertNotIn("def read_work_indicator", generator)
         self.assertIn("$CODEX_WORK_OVERLAY_STATE_FILE", notify)
         self.assertIn("generate_event_overlay.py", indicator)
         self.assertIn("eventOverlay", agents)
