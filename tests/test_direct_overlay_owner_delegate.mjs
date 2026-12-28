@@ -9,14 +9,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FALLBACK_FILE = path.join(ROOT, 'lib', 'direct_overlay_fallback.mjs');
 
-function probe(docichRoot) {
+function probe(docichRoot, overlayEnv = {}) {
   const script = [
-    "import {DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,directOverlayIdleHtml} from './lib/direct_overlay.mjs';",
-    "process.stdout.write(JSON.stringify({source:DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,idle:directOverlayIdleHtml()}));",
+    "import {DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,directOverlayIdleHtml,loadDirectOverlayConfig} from './lib/direct_overlay.mjs';",
+    `const config=loadDirectOverlayConfig(${JSON.stringify(overlayEnv)});`,
+    "process.stdout.write(JSON.stringify({source:DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,idle:directOverlayIdleHtml(),runtimeRepo:config.runtimeRepo}));",
   ].join('');
+  const childEnv = { ...process.env, DOCICH_ROOT: docichRoot };
+  delete childEnv.SOREN_RUNTIME_REPO;
+  delete childEnv.DOCICH_RUNTIME_REPO;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: ROOT,
-    env: { ...process.env, DOCICH_ROOT: docichRoot },
+    env: childEnv,
     encoding: 'utf8',
     timeout: 12000,
   });
@@ -29,6 +33,7 @@ function canonicalModuleSource({ version = 1 } = {}) {
   return `export * from ${JSON.stringify(fallbackUrl)};
 export const DIRECT_OVERLAY_IMPLEMENTATION_CONTRACT_VERSION = ${version};
 export function directOverlayIdleHtml() { return 'canonical-idle'; }
+export function loadDirectOverlayConfig(env = {}) { return { runtimeRepo: env.SOREN_RUNTIME_REPO || '' }; }
 `;
 }
 
@@ -47,7 +52,8 @@ test('docich direct overlay implementation wins only as a complete versioned sur
     });
 
     writeCanonical(root, canonicalModuleSource());
-    assert.deepEqual(probe(root), { source: 'docich', idle: 'canonical-idle' });
+    assert.deepEqual(probe(root), { source: 'docich', idle: 'canonical-idle', runtimeRepo: ROOT });
+    assert.equal(probe(root, { SOREN_RUNTIME_REPO: '/explicit-runtime' }).runtimeRepo, '/explicit-runtime');
 
     writeCanonical(root, canonicalModuleSource({ version: 2 }));
     assert.equal(probe(root).source, 'soren-fallback');
