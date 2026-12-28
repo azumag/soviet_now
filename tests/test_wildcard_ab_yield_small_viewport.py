@@ -36,6 +36,10 @@ def write_yield_docich(root: Path) -> Path:
         REPO / "tests" / "fixtures" / "docich" / "lib" / "broadcast_yield.sh",
         target,
     )
+    shutil.copy2(
+        REPO / "tests" / "fixtures" / "docich" / "broadcast_yield_control.sh",
+        root / "broadcast_yield_control.sh",
+    )
     return root
 
 
