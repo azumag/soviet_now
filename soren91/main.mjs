@@ -47,7 +47,7 @@ import {
   revealStagePanels,
 } from '../lib/direct_overlay.mjs';
 import { installAnimationFrameLimit } from '../browser_frame_limiter.mjs';
-import { buildDirectBroadcastOverlayState } from '../lib/direct_broadcast_overlay.mjs';
+import { loadBroadcastStateBuilder } from '../lib/docich_broadcast_state_loader.mjs';
 // calibration.mjs, screenshot_analyzer.mjs は動的ロード (ホットリロード対応)
 async function loadModule(name) {
   const url = new URL(name, `file://${process.cwd()}/`).href;
@@ -324,6 +324,7 @@ async function setNormalGameLifecycle(browser, state) {
 
 async function startInlineBroadcastState(page) {
   if (!DIRECT_OVERLAY_CONFIG.broadcast) return;
+  const buildDirectBroadcastOverlayState = await loadBroadcastStateBuilder();
   const publish = async () => {
     const state = buildDirectBroadcastOverlayState(DIRECT_OVERLAY_CONFIG.broadcast);
     await page.evaluate((nextState) => { globalThis.__sorenBroadcastState = nextState; }, state);
