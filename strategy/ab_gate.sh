@@ -96,6 +96,21 @@ _ab_gate_emit_candidate() {
 	local hd="$1" base="$2" gnum="${3:-}" scores="${4:-}" cand tmpd
 	AB_GATE_EMIT_FAILURE_CODE=""
 	[ -f "$hd/strategy.py.staging" ] || { log "[AB-GATE] harvest に strategy.py.staging がない"; return 1; }
+	# soviet_now#1279: 事前登録キューに eligible な実験がある間は、reviewed 候補を
+	# 改善 wildcard より優先する。emit 決定点で repo queue prepare を直接実行し、
+	# emit されていれば下の slot 占有チェックが改善候補を自然に拒否する。
+	# wrapper (_ab_repo_queue_prepare) は改善ジョブ実行中に defer するが、ここでは
+	# 改善作業は既に完了しており、defer すると wildcard が常にレースに勝って
+	# 登録実験が starvation する (実測: v771/v783 が wildcard に占有負け)。
+	if [ -f tools/ab_repo_queue.py ]; then
+		python3 tools/ab_repo_queue.py prepare \
+			--repo-root . \
+			--experiments-dir experiments \
+			--state-file "$(_ab_repo_queue_state_file)" \
+			--candidate-dir "$AB_CANDIDATE_DIR" \
+			--history-file "$AB_HISTORY_FILE" \
+			--strategy-file "${STRATEGY_FILE:-strategy.py}" >/dev/null 2>&1 || true
+	fi
 	if _ab_gate_candidate_pending; then
 		log "[AB-GATE] candidate slot 占有中 → 改善候補は上書きしない"
 		AB_GATE_EMIT_FAILURE_CODE="candidate_slot_occupied"

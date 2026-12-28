@@ -91,6 +91,16 @@ _ab_gate_before_game
 [ ! -d tmp/state/ab_candidate ] && [ ! -f tmp/state/ab_state.json ] && ok || ng "repo scan must defer while improvement is running"
 _improve_spawn_state_blocks_start() { return 1; }
 
+# soviet_now#1279: slot が空でも eligible な repo manifest がある間は、改善 emit が
+# repo queue prepare を先に走らせ、reviewed 候補へ slot を譲る (wildcard starvation 防止)。
+mkdir -p harvest
+cp candidates/strategy_test_candidate.py harvest/strategy.py.staging
+_ab_gate_emit_candidate harvest "$A" >/dev/null 2>&1 && ng "improvement emit must yield to eligible repo queue" || ok
+[ -d tmp/state/ab_candidate ] && ok || ng "repo candidate must be emitted by improvement-time prepare"
+[ "$(_ab_meta_get repo_experiment_id)" = "repo_queue_gate_test" ] && ok || ng "slot must hold repo candidate not improvement wildcard"
+[ "$AB_GATE_EMIT_FAILURE_CODE" = "candidate_slot_occupied" ] && ok || ng "improvement emit must refuse with slot occupied (got: $AB_GATE_EMIT_FAILURE_CODE)"
+rm -rf harvest
+
 # scanner が入れた repo candidate を改善候補で上書きしない。また repo candidate を
 # 改善ジョブの成果と誤認しない (failed_no_apply retry batch 保護)。
 python3 tools/ab_repo_queue.py prepare --repo-root . --experiments-dir experiments --state-file tmp/state/ab_repo_queue.json --candidate-dir tmp/state/ab_candidate --history-file tmp/history/ab_history.jsonl --strategy-file strategy.py >/dev/null
