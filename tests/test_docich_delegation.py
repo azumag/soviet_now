@@ -128,6 +128,51 @@ class PythonDelegationTests(unittest.TestCase):
             self.assertNotIn(name, shell)
 
 
+    def test_package_import_uses_validated_shape_and_relative_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docich = Path(tmp) / "docich"
+            package = docich / "src" / "docich"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "package_dependency.py").write_text("VALUE='docich-package'\n", encoding="utf-8")
+            target = package / "package_probe.py"
+            target.write_text(
+                "from .package_dependency import VALUE\n",
+                encoding="utf-8",
+            )
+            saved = {
+                name: sys.modules[name]
+                for name in list(sys.modules)
+                if name == "docich" or name.startswith("docich.")
+            }
+            for name in saved:
+                sys.modules.pop(name, None)
+            try:
+                module = queue_helper.import_docich_package_module(target, "docich.package_probe")
+                self.assertEqual(module.VALUE, "docich-package")
+                self.assertEqual(Path(module.__file__).resolve(), target.resolve())
+            finally:
+                for name in list(sys.modules):
+                    if name == "docich" or name.startswith("docich."):
+                        sys.modules.pop(name, None)
+                sys.modules.update(saved)
+
+    def test_package_import_rejects_file_outside_the_expected_package_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "src" / "notdocich" / "package_probe.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("VALUE='wrong'\n", encoding="utf-8")
+            with self.assertRaises(ImportError):
+                queue_helper.import_docich_package_module(target, "docich.package_probe")
+
+    def test_package_import_rejects_namespace_package_shadowing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "src" / "docich" / "package_probe.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("VALUE='namespace'\n", encoding="utf-8")
+            with self.assertRaises(ImportError):
+                queue_helper.import_docich_package_module(target, "docich.package_probe")
+
     def test_resolver_fail_open_conditions(self):
         local_file = ROOT / "lib" / "outbound_queue_state.py"
         filename = local_file.name
