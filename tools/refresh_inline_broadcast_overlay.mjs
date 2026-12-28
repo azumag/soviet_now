@@ -56,7 +56,16 @@ if (!config.enabled || !config.broadcast) {
 
 let browser;
 try {
-  browser = await chromium.connectOverCDP(cdpEndpoint(), { timeout: 5000 });
+  try {
+    browser = await chromium.connectOverCDP(cdpEndpoint(), { timeout: 5000 });
+  } catch {
+    // There are no already-owned inline rails to refresh when the loopback CDP
+    // browser is absent or not accepting connections. The in-page watcher can
+    // pick up the template on the next active game, so this is a bounded skip,
+    // not a deploy failure. Never print transport/error details here.
+    console.log(JSON.stringify({ status: 'skipped', reason: 'cdp_unavailable' }));
+    process.exit(0);
+  }
   const page = await findInlineRailPage(browser);
   if (!page) {
     console.log(JSON.stringify({ status: 'skipped', reason: 'inline_rails_not_active' }));
