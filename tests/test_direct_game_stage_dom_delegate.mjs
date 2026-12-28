@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const SOURCE=fs.readFileSync(path.join(ROOT,'lib/direct_overlay.mjs'),'utf8');
+const SOURCE=fs.readFileSync(path.join(ROOT,'lib/direct_overlay_fallback.mjs'),'utf8');
 const start=SOURCE.indexOf('function applyDirectGameStageDom(');
 const end=SOURCE.indexOf('\n\n// Playwright serializes this function',start);
 assert.ok(start>=0&&end>start);

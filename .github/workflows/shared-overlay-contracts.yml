@@ -7,12 +7,14 @@ on:
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
       - 'lib/direct_overlay.mjs'
+      - 'lib/direct_overlay_fallback.mjs'
       - 'tests/test_game_gap_webgl_browser.mjs'
       - 'tests/fixtures/docich/overlays/direct_broadcast_overlay.html'
       - 'lib/twica_overlay_proxy.mjs'
       - 'lib/twica_legacy_owner.mjs'
       - 'game_lifecycle_control.sh'
       - 'tests/test_direct_overlay.mjs'
+      - 'tests/test_direct_overlay_owner_delegate.mjs'
       - 'tests/test_direct_overlay_stage_delegate.mjs'
       - 'tests/test_direct_overlay_installer_delegate.mjs'
       - 'tests/test_direct_overlay_visibility_delegate.mjs'
@@ -33,12 +35,14 @@ on:
       - 'package*.json'
       - '.github/workflows/shared-overlay-contracts.yml'
       - 'lib/direct_overlay.mjs'
+      - 'lib/direct_overlay_fallback.mjs'
       - 'tests/test_game_gap_webgl_browser.mjs'
       - 'tests/fixtures/docich/overlays/direct_broadcast_overlay.html'
       - 'lib/twica_overlay_proxy.mjs'
       - 'lib/twica_legacy_owner.mjs'
       - 'game_lifecycle_control.sh'
       - 'tests/test_direct_overlay.mjs'
+      - 'tests/test_direct_overlay_owner_delegate.mjs'
       - 'tests/test_direct_overlay_stage_delegate.mjs'
       - 'tests/test_direct_overlay_installer_delegate.mjs'
       - 'tests/test_direct_overlay_visibility_delegate.mjs'
@@ -74,11 +78,13 @@ jobs:
         run: |
           bash -n game_lifecycle_control.sh
           node --check lib/direct_overlay.mjs
+          node --check lib/direct_overlay_fallback.mjs
           node --check lib/twica_legacy_owner.mjs
       - name: Run direct and TwiCa overlay regressions
         run: >-
           node --test
           tests/test_direct_overlay.mjs
+          tests/test_direct_overlay_owner_delegate.mjs
           tests/test_direct_overlay_stage_delegate.mjs
           tests/test_direct_overlay_installer_delegate.mjs
           tests/test_direct_overlay_visibility_delegate.mjs
