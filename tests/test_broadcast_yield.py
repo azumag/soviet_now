@@ -366,7 +366,6 @@ class TestOverlayRenderGates(unittest.TestCase):
 
     def test_render_gate_present_in_generators(self):
         for script, component in (
-            ("generate_soren_overlay.sh", "generate_soren_overlay"),
             ("generate_status_overlay.sh", "generate_status_overlay"),
         ):
             with open(os.path.join(REPO, script), encoding="utf-8") as fh:
@@ -378,6 +377,14 @@ class TestOverlayRenderGates(unittest.TestCase):
             self.assertIn(component, body)
             # watch ループ生存のため exit ではなく return 0 で抜けること
             self.assertIn("render_suppressed", body)
+
+    def test_soren_overlay_yield_gate_is_not_duplicated_in_the_shim(self):
+        with open(os.path.join(REPO, "generate_soren_overlay.sh"), encoding="utf-8") as fh:
+            body = fh.read()
+        self.assertNotIn("render_once()", body)
+        self.assertNotIn("broadcast_yield_active", body)
+        self.assertNotIn("render_suppressed", body)
+        self.assertIn("docich canonical unified overlay worker delegation shim", body)
 
     def test_improve_overlay_exits_zero_when_on(self):
         y = YieldEnv(self)

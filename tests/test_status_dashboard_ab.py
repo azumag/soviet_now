@@ -515,7 +515,7 @@ class TopPanelModeTest(unittest.TestCase):
         entry = (REPO_ROOT / "lib" / "overlay_soren_render_entry.py").read_text()
         renderer = (REPO_ROOT / "lib" / "soren_overlay_render.py").read_text()
         self.assertIn("print(status_dashboard.render_dashboard_text())", legacy)
-        self.assertIn("from lib import soren_overlay_render", entry)
+        self.assertIn("docich delegation target unavailable", entry)
         self.assertIn("docich delegation target unavailable", renderer)
         self.assertNotIn("python3 status_dashboard.py", unified)
         self.assertNotIn("python3 status_dashboard.py", entry)

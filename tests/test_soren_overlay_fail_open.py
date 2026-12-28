@@ -6,7 +6,6 @@ boundary contract executable: the shell worker reaches the canonical renderer,
 and a missing canonical target fails closed instead of reviving a local copy.
 """
 
-import json
 import os
 from pathlib import Path
 import shutil
@@ -30,7 +29,7 @@ def make_runtime(root: Path, docich_root: Path | None) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, target)
     if docich_root is not None:
-        for name in ("lib/soren_overlay_render.py", "lib/overlay_machine_rows.py"):
+        for name in ("generate_soren_overlay.sh", "lib/soren_overlay_render.py", "lib/overlay_soren_render_entry.py", "lib/overlay_machine_rows.py"):
             target = docich_root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(FIXTURE_DOCICH_ROOT / name, target)
@@ -53,7 +52,7 @@ def make_runtime(root: Path, docich_root: Path | None) -> dict:
 
 
 class SorenOverlayDelegationBoundaryTests(unittest.TestCase):
-    def test_shell_once_reaches_docich_renderer_through_entrypoint(self):
+    def test_shell_once_reaches_the_canonical_worker(self):
         with tempfile.TemporaryDirectory(prefix="soren-render-shim-") as tmp_raw:
             root = Path(tmp_raw)
             docich = root / "docich-fixture"
@@ -69,11 +68,13 @@ class SorenOverlayDelegationBoundaryTests(unittest.TestCase):
                 timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            payload = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(payload["cwd"], str(root))
-            self.assertEqual(payload["import_root"], str(root))
-            self.assertEqual(payload["argv"][0], "once")
-            self.assertEqual(Path(payload["argv"][1]), out)
+            payload = dict(
+                line.split("=", 1)
+                for line in out.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual(payload["cwd"], str(root.resolve()))
+            self.assertEqual(payload["soren_root"], str(root.resolve()))
+            self.assertEqual(payload["mode"], "once")
 
     def test_shell_once_fails_closed_without_docich_renderer(self):
         with tempfile.TemporaryDirectory(prefix="soren-render-missing-") as tmp_raw:
