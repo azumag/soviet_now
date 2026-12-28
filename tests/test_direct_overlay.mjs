@@ -282,7 +282,7 @@ test('stage changes only canvas CSS size, never the Unity drawing buffer', () =>
 
 
 test('alternate game stage stays above the public page while rails stay above its canvas', () => {
-  const source = fs.readFileSync(path.join(TEST_DIR, '..', 'lib', 'direct_overlay.mjs'), 'utf8');
+  const source = fs.readFileSync(path.join(TEST_DIR, '..', 'lib', 'direct_overlay_fallback.mjs'), 'utf8');
   const start = source.indexOf('export async function installDirectGameStage');
   const end = source.indexOf('// Public game pages must not fetch', start);
   const installer = source.slice(start, end);
@@ -389,7 +389,7 @@ test('direct overlay polling strips generated self-refresh navigation', () => {
 
 
 test('Soren91 inline broadcast templates watch the deployed HTML for changes', () => {
-  const source = fs.readFileSync(path.join(TEST_DIR, '..', 'lib', 'direct_overlay.mjs'), 'utf8');
+  const source = fs.readFileSync(path.join(TEST_DIR, '..', 'lib', 'direct_overlay_fallback.mjs'), 'utf8');
   assert.match(source, /INLINE_BROADCAST_REFRESH_MS = 5000/);
   assert.match(source, /inlineBroadcastSignature/);
   assert.match(source, /fs[.]statSync\(item[.]htmlFile\)/);
