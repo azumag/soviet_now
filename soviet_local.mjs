@@ -21,11 +21,13 @@ import {
   writeGameLifecycleResource,
 } from './lib/game_lifecycle.mjs';
 import {
+  DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,
   directOverlayIdleHtml,
   directOverlaySurfaceVisible,
   installDirectOverlay,
   loadDirectOverlayConfig,
 } from './lib/direct_overlay.mjs';
+import { recordDirectOverlayRuntimeEvidence } from './lib/direct_overlay_runtime_evidence.mjs';
 import { startTwicaOverlayProxy } from './lib/twica_overlay_proxy.mjs';
 import {
   createStaticFileServer,
@@ -3072,6 +3074,7 @@ async function runLocalController() {
 
   try {
     if (await installDirectOverlay(page, DIRECT_OVERLAY_CONFIG)) {
+      recordDirectOverlayRuntimeEvidence(DIRECT_OVERLAY_IMPLEMENTATION_SOURCE);
       console.log(`Direct stream overlays installed: ${DIRECT_OVERLAY_CONFIG.surfaces.map((item) => item.key).join(',')}`);
     }
   } catch (e) {

@@ -41,11 +41,13 @@ import {
 import { archiveLatestHistory } from './archive_partial_history.mjs';
 import { archiveCriticalTurnScreenshots } from './critical_turn_screenshots.mjs';
 import {
+  DIRECT_OVERLAY_IMPLEMENTATION_SOURCE,
   installDirectGameStage,
   installInlineDirectBroadcastOverlay,
   loadDirectOverlayConfig,
   revealStagePanels,
 } from '../lib/direct_overlay.mjs';
+import { recordDirectOverlayRuntimeEvidence } from '../lib/direct_overlay_runtime_evidence.mjs';
 import { installAnimationFrameLimit } from '../browser_frame_limiter.mjs';
 import { loadBroadcastStateBuilder } from '../lib/docich_broadcast_state_loader.mjs';
 // calibration.mjs, screenshot_analyzer.mjs は動的ロード (ホットリロード対応)
@@ -1378,6 +1380,7 @@ async function main() {
       }
       await revealStagePanels(gamePage, DIRECT_OVERLAY_CONFIG);
     }
+    recordDirectOverlayRuntimeEvidence(DIRECT_OVERLAY_IMPLEMENTATION_SOURCE);
     console.log(`[main] Shared game stage installed: ${JSON.stringify(stageInfo)}`);
 
     await fullscreenBrowserWindow(gamePage);
