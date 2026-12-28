@@ -49,6 +49,14 @@ test('direct overlay is enabled only for explicit Linux FFmpeg backend', () => {
   assert.match(enabled.broadcast.sources.improveStateFile, /improve_state[.]json$/);
   assert.match(enabled.broadcast.sources.improveLogFile, /improve_ai[.]log$/);
   assert.match(enabled.broadcast.sources.wildcardStateFile, /wildcard_parallel_status[.]json$/);
+  assert.equal(
+    enabled.broadcast.sources.nethackLogFile,
+    path.join(FIXTURE_DOCICH_ROOT, 'run-soren-live', 'nethack', 'action_log.txt'),
+  );
+  assert.equal(
+    enabled.broadcast.sources.currentGameFile,
+    path.join(FIXTURE_DOCICH_ROOT, 'run-soren-live', 'current_game'),
+  );
 });
 
 
