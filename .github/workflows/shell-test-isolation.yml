@@ -2,8 +2,8 @@ name: Shell test isolation
 
 # #138: shell tests must not touch the real checkout's runtime data.  On the
 # VM the checkout *is* the production tree, so a test that creates, moves or
-# deletes backups/, tmp/state/ or output/ there damages live data (the old
-# test_radio_archive_push.sh moved the whole backups/ aside and back).
+# deletes backups/, tmp/state/ or output/ there damages live data (a former
+# archive test once moved the whole backups/ aside and back).
 #
 # Each listed test runs three ways, and the runtime-data sentinels planted
 # before the first run must be byte- and mtime-identical afterwards:
@@ -17,18 +17,14 @@ on:
   pull_request:
     paths:
       - 'tests/test_podcast_build.sh'
-      - 'tests/test_radio_archive_push.sh'
       - 'tools/podcast_build.py'
-      - 'tools/radio_archive_push.sh'
       - 'core/config.sh'
       - '.github/workflows/shell-test-isolation.yml'
   push:
     branches: [main]
     paths:
       - 'tests/test_podcast_build.sh'
-      - 'tests/test_radio_archive_push.sh'
       - 'tools/podcast_build.py'
-      - 'tools/radio_archive_push.sh'
       - 'core/config.sh'
       - '.github/workflows/shell-test-isolation.yml'
 
@@ -40,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      TESTS: tests/test_podcast_build.sh tests/test_radio_archive_push.sh
+      TESTS: tests/test_podcast_build.sh
       SENTINEL_DIRS: backups tmp/state output
       # Snapshot all of tmp/, not just tmp/state/: core/config.sh creates and
       # migrates several tmp/ subdirectories when it is sourced.
@@ -49,11 +45,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Tools (ffmpeg for podcast --dummy, rsync for the archive mirror)
+      - name: Tools (ffmpeg for podcast --dummy)
         run: |
           missing=""
           command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
-          command -v rsync >/dev/null || missing="$missing rsync"
           if [ -n "$missing" ]; then
             sudo apt-get update -q
             sudo apt-get install -y -q $missing

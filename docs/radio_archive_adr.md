@@ -32,8 +32,9 @@ Object Storage: `oci:soren-radio-archive` (Oracle Cloud, 東京リージョン) 
 
 ### 実装場所
 
-- `soviet_now` 側が主: `core/config.sh` に `RADIO_ARCHIVE_*` 定数、`tools/radio_archive_push.sh` 本体、`deploy/radio-archive.{service,timer}` (systemd user timer)。
-- `docich` 側は将来 `src/docich/podcast.py` で退避バケットを入力として再利用。退避自体は `soviet_now` が所有。
+- 当初は `soviet_now` 側が主: `core/config.sh` に `RADIO_ARCHIVE_*` 定数、`tools/radio_archive_push.sh` 本体、`deploy/radio-archive.{service,timer}` (systemd user timer)。
+- **2026-12-28 修正（ADR 0006）:** 退避コマンドの実装所有は docich `scripts/radio/radio_archive_push.sh` へ移す。`soviet_now` の `tools/radio_archive_push.sh` は呼び出し互換のための fail-closed delegation shim とし、runtime root (`SOREN_ROOT`) 側の `.env` / `core/config.sh` / `backups` / `tmp/state` を使う。systemd unit と `RADIO_ARCHIVE_*` runtime 設定は段階移行中のため現行 runtime 側に残す。
+- `docich` 側は将来 `src/docich/podcast.py` で退避バケットを入力として再利用する。
 
 ## 検討した代替案
 
