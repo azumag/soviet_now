@@ -1,3 +1,6 @@
+import importlib.util
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -5,9 +8,27 @@ from types import SimpleNamespace
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+HELPER = REPO_ROOT / "lib" / "overlay_machine_rows.py"
+FIXTURE_DOCICH_ROOT = REPO_ROOT / "tests" / "fixtures" / "docich"
 
-from lib.overlay_machine_rows import install_machine_row_preservation
+
+def load_delegated_module():
+    old = os.environ.get("DOCICH_ROOT")
+    os.environ["DOCICH_ROOT"] = str(FIXTURE_DOCICH_ROOT)
+    try:
+        spec = importlib.util.spec_from_file_location("overlay_machine_rows_shim", HELPER)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if old is None:
+            os.environ.pop("DOCICH_ROOT", None)
+        else:
+            os.environ["DOCICH_ROOT"] = old
+
+
+install_machine_row_preservation = load_delegated_module().install_machine_row_preservation
 
 
 def narrow_fit(lines, width=5):
@@ -43,6 +64,23 @@ class OverlayMachineRowsTest(unittest.TestCase):
         self.assertIn('install_docich_corner_bridge(status_dashboard)', entry)
         self.assertLess(entry.index('install_machine_row_preservation(status_dashboard)'), entry.index('return soren_overlay_render.main'))
         self.assertLess(entry.index('install_docich_corner_bridge(status_dashboard)'), entry.index('install_machine_row_preservation(status_dashboard)'))
+
+
+class OverlayMachineRowsDelegationTests(unittest.TestCase):
+    def test_cli_fails_closed_without_docich_target(self):
+        env = dict(os.environ, DOCICH_ROOT="")
+        result = subprocess.run(
+            [sys.executable, str(HELPER)],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("local implementation removed", result.stderr)
+
+    def test_behavior_implementation_stays_out_of_this_repository(self):
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertIn("docich delegation target unavailable", text)
+        for marker in ("def install_machine_row_preservation", "MACHINE_ROW_PREFIXES", "HANJUKU_EGG_JSON"):
+            self.assertNotIn(marker, text)
 
 
 if __name__ == '__main__':

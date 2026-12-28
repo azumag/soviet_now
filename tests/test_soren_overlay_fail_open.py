@@ -97,6 +97,10 @@ class SorenOverlayFailOpenTests(unittest.TestCase):
             ROOT / "tests/fixtures/docich/lib/ai_backoff_status.py",
             docich / "lib" / "ai_backoff_status.py",
         )
+        shutil.copy2(
+            ROOT / "tests/fixtures/docich/lib/overlay_machine_rows.py",
+            docich / "lib" / "overlay_machine_rows.py",
+        )
         # These two shell entrypoints are deliberately side-effect-free stubs.
         (self.root / "eloop_lib.sh").write_text(
             'ELOOP_LIB_DIR="$PWD"\n', encoding="utf-8"
