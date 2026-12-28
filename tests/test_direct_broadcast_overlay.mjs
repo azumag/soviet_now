@@ -21,6 +21,20 @@ const REPO_ROOT = path.resolve(TEST_DIR, '..');
 const BROADCAST_HTML = path.join(REPO_ROOT, 'overlays', 'direct_broadcast_overlay.html');
 
 
+// These renderer probes exercise the canonical docich corner-stats delegation.
+// A standalone Soviet CI checkout has no canonical target by design; behavioral
+// coverage for the producer lives in docich, so only the legacy parser probes
+// that need the real rendered line format are skipped there.
+function docichCornerStatsTargetAvailable() {
+  const probe = spawnSync('python3', ['-c',
+    `import sys; sys.path.insert(0, ${JSON.stringify(REPO_ROOT)}); import lib.docich_corner_stats`],
+    { encoding: 'utf8' });
+  return probe.status === 0;
+}
+const HANJUKU_RENDERER_PROBE_AVAILABLE = docichCornerStatsTargetAvailable();
+const HANJUKU_RENDERER_PROBE_OPTIONS = { skip: !HANJUKU_RENDERER_PROBE_AVAILABLE };
+
+
 test('legacy status HTML is consumed as read-only plain text without presentation markup', () => {
   const html = '<meta http-equiv="refresh" content="2"><pre>'
     + '<span style="color:#22c55e">● RUNNING</span> &lt;safe&gt; &amp; ready\n次の行'
@@ -1333,7 +1347,7 @@ test('Hanjuku card omits the live-battle strip when no battle is observed', asyn
   assert.equal(ui.feedG.querySelector('.hanjuku-status').textContent, '戦況を確認中');
 });
 
-test('the card parsers still read every field the real renderer emits', async () => {
+test('the card parsers still read every field the real renderer emits', HANJUKU_RENDERER_PROBE_OPTIONS, async () => {
   // Regression guard: a hand-written fixture can drift from status_dashboard.py
   // and silently drop a value. Drive the card with the renderer's own output.
   const rendered = renderHanjukuCardText();
@@ -1362,7 +1376,7 @@ test('the card parsers still read every field the real renderer emits', async ()
   assert.equal(ui.feedG.querySelector('.hanjuku-inputs'), null);
 });
 
-test('Hanjuku right status renders both generals, held cards and the shared egg-drop verdict', async () => {
+test('Hanjuku right status renders both generals, held cards and the shared egg-drop verdict', HANJUKU_RENDERER_PROBE_OPTIONS, async () => {
   const ui = await runBroadcastOverlayScript(hanjukuFixture({ text: renderHanjukuCardText() }));
   // The fake DOM's querySelectorAll pops a stack, so match by content rather
   // than relying on document order.
@@ -1388,7 +1402,7 @@ test('Hanjuku right status renders both generals, held cards and the shared egg-
   assert.equal(ui.feedG.querySelector('.hanjuku-cardline'), null);
 });
 
-test('Hanjuku right status drops the detailed block when the HP pair changes', async () => {
+test('Hanjuku right status drops the detailed block when the HP pair changes', HANJUKU_RENDERER_PROBE_OPTIONS, async () => {
   const ui = await runBroadcastOverlayScript(hanjukuFixture({ text: renderHanjukuCardText() }));
   assert.ok(ui.feedG.querySelector('.hanjuku-general'));
   const switched = renderHanjukuCardText().replace('交戦HP: 敵 20（キッシュ） / 我 24（ココット）',
