@@ -3221,8 +3221,9 @@ def _decide_base(game_state: dict, analysis: dict, _contact_trace=None) -> dict:
                         except Exception:
                             _v784_width = 0.4840
                         if horiz_dist < _v784_width:  # 着地位置がピースの真上に近い
+                            # 最強の抵触。ただし後続の駒が consumes の可能性を
+                            # 残すので走査は止めない (配列順で免除が変わるのを防ぐ)
                             _v784_destroyed = True
-                            break  # 最強の抵触 — これ以上探す必要はない
                         # DEGRADED (#397): future A が左右から target へ接触する
                         # 進入レーンを、真上でない位置からも塞ぐ配置に弱いペナルティ。
                         # 片側レーンのみなので真上埋没よりはるかに弱い係数にする。
