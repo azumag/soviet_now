@@ -59,10 +59,11 @@ class PredictionWorkerGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state_dir = Path(directory)
             (state_dir / "lib").mkdir()
-            (state_dir / "lib" / "corner_notice_state.py").write_text(
-                (ROOT / "lib" / "corner_notice_state.py").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            for helper_name in ("corner_notice_state.py", "docich_queue_helper.py"):
+                (state_dir / "lib" / helper_name).write_text(
+                    (ROOT / "lib" / helper_name).read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
             docich_state = state_dir / "docich-state"
             docich_state.mkdir()
             if notice is not None:
@@ -94,6 +95,7 @@ _PREDICTION_NOTICE_LOGGED=""
 {self.functions}
 TMP_STATE_DIR={shlex.quote(str(state_dir))}
 export DOCICH_STATE_DIR={shlex.quote(str(docich_state))}
+export DOCICH_ROOT={shlex.quote(str(ROOT / "tests" / "fixtures" / "docich"))}
 AB_STATE_FILE="$TMP_STATE_DIR/ab_state.json"
 MIN_GAMES_BEFORE_IMPROVE={shlex.quote(str(threshold))}
 current_acc_count={shlex.quote(str(games))}
@@ -135,10 +137,11 @@ fi
         with tempfile.TemporaryDirectory() as directory:
             state_dir = Path(directory)
             (state_dir / "lib").mkdir()
-            (state_dir / "lib" / "corner_notice_state.py").write_text(
-                (ROOT / "lib" / "corner_notice_state.py").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            for helper_name in ("corner_notice_state.py", "docich_queue_helper.py"):
+                (state_dir / "lib" / helper_name).write_text(
+                    (ROOT / "lib" / helper_name).read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
             docich_state = state_dir / "docich-state"
             docich_state.mkdir()
             if notice is not None:
@@ -177,6 +180,7 @@ _log() {{ :; }}
 {self.create_context_function}
 TMP_STATE_DIR={shlex.quote(str(state_dir))}
 export DOCICH_STATE_DIR={shlex.quote(str(docich_state))}
+export DOCICH_ROOT={shlex.quote(str(ROOT / "tests" / "fixtures" / "docich"))}
 _cfg_min_games={shlex.quote(str(threshold))}
 PREDICTION_MAX_GAMES={shlex.quote(str(max_games))}
 IMPROVE_STATE_FILE="$TMP_STATE_DIR/improve_state.json"
