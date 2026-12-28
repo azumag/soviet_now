@@ -1,0 +1,75 @@
+{
+  "experiment": "v785_ROUTE_CONGESTION_vs_root",
+  "hypothesis": "axis 5.5 の埋没判定幅は v784 でターゲット半径 rt へスケールされたが、それでも2つの漏れがある。(1) 天面カバレッジ: drop 駒自身の水平半径を含まないため、大型 drop (t8+) はその体積ぶん広くターゲット天面を覆うのに窓外へ逃げる。(2) 到達経路: 未来の同型 drop は中心落としでターゲット中心から rt 以内の鉛直チャネルを通る必要があるが、degrade 窓の外側 (rt 〜 2rt) への着弾はチャネル壁をせり上げ、corpus 実測の接触ギャップ死 (救助不能ターンの 79%) を悪化させる。v763 で検証済みの物理カバレッジ形状 (rt + 0.6*rp_drop) を埋没窓に使い、大型ターゲットでは 2*rt までのチャネル帯に弱いペナルティを追加すれば、ターゲットの天面と到達経路の両方の混雑を防ぎ、露出型の生存時間が延びて併合機会が増えるはず。owner 方向判断 S1 (soviet_now#1073, 2026-12-29)。",
+  "design_note": "B腕は candidates/strategy_v785_route_congestion.py — v784 候補のコピーに axis 5.5 を2点変更。(1) 埋没幅を max(0.484, rt) から max(0.484, rt + 0.6*seed_horiz_radius(drop_type)) へ — v763_post_open_types と同じ物理カバレッジ形状で、drop 駒が大きいほど天面を広く覆うことを反映。(2) 新設の第3ゾーン: degrade 窓の外・max(degrade, 2*rt) 以内の着弾に -48.0 CONGEST_NEXTNEXT_CHANNEL。未来の同型 drop (中心落とし) が通る鉛直チャネルの半幅は rt (接触オフセット) + rt (未来駒の体半径) = 2rt で、この帯への着弾はチャネル壁をせり上げて到達経路を塞ぐ。小型ターゲットでは 2*rt < degrade 窓なので窓が一致し挙動は不変 (max で吸収) — 保護の追加のみで削らない。max 下限で小型型の挙動も従来通り。helper/analyzer/runner/game rule/env は不変で、root strategy.py も変更しない。v784 未開始の段階で登録するため効果は v784 分を含む複合 (v784 単独効果は v784 実験が分離して測る)。",
+  "evidence": {
+    "shadow": {
+      "n": 3000,
+      "rate": 0.1163,
+      "changed": 349,
+      "dx_median": 0.4,
+      "dx_max": 6.0,
+      "next_type_distribution": "全型で 7-17% に分布 (t9 17% が最大 — 大型ほど保護が効く設計通り)",
+      "corpus": "2026-12-28 export の実戦 129 試合からの replay (tools/replay_shadow.py --limit 3000)"
+    },
+    "mechanism_observation": "変更判定 189/1500 手を再構成: crosses_deadline False→True は 0/189 — deadline を新たに越える手は生じない。landing_y delta 平均 -0.008 (min -1.85 max +1.93)、risk_top_y_after_drop delta 平均 -0.010 — 高さコストは実質ゼロでわずかに低下側。merge_grade DIRECT/NEAR 絡みの変化は 1/189 — 即時併合の選択をほぼ阻害しない",
+    "motivation_measurement": "soviet_now#1073 の実測: deadline 超過非併合ターンの 79% は全レーンで接触ギャップ 0.4 超の物理到達不能、Next 埋没率 13.4%。owner 方向判断 S1: 天面・到達経路を塞ぐ経路混雑へ対象を拡張 (2026-12-29)"
+  },
+  "no_effect_prediction": "効果量の事前予測は載せない。k は検出したい最小効果から決める。",
+  "arms": {
+    "A": {
+      "role": "control",
+      "decide_hash": "6843501dee4d"
+    },
+    "B": {
+      "role": "candidate",
+      "decide_hash": "8b912de4d18c",
+      "candidate_file": "candidates/strategy_v785_route_congestion.py"
+    }
+  },
+  "pattern": "ABBA",
+  "automation": {
+    "schema_version": 1,
+    "auto_start": true,
+    "depends_on": [
+      "v784_RADIUS_SCALED_BURIAL_vs_root"
+    ]
+  },
+  "power": {
+    "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+    "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+    "chosen_k": 110,
+    "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計 (v783 と同一)。埋没防止が併合供給へ効くならこの級、無効・有害なら harm/futility 停止が早期に終わらせる。"
+  },
+  "preregistration": {
+    "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+    "secondary": "turns, score, T14/T15 到達率, pieces_at_40, final_piece_count, end_area, area_relief_per_turn, multi_merge_turns, max_type, first_turn_t13/t14/t15, 110+ ターン到達率, deadline_crossed 終了理由の割合",
+    "guardrail": [
+      "score の block diff 90% CI 下限 > -300",
+      "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+    ],
+    "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771/v772/v783 と同じ理由 (帰無でも採用を止めうる実測、issue #132 P0-1)。",
+    "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+    "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+    "final": "k=110 (各 220 試合)",
+    "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。shadow 上では safety override、masked change、last10/max_y>=2、merge_grade NO 以外への変化、wall_rotation_risk、landing/risk_top_y を監視する。",
+    "rule": {
+      "primary": "merges_per_turn",
+      "primary_kind": "block_diff",
+      "adopt_ci_lower_gt": 0.0,
+      "harm_min_blocks": 10,
+      "harm_ucb_lt": 0.0,
+      "harm_z": 2.3263,
+      "futility_cp_lt": 0.1,
+      "futility_min_blocks": 20,
+      "guardrail_t15_ratio": 0.0,
+      "final_blocks": 110,
+      "final_games_per_arm": 220,
+      "score_ci90_lower_gt": -300.0,
+      "merge_choice_rate_max_relative_drop": 0.1
+    }
+  },
+  "sha256": {
+    "candidates/strategy_v785_route_congestion.py": "b72966c23333eecfbe974e5e60af6152fe10265ce862765dca963a0a095c96b6"
+  }
+}
