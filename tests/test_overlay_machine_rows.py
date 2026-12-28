@@ -54,14 +54,33 @@ class OverlayMachineRowsTest(unittest.TestCase):
         self.assertIn('print(status_dashboard.render_dashboard_text())', script)
         self.assertNotIn('overlay_docich_corner_bridge', script)
 
-    def test_unified_overlay_entry_installs_the_adapter_before_importing_the_renderer(self):
+    def test_unified_overlay_entrypoint_is_a_fail_closed_docich_shim(self):
         script = (REPO_ROOT / 'generate_soren_overlay.sh').read_text(encoding='utf-8')
         entry = (REPO_ROOT / 'lib' / 'overlay_soren_render_entry.py').read_text(encoding='utf-8')
-        self.assertIn('python3 lib/overlay_soren_render_entry.py once', script)
-        self.assertIn('python3 lib/overlay_soren_render_entry.py serve', script)
-        self.assertIn('import status_dashboard', entry)
-        self.assertLess(entry.index('install_machine_row_preservation(status_dashboard)'), entry.index('return soren_overlay_render.main'))
+        self.assertNotIn('python3 lib/overlay_soren_render_entry.py', script)
+        self.assertIn('docich delegation target unavailable', entry)
+        self.assertIn('local implementation removed (ADR 0006)', entry)
+        self.assertNotIn('def main() -> int:', entry)
         self.assertNotIn('overlay_docich_corner_bridge', entry)
+
+    def test_unified_overlay_entrypoint_cli_fails_closed_without_docich_target(self):
+        env = dict(os.environ, DOCICH_ROOT="")
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / 'lib' / 'overlay_soren_render_entry.py')],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("local implementation removed", result.stderr)
+
+    def test_unified_overlay_entrypoint_cli_delegates_with_soviet_runtime_root(self):
+        env = dict(os.environ, DOCICH_ROOT=str(FIXTURE_DOCICH_ROOT))
+        env.pop("SOREN_ROOT", None)
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / 'lib' / 'overlay_soren_render_entry.py'), 'once'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('entry-cli:root=' + str(REPO_ROOT), result.stdout)
 
 
 class OverlayMachineRowsDelegationTests(unittest.TestCase):
