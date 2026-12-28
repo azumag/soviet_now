@@ -35,7 +35,7 @@ async function enforceVisibleWindow(page) {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureDocichRoot = path.join(root, 'tests', 'fixtures', 'docich');
 const run = promisify(execFile);
-const html = fs.readFileSync(path.join(root, 'overlays/direct_broadcast_overlay.html'), 'utf8');
+const html = fs.readFileSync(path.join(fixtureDocichRoot, 'overlays/direct_broadcast_overlay.html'), 'utf8');
 const expectedGame = [64, 128, 191];
 
 async function contract(headed) {
@@ -61,7 +61,18 @@ async function contract(headed) {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(feed()));
     } else {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(req.url === '/' ? game : html + `<!-- fixture-template-${version} -->`);
+      if (req.url === '/') {
+        res.end(game);
+      } else {
+        // Hidden buffer iframes can have their timers throttled before the
+        // first asynchronous state poll wins the race against a test mutation.
+        // Embed the same state snapshot that caused this template refresh so
+        // the fixture exposes deterministic health even before that poll.
+        const initialState = JSON.stringify(feed()).replace(/</g, '\\u003c');
+        const rendered = html.replace('/* fixture-initial-state */ null', initialState);
+        assert.notEqual(rendered, html, 'fixture template must accept the initial state snapshot');
+        res.end(rendered + `<!-- fixture-template-${version} -->`);
+      }
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -132,6 +143,14 @@ async function contract(headed) {
       if (gap) assert.notDeepEqual(at(100, 500), expectedGame, `${label}: card must render in padding`);
       else assert.deepEqual(at(100, 500), expectedGame, `${label}: cleared padding`);
     }
+    const publishState = () => page.evaluate(({id, state}) => {
+      // The fixture verifies cropping/compositing, not browser timer throttling.
+      // Push each mutated snapshot directly into both swap frames so hidden
+      // iframes do not depend on throttled polling to observe the transition.
+      for (const frameId of [id, `${id}-buffer`]) {
+        document.getElementById(frameId)?.contentWindow?.__sorenBroadcastOverlayFixture?.setState(state);
+      }
+    }, {id, state: feed()});
     const waitHidden = () => page.waitForFunction(({id, marker}) => [id, `${id}-buffer`].some(id =>
       document.getElementById(id)?.contentWindow?.__sorenBroadcastOverlayHealth?.showStatusGLineCount === marker)
       && [id, `${id}-buffer`].every(id => {
@@ -141,7 +160,7 @@ async function contract(headed) {
       const e = document.getElementById(id); return e && getComputedStyle(e).display !== 'none'
         && getComputedStyle(e).visibility === 'visible'
         && e.contentWindow?.__sorenBroadcastOverlayHealth?.showStatusGLineCount === marker
-        && e.contentDocument?.getElementById('hanjuku-gap')?.innerText.includes('出撃チャート');
+        && e.contentDocument?.getElementById('hanjuku-gap')?.innerText.includes('fixture-gap-card');
     }), {id, marker});
     const setGap = (width = 239) => {
       marker++;
@@ -155,10 +174,10 @@ async function contract(headed) {
     await pixels('empty');
     await waitHidden();
     const startFrame = await page.evaluate(() => window.fixtureFrame);
-    setGap(); await waitCard();
+    setGap(); await publishState(); await waitCard();
     let visible = (await frames()).filter(f => f.visible);
     assert.equal(visible.length, 1); assert.deepEqual(visible[0].box, [0, 90, 239, 540]);
-    assert.match(visible[0].text, /出撃チャート/);
+    assert.match(visible[0].text, /fixture-gap-card/);
     // The iframe is re-shown after being hidden; let the X11 compositor paint
     // the new surface before sampling the padding pixels.
     await page.waitForTimeout(250);
@@ -173,25 +192,25 @@ async function contract(headed) {
     assert.equal(visible.length, 1); assert.deepEqual(visible[0].box, [0, 90, 239, 540]);
     await pixels('buffer-swap', true);
     await page.evaluate(stamp => window.fixtureNow = stamp, now + 31);
-    await waitHidden(); await pixels('expired');
+    await publishState(); await waitHidden(); await pixels('expired');
     await page.evaluate(stamp => window.fixtureNow = stamp, now);
     text = 'SOREN/CORNER: RETRO / another-game / 進行中'; marker++; version++;
-    await waitHidden(); await pixels('other-game');
-    setGap(240); await waitCard();
+    await publishState(); await waitHidden(); await pixels('other-game');
+    setGap(240); await publishState(); await waitCard();
     visible = (await frames()).filter(f => f.visible);
     assert.deepEqual(visible[0].box, [0, 90, 240, 540]); await pixels('reshown', true);
-    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await waitHidden(); await pixels('restored');
+    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await publishState(); await waitHidden(); await pixels('restored');
     // The single inline frame has the same hide/crop/reshow contract.
     await page.evaluate(id => {document.getElementById(id)?.remove();document.getElementById(`${id}-buffer`)?.remove();}, id);
     await installInlineDirectBroadcastOverlay(page, config, {watch: false});
     await waitHidden(); await pixels('inline-empty');
-    setGap(); await waitCard();
+    setGap(); await publishState(); await waitCard();
     // A freshly (re)created inline iframe exposes its text before the
     // compositor presents the surface. Let one presentable frame land before
     // the X11 pixel contract reads the padding.
     await page.waitForTimeout(250);
     assert.deepEqual((await frames())[0].box, [0, 90, 239, 540]); await pixels('inline-card', true);
-    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await waitHidden(); await pixels('inline-restored');
+    text = 'SOREN/CORNER: SOREN / sorengame / 進行中'; marker++; await publishState(); await waitHidden(); await pixels('inline-restored');
     assert.ok(await page.evaluate(start => window.fixtureFrame > start, startFrame));
     assert.equal(await page.evaluate(() => window.fixtureSession), gameSession);
     assert.deepEqual(await page.evaluate(() => [document.querySelector('canvas').width, document.querySelector('canvas').height]), [576, 324]);

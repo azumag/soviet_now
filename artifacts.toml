@@ -352,15 +352,6 @@ rebuild = "no"
 retention = "rotate"
 
 [[artifact]]
-pattern = "overlays"
-owner = "runtime"
-class = "source"
-source_of_truth = "git"
-rebuild = "n/a"
-retention = "keep"
-note = "tracked の overlay HTML（direct_broadcast_overlay.html）。生成物ではない"
-
-[[artifact]]
 pattern = "show-status*"
 owner = "runtime"
 class = "generated"

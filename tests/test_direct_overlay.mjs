@@ -33,7 +33,7 @@ test('direct overlay is enabled only for explicit Linux FFmpeg backend', () => {
     SOREN_STREAM_BACKEND: 'ffmpeg',
     SOREN_DIRECT_OVERLAY_ENABLED: '0',
   }, 'linux').enabled, false);
-  const enabled = loadDirectOverlayConfig({ ...base, SOREN_STREAM_BACKEND: 'ffmpeg' }, 'linux');
+  const enabled = loadDirectOverlayConfig({ ...base, SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: FIXTURE_DOCICH_ROOT }, 'linux');
   assert.equal(enabled.enabled, true);
   assert.equal(enabled.route, DIRECT_OVERLAY_ROUTE);
   assert.equal(enabled.elementId, DIRECT_OVERLAY_ELEMENT_ID);
@@ -53,7 +53,7 @@ test('direct overlay is enabled only for explicit Linux FFmpeg backend', () => {
 
 
 
-test('multigame broadcast HTML resolves from docich first with safe legacy fallback', () => {
+test('multigame broadcast HTML resolves from docich first and standalone falls back to legacy surfaces', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'docich-owned-broadcast-'));
   const template = path.join(temp, 'overlays', 'direct_broadcast_overlay.html');
   const surfaceFor = (env) => loadDirectOverlayConfig({
@@ -77,8 +77,28 @@ test('multigame broadcast HTML resolves from docich first with safe legacy fallb
     }).htmlFile, override, 'the operator override must take precedence');
 
     fs.unlinkSync(template);
-    assert.match(surfaceFor(env).htmlFile, /overlays\/direct_broadcast_overlay[.]html$/,
-      'standalone Soviet player must still work without docich checkout');
+    const standalone = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', ...env }, 'linux');
+    assert.equal(standalone.surfaces.some((item) => item.key === 'broadcastSidebar'), false,
+      'standalone Soviet must not reference a missing broadcast template');
+    assert.deepEqual(standalone.surfaces.map((item) => item.key), [
+      'event', 'stats', 'ops', 'improve', 'wildcard', 'avsync', 'twica',
+    ], 'standalone Soviet keeps the legacy dashboard surfaces');
+    assert.equal(standalone.stage.enabled, false,
+      'standalone Soviet must not shrink the game into empty broadcast rails');
+    assert.equal(standalone.stage.outputWidth, 1280,
+      'fullscreen fallback keeps the configured browser output width');
+    assert.equal(standalone.stage.outputHeight, 720,
+      'fullscreen fallback keeps the configured browser output height');
+    const customStandalone = loadDirectOverlayConfig({
+      SOREN_STREAM_BACKEND: 'ffmpeg',
+      ...env,
+      SOREN_DIRECT_STREAM_SIZE: '1920x1080',
+      SOREN_DIRECT_GAME_DISPLAY_SIZE: '1600x900',
+    }, 'linux');
+    assert.equal(customStandalone.stage.enabled, false);
+    assert.equal(customStandalone.stage.outputWidth, 1920);
+    assert.equal(customStandalone.stage.outputHeight, 1080);
+    assert.equal(standalone.broadcast, null);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -95,7 +115,7 @@ test('overlay installer persists across reload and installs current page', async
       calls.push(['evaluate', callback, payload]);
     },
   };
-  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg' }, 'linux');
+  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: FIXTURE_DOCICH_ROOT }, 'linux');
   assert.equal(await installDirectOverlay(page, config), true);
   assert.deepEqual(calls.map(([kind]) => kind), ['init', 'evaluate']);
   assert.equal(calls[0][2].length, 7);
@@ -163,7 +183,7 @@ test('default FFmpeg stage keeps a 960x540 game and a 320px dashboard', () => {
     bottomRailHeight: 90,
   });
 
-  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg' }, 'linux');
+  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: FIXTURE_DOCICH_ROOT }, 'linux');
   const byKey = Object.fromEntries(config.surfaces.map((item) => [item.key, item]));
   assert.equal(config.stage.gameWidth, 960);
   assert.deepEqual(
@@ -240,7 +260,7 @@ test('alternate game stage stays above the public page while rails stay above it
   const installer = source.slice(start, end);
   assert.match(installer, /zIndex: '2147483620'/);
   assert.match(installer, /zIndex: '2147483621'/);
-  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg' }, 'linux');
+  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: FIXTURE_DOCICH_ROOT }, 'linux');
   for (const key of ['broadcastSidebar', 'broadcastTop', 'broadcastGameGap', 'broadcastBottom']) {
     const rail = config.surfaces.find((item) => item.key === key);
     assert.ok(Number(rail.style.zIndex) > 2147483621);
@@ -256,6 +276,7 @@ test('state-driven surfaces match normal, improvement, and wildcard layouts', ()
   // 全画面 improve surface 自体を持たない。
   const config = loadDirectOverlayConfig({
     SOREN_STREAM_BACKEND: 'ffmpeg',
+    DOCICH_ROOT: FIXTURE_DOCICH_ROOT,
     WILDCARD_PARALLEL_STATUS_FILE: wildcardState,
     IMPROVE_STATE_FILE: improveState,
   }, 'linux');
@@ -311,7 +332,7 @@ test('broadcast opt-out falls back to legacy dashboard surfaces without changing
 
 
 test('A/V sync surface is transparent unless its generated probe file exists', () => {
-  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg' }, 'linux');
+  const config = loadDirectOverlayConfig({ SOREN_STREAM_BACKEND: 'ffmpeg', DOCICH_ROOT: FIXTURE_DOCICH_ROOT }, 'linux');
   const probe = config.surfaces.find((item) => item.key === 'avsync');
   assert.ok(probe);
   assert.equal(probe.route, '/__soren_overlay/av-sync');
