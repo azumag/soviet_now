@@ -1,6 +1,7 @@
 """Shared resolver for delegating queue helpers to a docich checkout."""
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 from pathlib import Path
@@ -90,6 +91,56 @@ def resolve_docich_helper(
     if resolved == local or same_file:
         return None
     return resolved
+
+
+def docich_package_src_dir(target: str | os.PathLike[str], module_name: str) -> Path:
+    """Return the canonical ``src/`` directory for a validated docich module target.
+
+    ``resolve_docich_helper`` validates the selected file, but package-relative
+    imports also depend on the module's position below ``src/docich``.  This
+    shape check prevents a same-named file elsewhere from being imported as a
+    trusted canonical package module.
+    """
+    if not isinstance(module_name, str):
+        raise ImportError("invalid docich package module name")
+    parts = module_name.split(".")
+    if (
+        len(parts) < 2
+        or parts[0] != "docich"
+        or any(not part.isidentifier() for part in parts)
+    ):
+        raise ImportError("invalid docich package module name")
+    try:
+        resolved = Path(target).resolve(strict=True)
+        src_dir = resolved.parents[len(parts) - 1]
+        relative = resolved.relative_to(src_dir)
+    except (IndexError, OSError, RuntimeError, ValueError) as exc:
+        raise ImportError("docich package target has an unexpected shape") from exc
+    expected = Path(*parts).with_suffix(".py")
+    if src_dir.name != "src" or relative != expected:
+        raise ImportError("docich package target has an unexpected shape")
+    if not (src_dir / parts[0] / "__init__.py").is_file():
+        raise ImportError("docich package target has no regular package initializer")
+    return src_dir
+
+
+def import_docich_package_module(target: str | os.PathLike[str], module_name: str) -> ModuleType:
+    """Import a validated canonical module as part of the docich package.
+
+    Package import is required for canonical modules that use relative imports.
+    The imported module file must be exactly the validated target; a stale or
+    foreign ``sys.modules`` entry is never accepted silently.
+    """
+    resolved = Path(target).resolve(strict=True)
+    src_dir = docich_package_src_dir(resolved, module_name)
+    src_text = str(src_dir)
+    if src_text not in sys.path:
+        sys.path.insert(0, src_text)
+    module = importlib.import_module(module_name)
+    module_file = getattr(module, "__file__", None)
+    if module_file is None or Path(module_file).resolve() != resolved:
+        raise ImportError("docich package import resolved to an unexpected module")
+    return module
 
 
 def load_docich_module(target: Path, *, module_name: str) -> ModuleType:

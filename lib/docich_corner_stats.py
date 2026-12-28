@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import os
 from pathlib import Path
@@ -31,26 +30,6 @@ def _load_docich_queue_helper():
         return None
 
 
-def _docich_src_dir(target: Path) -> Path:
-    package_dir = target.parent
-    src_dir = package_dir.parent
-    if target.name != "soren_corner_stats.py" or package_dir.name != "docich" or src_dir.name != "src":
-        raise ImportError("docich soren_corner_stats target has an unexpected package shape")
-    return src_dir
-
-
-def _import_docich_package_module(target: Path):
-    src_dir = _docich_src_dir(target)
-    src_text = str(src_dir)
-    if src_text not in sys.path:
-        sys.path.insert(0, src_text)
-    module = importlib.import_module("docich.soren_corner_stats")
-    module_file = getattr(module, "__file__", None)
-    if module_file is None or Path(module_file).resolve() != target:
-        raise ImportError("docich soren_corner_stats import resolved to an unexpected module")
-    return module
-
-
 _docich_queue_helper = _load_docich_queue_helper()
 _DOCICH_TARGET = None
 if _docich_queue_helper is not None:
@@ -60,7 +39,9 @@ if _docich_queue_helper is not None:
     )
 
 if _DOCICH_TARGET is not None and __name__ == "__main__":
-    src_dir = _docich_src_dir(_DOCICH_TARGET)
+    src_dir = _docich_queue_helper.docich_package_src_dir(
+        _DOCICH_TARGET, "docich.soren_corner_stats"
+    )
     pythonpath = os.environ.get("PYTHONPATH", "")
     os.environ["PYTHONPATH"] = (
         str(src_dir) + (os.pathsep + pythonpath if pythonpath else "")
@@ -71,7 +52,9 @@ if _DOCICH_TARGET is not None and __name__ == "__main__":
     )
 
 if _DOCICH_TARGET is not None:
-    _docich_module = _import_docich_package_module(_DOCICH_TARGET)
+    _docich_module = _docich_queue_helper.import_docich_package_module(
+        _DOCICH_TARGET, "docich.soren_corner_stats"
+    )
     _docich_queue_helper.export_docich_symbols(globals(), _docich_module)
 
     _canonical_load_active_corner = load_active_corner
