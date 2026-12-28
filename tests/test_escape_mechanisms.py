@@ -8664,6 +8664,17 @@ class TestMainAudioRecovery(unittest.TestCase):
         self.assertIn("per-context audio routing disabled", local)
         self.assertIn("per-context audio routing disabled", watchdog)
 
+    def test_disabled_audio_route_watchdog_exits_before_becoming_a_worker(self):
+        watchdog = (REPO_ROOT / "main_audio_route_watchdog.mjs").read_text()
+
+        main = watchdog.index("async function main()")
+        disabled = watchdog.index("if (!LABEL)", main)
+        disabled_return = watchdog.index("return;", disabled)
+        write_pid = watchdog.index("writePid();", disabled_return)
+        loop = watchdog.index("while (true)", write_pid)
+        self.assertLess(disabled, disabled_return)
+        self.assertLess(disabled_return, write_pid)
+        self.assertLess(write_pid, loop)
 
     def test_main_audio_never_changes_macos_default_output(self):
         forbidden = [
