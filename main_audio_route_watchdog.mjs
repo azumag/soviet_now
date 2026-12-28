@@ -99,6 +99,15 @@ async function routeOnce() {
 }
 
 async function main() {
+  // Linux production intentionally leaves the output label empty: browser audio
+  // already follows the normal sink there. In that configuration this helper
+  // has no operation to perform. Exit before writing the pidfile so a stray
+  // manual start does not look like a live unregistered worker or append one
+  // disabled-operation log line every second forever.
+  if (!LABEL) {
+    log('per-context audio routing disabled; exiting');
+    return;
+  }
   writePid();
   log(`start cdp=${CDP_URL} origin=${ORIGIN} label=${LABEL}`);
   while (true) {
