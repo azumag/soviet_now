@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import net from 'node:net';
 
 import {
   DIRECT_OVERLAY_ELEMENT_ID,
@@ -407,6 +409,29 @@ test('one-shot inline refresh attaches without navigating or restarting the game
   assert.match(source, /must be loopback for inline rail refresh/);
   assert.doesNotMatch(source, /page[.]goto\(/);
   assert.doesNotMatch(source, /kill\(|SIGTERM|SIGKILL|spawn\(/);
+});
+
+
+test('one-shot inline refresh skips when the CDP browser is unavailable', async () => {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  const tool = path.join(TEST_DIR, '..', 'tools', 'refresh_inline_broadcast_overlay.mjs');
+  const result = spawnSync(process.execPath, [tool], {
+    env: {
+      ...process.env,
+      DOCICH_ROOT: FIXTURE_DOCICH_ROOT,
+      SOREN_CDP_URL: `http://127.0.0.1:${port}`,
+      SOREN_DIRECT_BROADCAST_OVERLAY_HTML_FILE: path.join(
+        FIXTURE_DOCICH_ROOT, 'overlays', 'direct_broadcast_overlay.html'),
+    },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { status: 'skipped', reason: 'cdp_unavailable' });
+  assert.equal(result.stderr, '');
 });
 
 
