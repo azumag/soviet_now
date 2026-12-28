@@ -37,6 +37,28 @@ export function loadDirectOverlayConfig(env = {}) { return { runtimeRepo: env.SO
 `;
 }
 
+function canonicalModuleMissingIdle() {
+  const fallbackUrl = pathToFileURL(FALLBACK_FILE).href;
+  return `export {
+  DIRECT_OVERLAY_ROUTE,
+  DIRECT_OVERLAY_ELEMENT_ID,
+  DIRECT_STAGE_ELEMENT_ID,
+  DIRECT_OVERLAY_ROUTES,
+  stripOverlaySelfRefresh,
+  loadDirectStageConfig,
+  loadDirectOverlayConfig,
+  installDirectGameStage,
+  revealStagePanels,
+  installInlineDirectBroadcastOverlay,
+  directOverlaySurfaceVisible,
+  installDirectOverlay
+} from ${JSON.stringify(fallbackUrl)};
+export const DIRECT_OVERLAY_IMPLEMENTATION_CONTRACT_VERSION = 1;
+export const DIRECT_GAME_STAGE_DOM_SOURCE = 'soren-fallback';
+export const DIRECT_OVERLAY_BROWSER_INSTALLER_SOURCE = 'soren-fallback';
+`;
+}
+
 function writeCanonical(root, source) {
   const overlays = path.join(root, 'overlays');
   fs.mkdirSync(overlays, { recursive: true });
@@ -56,6 +78,9 @@ test('docich direct overlay implementation wins only as a complete versioned sur
     assert.equal(probe(root, { SOREN_RUNTIME_REPO: '/explicit-runtime' }).runtimeRepo, '/explicit-runtime');
 
     writeCanonical(root, canonicalModuleSource({ version: 2 }));
+    assert.equal(probe(root).source, 'soren-fallback');
+
+    writeCanonical(root, canonicalModuleMissingIdle());
     assert.equal(probe(root).source, 'soren-fallback');
 
     writeCanonical(root, 'export const DIRECT_OVERLAY_IMPLEMENTATION_CONTRACT_VERSION = 1;\n');
