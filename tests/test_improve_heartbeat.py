@@ -51,6 +51,9 @@ class HeartbeatLifecycle(unittest.TestCase):
                     # migration; keep the signal contract pinned to the canonical
                     # fixture instead of executing implementation text from the shim.
                     path = root / "tests/fixtures/docich/scripts/twitch/prediction_worker.sh"
+                elif name == "workers/stream_noon_audit.sh":
+                    # Same migration boundary for the noon-audit worker.
+                    path = root / "tests/fixtures/docich/scripts/stream/stream_noon_audit.sh"
                 lines = path.read_text().splitlines()
                 traps = [line for line in lines if line.startswith("trap '") and not line.endswith(' EXIT')
                          and not line.endswith(' PIPE')]

@@ -14,6 +14,6 @@ stream_owner_defaults docich /tmp/soren /tmp/docich || fail 'docich owner は解
 [ "$STREAM_OWNER_PAUSE_MARKER" = 'tmp/state/docich_stream.paused' ] || fail 'docich marker を使う'
 ! stream_owner_defaults soren /tmp/soren /tmp/docich 2>/dev/null || fail 'soren owner は retired fail-closed'
 ! stream_owner_defaults both /tmp/soren /tmp/docich 2>/dev/null || fail 'unknown owner は fail-closed'
-! grep -q 'python3 lib/direct_stream.py stop' workers/stream_noon_audit.sh lib/stream_owner_commands.sh || fail 'noon audit は旧 runner stop に依存しない'
-grep -q 'docich.stream_supervisor' workers/stream_noon_audit.sh || fail 'noon audit status は supervisor へ委譲'
+! grep -q 'python3 lib/direct_stream.py stop' tests/fixtures/docich/scripts/stream/stream_noon_audit.sh lib/stream_owner_commands.sh || fail 'noon audit は旧 runner stop に依存しない'
+grep -q 'docich.stream_supervisor' tests/fixtures/docich/scripts/stream/stream_noon_audit.sh || fail 'noon audit status は supervisor へ委譲'
 echo 'ok - stream_noon_audit owner contract'
