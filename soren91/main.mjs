@@ -2076,6 +2076,25 @@ async function gameLoop(page, calibration, gameNumber) {
           continue;
         }
         if (holdReason === 'unknown-current' && escapeFrameHealthy && !lossOverlay && escapeDue) {
+          if (!holdUsedThisTurn) {
+            // HOLD/swap changes the current piece without consuming it. Unlike a
+            // blind centre drop, it preserves the unknown piece and gives the
+            // recognizer a different current piece. It is not a drop: leave the
+            // escape stretch untouched so another full consecutive unknown
+            // streak must be observed before the bounded fallback below.
+            console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> hold swap`);
+            await latency.measure('input', () => executeHold(page, calibration, observation, HOLD_ESCAPE_X));
+            holdUsedThisTurn = true;
+            latency.holdSent();
+            loopOutcome = 'hold-sent';
+            consecutiveErrors = 0;
+            if (existsSync('tmp/stop')) {
+              if (pendingGameOver) await pendingGameOver;
+              console.log('[game] Stop requested after recognition hold swap, exiting');
+              return;
+            }
+            continue;
+          }
           console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
           await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation,
             { allowUnstableDropBoundary: true }));

@@ -37,14 +37,14 @@
 ## 認識保留の bounded escape (2026-10-15)
 
 - 背景: #654 の配備で投下間隔 mean 9.58→3.01秒（probe session `0de2df17`）になったが、`unknown-current` が続く停滞が残った。入力なし → 盤面が変わらない → 次の観測も同じ、という静止ループになる。保存証跡では12観測・約10秒、別の完了ラウンド `game_0007` は最後の投下から93秒後に終了した。初期説明の「本体全面がfieldと同色」は原本SHAを固定した再現で否定され、下記の境界線接続とHUDによる上端隠れを確認した。
-- 変更: `observation_guard.mjs` の `createHoldEscapePolicy()` が連続 `unknown-current` を数え、`main.mjs` の非MOVE分岐が上限付きの代替投下（既定 `x=0`）を行う。env:
+- 変更: `observation_guard.mjs` の `createHoldEscapePolicy()` が連続 `unknown-current` を数え、`main.mjs` の非MOVE分岐が上限付きescapeを行う。2026-12-29の改善では、そのピースでHOLD未使用なら最初のescapeは実HOLD/swapでcurrentを入れ替え、HOLD使用済みの場合だけ代替投下（既定 `x=0`）へ進む。env:
   - `SOREN91_HOLD_ESCAPE_FRAMES`（既定 6、0で無効、上限200）
   - `SOREN91_HOLD_ESCAPE_INTERVAL_MS`（既定 4000、上限60000）
   - `SOREN91_HOLD_ESCAPE_LIMIT`（既定 3、0で無効、上限100）
-- 前提: `unknown-current` は「校正と盤面は健全で、現在ピースだけが同定できない」を意味する。`observation_guard.mjs` の分類順を `uncalibrated` → `invalid-board` → `unknown-current` にし、壊れた校正・盤面がこのラベルへ丸められないようにした（`usable` / `frameValid` の意味は不変）。加えてループ側でも現フレームの `usableCalibration(...)` を要求する。現ピースが不明なため、escapeでは戦略関数を呼ばず固定位置へ投下する。
-- 実判定の投下（`noteDrop`）またはラウンド境界（`reset`）で連続数と残回数をリセットする。上限に達した後は従来どおり待機する。
+- 前提: `unknown-current` は「校正と盤面は健全で、現在ピースだけが同定できない」を意味する。`observation_guard.mjs` の分類順を `uncalibrated` → `invalid-board` → `unknown-current` にし、壊れた校正・盤面がこのラベルへ丸められないようにした（`usable` / `frameValid` の意味は不変）。加えてループ側でも現フレームの `usableCalibration(...)` を要求する。現ピースが不明なため、escapeでは戦略関数を呼ばない。HOLD/swapは未知ピースを盤面へ消費せずcurrentを変える唯一の入力で、使用済みの場合だけ固定位置へ投下する。
+- HOLD/swapは投下ではなくturnにも数えない。発火後の連続数は0へ戻るため、swap後も不明なら再度の6連続を待ち、そのescapeではHOLD使用済みなので固定位置へ投下する。実判定の投下（`noteDrop`）またはラウンド境界（`reset`）で連続数と残回数をリセットする。上限に達した後は従来どおり待機する。
 - 呼び出し側も全ての非MOVE観測をpolicyへ渡す。初回実装は短絡条件で `unknown-current` 以外を渡しておらず、途中の `board-moving` / `preview-changed` / 不正geometryをまたいで6回を累積していた。実ループ回帰で誤投下を再現し、別の理由や不正geometryで連続数が途切れるよう修正した。数値設定と1停滞あたりの上限は変更しない。
-- 観測性: telemetry schema は変えない。発動は「`reasonCounts['unknown-current']` が6以上・`holds=0` のまま1区間が閉じた dropProfile レコード」とプレイヤーログ `[game] Recognition hold escape: ...` で確認できる。
+- 観測性: telemetry schema は変えない。発動はプレイヤーログ `[game] Recognition hold escape: ... -> hold swap` / `-> fallback drop` で確認できる。dropProfile ではHOLDと後続dropが同じ送間隔レコードへ入ることがあるため、`holds` と `reasonCounts['unknown-current']` を併せて見る。
 
 ## 現ピースの境界接続とHUD上端隠れ（2026-10-15、docich #414）
 
