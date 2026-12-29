@@ -2032,8 +2032,14 @@ async function gameLoop(page, calibration, gameNumber) {
         // Feed every rejected observation to the policy. Short-circuiting on
         // unknown-current accumulated non-consecutive holds across settling
         // or invalid geometry, contrary to the bounded escape contract.
+        // An empty physical board cannot be a mid-game recognition stall:
+        // pieces land and join the board within seconds, so a persistent
+        // empty-board hold is the pre-spawn wait at round start (or a rare
+        // all-clear), where the blind click only misplaces the spawning
+        // piece. Once anything lands the escape can count again.
+        const emptyBoard = Array.isArray(boardState.pieces) && boardState.pieces.length === 0;
         const escapeDue = holdEscape.observe(holdEscapeObservationReason(holdReason, {
-          frameHealthy: escapeFrameHealthy, lossOverlay,
+          frameHealthy: escapeFrameHealthy, lossOverlay, emptyBoard,
         }), Date.now());
         if (lossOverlay && holdReason === 'unknown-current' && !lossOverlaySkipLogged) {
           console.log('[game] Round-over overlay detected; holding the fallback drop until the result screen');

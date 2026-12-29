@@ -349,7 +349,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
       detectRankingScreen: async () => null,
       analyzeScreenshot: async () => ({ state: shots <= blocked
         ? (typeof blockedState === 'function' ? blockedState(shots) : blockedState) : 'MOVE',
-        pieces, confidence: 1,
+        pieces: typeof pieces === 'function' ? pieces(shots) : pieces, confidence: 1,
         next: shots <= blocked && blockedNext ? { type: 1, confidence: 0.9 } : null,
         lossOverlay: shots <= blocked
           && (typeof blockedLossOverlay === 'function' ? blockedLossOverlay(shots) : Boolean(blockedLossOverlay)),
@@ -421,7 +421,7 @@ const stalledFrame = { width: 960, height: 540 };
 test('a persistent recognition hold gets one bounded fallback drop instead of holding forever', async () => {
   // Measured live on 2026-10-15: 12 consecutive unknown-current frames and 93s
   // until the round ended, because no input means the frame never changes.
-  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(s.drops, 1);
   assert.equal(s.holds, 0);
@@ -432,7 +432,7 @@ test('a persistent recognition hold gets one bounded fallback drop instead of ho
   assert.ok(s.logs.some(line => line.includes('detection=missing-current')));
 });
 test('bounded escape drops opt into unstable post-drop boundaries while ordinary drops do not', async () => {
-  const recognition = await simulateLoop({ blocked: 100, maxDrops: 1,
+  const recognition = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(recognition.dropOptions.length, 1);
   assert.equal(recognition.dropOptions[0]?.allowUnstableDropBoundary, true);
@@ -442,7 +442,7 @@ test('bounded escape drops opt into unstable post-drop boundaries while ordinary
   assert.equal(boardMoving.dropOptions.length, 1);
   assert.equal(boardMoving.dropOptions[0]?.allowUnstableDropBoundary, true);
 
-  const ordinary = await simulateLoop({ maxDrops: 1,
+  const ordinary = await simulateLoop({ maxDrops: 1, pieces: [{}],
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(ordinary.dropOptions.length, 1);
   assert.equal(ordinary.dropOptions[0], undefined);
@@ -453,7 +453,7 @@ test('the recognition-hold escape is bounded and kill-switchable', async () => {
     observation: stalledFrame, calibration: validCalibration(),
     env: { SOREN91_HOLD_ESCAPE_FRAMES: '0' } });
   assert.equal(disabled.drops, 0); // explicit kill switch stays fail-closed
-  const capped = await simulateLoop({ blocked: 100, maxDrops: 6,
+  const capped = await simulateLoop({ blocked: 100, maxDrops: 6, pieces: [{}],
     observation: stalledFrame, calibration: validCalibration(),
     env: { SOREN91_HOLD_ESCAPE_FRAMES: '2', SOREN91_HOLD_ESCAPE_INTERVAL_MS: '0',
       SOREN91_HOLD_ESCAPE_LIMIT: '3' } });
@@ -488,8 +488,30 @@ test('a round-over overlay withholds the real loop escape and logs it once', asy
   assert.equal(s.logs.filter(line => line.includes('Round-over overlay detected')).length, 1);
 });
 test('clearing the round-over overlay allows the bounded escape again', async () => {
-  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
     blockedLossOverlay: shot => shot <= 4,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.drops, 1);
+  assert.ok(s.logs.some(line => line.includes('Recognition hold escape')));
+});
+test('an empty board never counts toward the recognition-hold escape (pre-spawn phantom turn)', async () => {
+  // soviet_now#1068: game_0040 turn 0 — the round-start spawn lag left the
+  // physical board empty, six empty frames counted as a recognition hold and
+  // the blind x=0 drop misplaced the piece that was just spawning. A stalled
+  // mid-game board always has landed pieces on it, so the empty board must
+  // not count even when every other condition is met.
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.drops, 0);
+  assert.equal(s.logs.some(line => line.includes('Recognition hold escape')), false);
+  assert.ok(s.writes.some(v => v.reasonCounts['unknown-current'] > 1));
+});
+test('the escape counts again once any piece has landed on the board', async () => {
+  // The empty-board suppression only covers the pre-spawn wait: after the
+  // first piece lands it joins the physical board and a persistent hold is a
+  // real recognition stall again.
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+    pieces: shot => shot <= 3 ? [] : [{}],
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(s.drops, 1);
   assert.ok(s.logs.some(line => line.includes('Recognition hold escape')));
