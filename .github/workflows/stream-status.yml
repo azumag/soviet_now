@@ -24,6 +24,8 @@ on:
       - 'generate_soren_overlay.sh'
       - 'tests/test_event_overlay_renderer.py'
       - 'tests/test_escape_mechanisms.py'
+      - 'youtube_chat.sh'
+      - 'tests/test_youtube_comment_identity.py'
       - 'main_audio_route_watchdog.mjs'
       - 'generate_event_overlay.py'
       - 'viewer_chat_monitor.sh'
@@ -74,6 +76,8 @@ on:
       - 'generate_soren_overlay.sh'
       - 'tests/test_event_overlay_renderer.py'
       - 'tests/test_escape_mechanisms.py'
+      - 'youtube_chat.sh'
+      - 'tests/test_youtube_comment_identity.py'
       - 'main_audio_route_watchdog.mjs'
       - 'generate_event_overlay.py'
       - 'viewer_chat_monitor.sh'
@@ -117,7 +121,12 @@ jobs:
           path: _docich
           persist-credentials: false
           sparse-checkout: |
+            youtube_chat.sh
+            lib/curl_secure.sh
+            lib/comment_viewer_memory.py
             src/docich/comment
+      - name: Canonical YouTube sparse checkout contract
+        run: test -f _docich/youtube_chat.sh && test -f _docich/lib/curl_secure.sh && test -f _docich/lib/comment_viewer_memory.py && test -f _docich/src/docich/comment/viewer_memory.py
       - run: sudo apt-get update && sudo apt-get install --yes zsh
       - run: python3 -m unittest tests.test_stream_backend_status tests.test_direct_soak
       # status_dashboard.py はターミナル (show_status_g.sh) と配信オーバーレイ

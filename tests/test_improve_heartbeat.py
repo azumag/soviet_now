@@ -38,40 +38,11 @@ class HeartbeatLifecycle(unittest.TestCase):
                     pass
                 parent.wait(timeout=3)
 
-    def test_chat_ingest_heartbeats_exit_with_their_worker(self):
-        root = Path(__file__).resolve().parents[1]
-        for name in ('youtube_worker',):
-            with self.subTest(worker=name), tempfile.TemporaryDirectory() as directory:
-                source = (root / 'workers' / f'{name}.sh').read_text()
-                head, tail = source.split('WORKER_PID_HEARTBEAT_INTERVAL', 1)
-                block = head[head.rindex('\n(\n'):] + 'WORKER_PID_HEARTBEAT_INTERVAL' + tail.split('\n) &\n', 1)[0] + '\n) &\n'
-                path = Path(directory) / 'pid'
-                script = 'docich_poll_sleep() { sleep "$1"; }\n' + block + 'wait\n'
-                env = dict(os.environ, PID_FILE=str(path), WORKER_PID_HEARTBEAT_INTERVAL='0.05')
-                parent = subprocess.Popen(['bash', '-c', script], env=env, start_new_session=True)
-                try:
-                    deadline = time.monotonic() + 3
-                    while not (path.exists() and path.read_text().strip()) and time.monotonic() < deadline:
-                        time.sleep(.02)
-                    self.assertEqual(path.read_text().strip(), str(parent.pid))
-                    parent.kill()
-                    parent.wait(timeout=3)
-                    time.sleep(.5)
-                    after = path.stat().st_mtime_ns
-                    time.sleep(.5)
-                    self.assertEqual(path.stat().st_mtime_ns, after, 'orphan outlived its worker')
-                finally:
-                    try:
-                        os.killpg(parent.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    parent.wait(timeout=3)
-
     def test_polling_workers_defer_signal_handlers(self):
         # docich#8266: bash aborts when a trap runs $(...) inside `read -t`.
         root = Path(__file__).resolve().parents[1]
         names = [f'workers/{name}.sh' for name in (
-            'youtube_worker', 'prediction_worker', 'stream_noon_audit')]
+            'prediction_worker', 'stream_noon_audit')]
         for name in names + ['soviet_watchdog.sh']:
             with self.subTest(worker=name):
                 lines = (root / name).read_text().splitlines()
@@ -84,7 +55,7 @@ class HeartbeatLifecycle(unittest.TestCase):
     def test_workers_ignore_their_own_pid_in_the_pidfile(self):
         # The supervisor may record our PID before the single-instance check.
         root = Path(__file__).resolve().parents[1]
-        for name in ('youtube_worker', 'deadline_monitor'):
+        for name in ('deadline_monitor',):
             with self.subTest(worker=name):
                 lines = (root / 'workers' / f'{name}.sh').read_text().splitlines()
                 index = next(i for i, line in enumerate(lines) if 'already running (PID=$old_pid)' in line)

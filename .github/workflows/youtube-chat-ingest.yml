@@ -1,0 +1,54 @@
+name: YouTube chat ingest
+
+on:
+  pull_request:
+    paths:
+      - 'youtube_chat.sh'
+      - 'workers/youtube_worker.sh'
+      - 'tests/test_youtube_chat_delegation.sh'
+      - 'tests/test_youtube_worker_delegation.py'
+      - 'tests/test_youtube_comment_identity.py'
+      - '.github/workflows/youtube-chat-ingest.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'youtube_chat.sh'
+      - 'workers/youtube_worker.sh'
+      - 'tests/test_youtube_chat_delegation.sh'
+      - 'tests/test_youtube_worker_delegation.py'
+      - 'tests/test_youtube_comment_identity.py'
+      - '.github/workflows/youtube-chat-ingest.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      # Implementation ownership moved to docich (ADR 0006); test the shim
+      # against the real canonical helper instead of a copied implementation.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: azumag/docich
+          ref: main
+          path: _docich
+          persist-credentials: false
+          sparse-checkout: |
+            youtube_chat.sh
+            lib/curl_secure.sh
+            lib/comment_viewer_memory.py
+            src/docich/comment
+      - name: Canonical sparse checkout contract
+        run: test -f _docich/youtube_chat.sh && test -f _docich/lib/curl_secure.sh && test -f _docich/lib/comment_viewer_memory.py && test -f _docich/src/docich/comment/viewer_memory.py
+      - run: bash -n youtube_chat.sh workers/youtube_worker.sh tests/test_youtube_chat_delegation.sh
+      - run: bash tests/test_youtube_chat_delegation.sh
+      - run: python3 -m unittest -v tests.test_youtube_worker_delegation
+      - name: Canonical helper identity regressions
+        env:
+          DOCICH_ROOT: ${{ github.workspace }}/_docich
+        run: python3 -m unittest -v tests.test_youtube_comment_identity
