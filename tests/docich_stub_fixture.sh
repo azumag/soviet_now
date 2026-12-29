@@ -17,6 +17,12 @@ make_docich_stub_root() {
 	local root
 	root="$(mktemp -d)/docich"
 	local paths="
+lib/ai_generate.sh
+lib/ai_generate_policy.sh
+lib/ai_generation_queue_cli.sh
+lib/ai_prepass_budget.sh
+lib/ai_queue_observability.sh
+lib/chat_clip_queue.sh
 lib/closed_captions.sh
 lib/background_priority.sh
 lib/broadcast_yield.sh
