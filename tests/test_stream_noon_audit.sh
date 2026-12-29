@@ -125,8 +125,10 @@ launch_worker() {
 		if [ -n "$extra_env" ]; then
 			eval "export $extra_env"
 		fi
+		mkdir -p "$dir/runtime"
+		export SOREN_ROOT="$dir/runtime"
 		cd "$ROOT" || exit 1
-		bash workers/stream_noon_audit.sh >>"$dir/worker.log" 2>&1 &
+		bash "$ROOT/tests/fixtures/docich/scripts/stream/stream_noon_audit.sh" >>"$dir/worker.log" 2>&1 &
 		echo $! >"$dir/worker.pid"
 	)
 }
