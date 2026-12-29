@@ -317,9 +317,9 @@ const loopSource = extract('gameLoop', '/**\n * HOLD').replaceAll('import.meta.u
 async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDrops = 2, pieces = [],
   observation = null, diagnosticsEnabled = false, env = null, calibration: cal = calibration,
   blockedReason = 'unknown-current', blockedState = 'DROP', source = loopSource,
-  blockedLossOverlay = false, connectionErrorAt = null, blockedNext = false } = {}) {
+  blockedLossOverlay = false, connectionErrorAt = null, blockedNext = false, maxShots = null } = {}) {
   let now = 0, shots = 0, drops = 0, holds = 0, decisions = 0, recoveries = 0;
-  const dropTimes = [], dropOptions = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
+  const dropTimes = [], holdTimes = [], dropOptions = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
   const context = {
     join, HISTORY_DIR: 'history', SCREENSHOT_DIR: 'screens', SCREENSHOT_EXTENSION: 'png',
     DROP_COOLDOWN_MS: 1200, DROP_OBSERVATION_DELAY_MS: 800, POLL_INTERVAL_MS: 200, HOLD_ESCAPE_X: 0,
@@ -338,7 +338,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
     console: { log: message => logs.push(String(message)), error: message => logs.push(String(message)) },
     snapshotCurrentStrategyForGame: () => ({ strategyHash: 'fixed', snapshotPath: 'fixed.mjs' }),
     archiveLatestHistory: () => null,
-    existsSync: path => path === 'tmp/stop' && (drops >= maxDrops || shots > Math.max(12, maxDrops * 5)),
+    existsSync: path => path === 'tmp/stop' && (drops >= maxDrops || shots > Math.max(maxShots ?? 12, maxDrops * 5)),
     writeFileSync() {}, appendFileSync() {},
     loadCommentModule: async () => null,
     midgameCommentStatus,
@@ -358,13 +358,13 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
           ? (typeof blockedReason === 'function' ? blockedReason(shots) : blockedReason) : 'stable' } }),
     }),
     loadStrategy: async () => ({ decide: () => ({ x: 0, reason: 'test', hold: hold && decisions++ === 0 }) }),
-    executeHold: async () => { holds++; now += 300; },
+    executeHold: async () => { holds++; holdTimes.push(now); now += 300; },
     executeDrop: async (...args) => { now += 200; drops++; dropTimes.push(now); dropOptions.push(args[4]); },
     sleep: async ms => { now += ms; },
   };
   const loop = vm.runInNewContext(`(${source})`, context);
   await loop({}, cal, 1);
-  return { now, shots, drops, holds, recoveries, dropTimes, dropOptions, writes, comments, diagnosticCalls, logs };
+  return { now, shots, drops, holds, recoveries, dropTimes, holdTimes, dropOptions, writes, comments, diagnosticCalls, logs };
 }
 test('persistent unknown-current DROP frames probe and recover from a connection error', async () => {
   // The dialog leaves the analyzer reporting DROP with reason=unknown-current,
@@ -421,18 +421,34 @@ const stalledFrame = { width: 960, height: 540 };
 test('a persistent recognition hold gets one bounded fallback drop instead of holding forever', async () => {
   // Measured live on 2026-10-15: 12 consecutive unknown-current frames and 93s
   // until the round ended, because no input means the frame never changes.
-  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}], maxShots: 24,
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(s.drops, 1);
-  assert.equal(s.holds, 0);
+  assert.equal(s.holds, 1);
+  assert.ok(s.holdTimes[0] < s.dropTimes[0]);
+  assert.ok(s.logs.some(line => line.includes('-> hold swap')));
   assert.ok(s.writes.some(v => v.reasonCounts['unknown-current'] > 1));
   assert.ok(s.logs.some(line => line.includes('Recognition hold escape')));
   // The detector reason must survive into the live log so a stall can be
   // diagnosed without the rejected frame.
   assert.ok(s.logs.some(line => line.includes('detection=missing-current')));
 });
+test('a recognition escape after a hold was already used keeps the bounded fallback drop', async () => {
+  // First MOVE uses the ordinary strategy HOLD. The unknown-current escape for
+  // that same piece must not loop HOLD again; the fixed bounded drop remains
+  // the last resort.
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}], hold: true,
+    blockedState: shot => shot === 1 ? 'MOVE' : 'DROP',
+    blockedReason: shot => shot === 1 ? 'stable' : 'unknown-current',
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.holds, 1); // only the ordinary first MOVE hold
+  assert.equal(s.drops, 1);
+  assert.equal(s.logs.filter(line => line.includes('-> hold swap')).length, 0);
+  assert.ok(s.logs.some(line => line.includes('-> fallback drop x=0')));
+});
+
 test('bounded escape drops opt into unstable post-drop boundaries while ordinary drops do not', async () => {
-  const recognition = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
+  const recognition = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}], maxShots: 24,
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(recognition.dropOptions.length, 1);
   assert.equal(recognition.dropOptions[0]?.allowUnstableDropBoundary, true);
@@ -488,7 +504,7 @@ test('a round-over overlay withholds the real loop escape and logs it once', asy
   assert.equal(s.logs.filter(line => line.includes('Round-over overlay detected')).length, 1);
 });
 test('clearing the round-over overlay allows the bounded escape again', async () => {
-  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}],
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, pieces: [{}], maxShots: 24,
     blockedLossOverlay: shot => shot <= 4,
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(s.drops, 1);
@@ -510,7 +526,7 @@ test('the escape counts again once any piece has landed on the board', async () 
   // The empty-board suppression only covers the pre-spawn wait: after the
   // first piece lands it joins the physical board and a persistent hold is a
   // real recognition stall again.
-  const s = await simulateLoop({ blocked: 100, maxDrops: 1,
+  const s = await simulateLoop({ blocked: 100, maxDrops: 1, maxShots: 24,
     pieces: shot => shot <= 3 ? [] : [{}],
     observation: stalledFrame, calibration: validCalibration() });
   assert.equal(s.drops, 1);
