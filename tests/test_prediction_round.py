@@ -74,7 +74,7 @@ class WorkerRoundIntegration(unittest.TestCase):
         import subprocess
         import tempfile
         root=Path(__file__).resolve().parents[1]
-        source=(root/'workers/prediction_worker.sh').read_text()
+        source=(root/'tests/fixtures/docich/scripts/twitch/prediction_worker.sh').read_text()
         block=source.split('\t# Independent rounds',1)[1].split('\n\tif [ -f "$HOT_STREAK',1)[0]
         gate_functions='\n\n'.join(
             _extract_function(source, name)

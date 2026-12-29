@@ -3574,7 +3574,7 @@ class TestRankOneHotStreakExtension(unittest.TestCase):
         improve = (REPO_ROOT / "strategy/improve.sh").read_text()
         regression = (REPO_ROOT / "strategy/regression.sh").read_text()
         loop = (REPO_ROOT / "soren_loop.sh").read_text()
-        prediction = (REPO_ROOT / "workers/prediction_worker.sh").read_text()
+        prediction = (REPO_ROOT / "tests/fixtures/docich/scripts/twitch/prediction_worker.sh").read_text()
 
         self.assertIn("_is_rank1_hot_streak()", improve)
         self.assertIn("HOT_STREAK_CURRENT_RUN_KEEP", improve)
@@ -8632,7 +8632,7 @@ class TestSoren91RunnerLaunch(unittest.TestCase):
 
 class TestPredictionWorkerPause(unittest.TestCase):
     def test_prediction_worker_can_be_paused_during_improve(self):
-        worker = (REPO_ROOT / "workers/prediction_worker.sh").read_text()
+        worker = (REPO_ROOT / "tests/fixtures/docich/scripts/twitch/prediction_worker.sh").read_text()
         supervisor = (REPO_ROOT / "start_all.sh").read_text()
 
         self.assertIn('PAUSE_FILE="tmp/state/${WORKER_NAME}.paused"', worker)

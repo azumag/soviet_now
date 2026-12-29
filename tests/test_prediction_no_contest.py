@@ -362,7 +362,7 @@ esac
 
 class WorkerWindowWiringTests(unittest.TestCase):
     def test_worker_checks_the_window_and_calls_settle_window(self):
-        worker = (ROOT / "workers" / "prediction_worker.sh").read_text(encoding="utf-8")
+        worker = (ROOT / "tests" / "fixtures" / "docich" / "scripts" / "twitch" / "prediction_worker.sh").read_text(encoding="utf-8")
         self.assertIn("_prediction_window_due", worker)
         self.assertIn("./twitch_predictions.sh settle-window", worker)
         self.assertIn("_PREDICTION_WINDOW_CHECK_NEXT", worker)

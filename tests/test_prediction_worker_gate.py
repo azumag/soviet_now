@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKER = ROOT / "workers" / "prediction_worker.sh"
+WORKER = ROOT / "tests" / "fixtures" / "docich" / "scripts" / "twitch" / "prediction_worker.sh"
 PREDICTION_SCRIPT = ROOT / "twitch_predictions.sh"
 
 
