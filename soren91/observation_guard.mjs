@@ -250,10 +250,14 @@ export function createBoardMovingEscapePolicy(env = process.env) {
  * advance the bounded blind-drop stretch. The overlay is measured after the
  * round ended (the result screen is still pending); a fallback drop there
  * cannot help and only records a phantom turn (2026-11-27: 5 of 12 escapes
- * landed on such frames). Any other input resets the stretch.
+ * landed on such frames). An empty physical board means the first piece has
+ * not landed yet: there is nothing to aim at, the click only drops the
+ * spawning piece blindly (soviet_now#1068: game_0040 turn 0), and the stall
+ * resolves by itself once any piece lands and joins the physical board.
+ * Any other input resets the stretch.
  */
-export function holdEscapeObservationReason(reason, { frameHealthy = false, lossOverlay = false } = {}) {
-  return frameHealthy && !lossOverlay ? reason : 'uncalibrated';
+export function holdEscapeObservationReason(reason, { frameHealthy = false, lossOverlay = false, emptyBoard = false } = {}) {
+  return frameHealthy && !lossOverlay && !emptyBoard ? reason : 'uncalibrated';
 }
 
 export function markDropSent(calibration, now = Date.now(), { allowUnstable = false, dropX = null } = {}) {

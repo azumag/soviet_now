@@ -46,6 +46,8 @@ async function simulate({ remote = false, readyError = false } = {}) {
       events.push('reveal');
     },
     handleTitleScreen: async () => events.push('title'),
+    recordDirectOverlayRuntimeEvidence: () => events.push('overlay-evidence'),
+    DIRECT_OVERLAY_IMPLEMENTATION_SOURCE: 'docich',
     setNormalGameLifecycle: async (_browser, state) => events.push(`normal-${state}`),
     writeFileSync: () => events.push('ready-marker'), SOREN91_READY_FILE: '', Date,
   };
