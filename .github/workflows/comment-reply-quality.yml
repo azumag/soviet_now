@@ -167,8 +167,11 @@ jobs:
           path: _docich
           persist-credentials: false
           sparse-checkout: |
+            youtube_chat.sh
             lib
             src/docich
+      - name: Canonical YouTube sparse checkout contract
+        run: test -f _docich/youtube_chat.sh && test -f _docich/lib/curl_secure.sh && test -f _docich/lib/comment_viewer_memory.py && test -f _docich/src/docich/comment/viewer_memory.py
       - name: Test dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y gettext-base zsh
       - name: Intent, rendering, output validation, history and translation

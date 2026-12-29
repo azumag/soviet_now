@@ -25,8 +25,12 @@ MSG_KEEP = "LCC.EhwKGkNOMnNpZXU2bUpjREZYSEE1d01kajBZOUJC"
 
 def _env(chat_dir: Path, out: Path) -> dict[str, str]:
     env = os.environ.copy()
+    docich_root = env.get("YOUTUBE_TEST_DOCICH_ROOT") or env.get("DOCICH_ROOT") or "/home/ubuntu/docich"
+    if not (Path(docich_root) / "youtube_chat.sh").is_file():
+        raise unittest.SkipTest("canonical youtube_chat.sh is unavailable")
     env.update(
         {
+            "DOCICH_ROOT": docich_root,
             "YOUTUBE_CHAT_DIR": str(chat_dir),
             "YOUTUBE_CHAT_OUTFILE": str(out),
             "CHAT_INGEST_OVERLAY_NOTIFY": "0",
