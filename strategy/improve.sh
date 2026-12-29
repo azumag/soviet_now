@@ -1826,8 +1826,12 @@ PY
 				log "[IMPROVE] failed_no_apply: 戦略変更なし (phase=${prev_phase:-?}, progress=${prev_progress:-0}, detail=${prev_detail:-})"
 				if [ "${_retry_batch_retired:-0}" = "1" ]; then
 					enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず、同一データの再試行上限に達しました。新しい試合データを待って通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
-				else
+				elif [ -s "$IMPROVE_LOCK_FILE" ]; then
 					enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず終了しました。ロックを残してバックオフし、通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+				else
+					# stale/partial lock を故障として残さない経路でも、実態と異なる
+					# 「ロックを残す」アナウンスは障害調査を誤導する。
+					enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず終了しました。新しい試合データを待って通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
 				fi
 				# failed_no_apply タイムスタンプを記録 (連続再試行防止用)
 				date +%s > "$TMP_STATE_DIR/last_improve_failed_at"
