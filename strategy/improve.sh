@@ -1104,6 +1104,23 @@ print(count)
 PY
 }
 
+# no_apply retry の外側回数上限。1回の job 内部でも fresh retry/continuation を
+# 使うため、同一 batch の job 全体を無制限に繰り返すと課金と reviewed repo queue の
+# starvation だけが続く。既定2は「初回 + 1 retry」までで、以後は新しい試合証拠を待つ。
+_improve_no_apply_retry_max() {
+	local max="${IMPROVE_NO_APPLY_RETRY_MAX:-2}"
+	case "$max" in ''|*[!0-9]*) max=2 ;; esac
+	[ "$max" -ge 1 ] || max=1
+	printf '%s' "$max"
+}
+
+_improve_no_apply_retry_batch_retired() {
+	local count="${1:-0}" max
+	case "$count" in ''|*[!0-9]*) return 1 ;; esac
+	max=$(_improve_no_apply_retry_max)
+	[ "$count" -ge "$max" ]
+}
+
 # no_apply 系バックオフ（failed_no_apply 由来）は指数で伸ばさず上限を短く抑える。
 # rate limit 由来（3行目タグなし=旧形式 or 明示タグ）は従来どおり指数バックオフ。
 _improve_backoff_wait_sec() {
@@ -1779,15 +1796,25 @@ PY
 					_clear_improve_retry_batch
 				else
 					# failed_no_apply: 有効なlockだけを残す。空lockはmain loopを止めるだけなので作らない。
+					local _retry_batch_retired=0
 					if [ -s "$IMPROVE_LOCK_FILE" ]; then
 						touch "$IMPROVE_LOCK_FILE" 2>/dev/null || true
 						# バックオフを設定して即座にリトライしない (soren91 stop→start ループ防止)
-						local _backoff_count
+						local _backoff_count _retry_max
+						_retry_batch_retired=0
 						if ! _backoff_count=$(_schedule_improve_retry_backoff "$IMPROVE_LOCK_FILE" 2>/dev/null); then
 							_backoff_count=1
 							printf '%d\n%d\n' "$_backoff_count" "$(date +%s)" > "$TMP_STATE_DIR/rate_limit_backoff"
 						fi
-						log "[IMPROVE] ロックファイル保持 → daemon再試行待ち (backoff count=${_backoff_count})"
+						_retry_max=$(_improve_no_apply_retry_max)
+						if _improve_no_apply_retry_batch_retired "$_backoff_count"; then
+							log "[IMPROVE] failed_no_apply retry上限到達 (count=${_backoff_count}/${_retry_max}) → batch退役"
+							rm -f "$IMPROVE_LOCK_FILE" "$TMP_STATE_DIR/rate_limit_backoff" "$TMP_STATE_DIR/rate_limit_backoff_last_log" 2>/dev/null || true
+							_clear_improve_retry_batch
+							_retry_batch_retired=1
+						else
+							log "[IMPROVE] ロックファイル保持 → daemon再試行待ち (backoff count=${_backoff_count})"
+						fi
 					else
 						log "[IMPROVE] failed_no_apply: valid lock absent → retry lock/backoff cleared"
 						rm -f "$IMPROVE_LOCK_FILE" "$TMP_STATE_DIR/rate_limit_backoff" "$TMP_STATE_DIR/rate_limit_backoff_last_log" 2>/dev/null || true
@@ -1797,7 +1824,11 @@ PY
 				# ここまで来たときだけ「適用可能な戦略変更を出せなかった」と確定する。
 				# A/B 候補として回収できた場合は上の candidate_ready 分岐で成功扱いになる。
 				log "[IMPROVE] failed_no_apply: 戦略変更なし (phase=${prev_phase:-?}, progress=${prev_progress:-0}, detail=${prev_detail:-})"
-				enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず終了しました。ロックを残してバックオフし、通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+				if [ "${_retry_batch_retired:-0}" = "1" ]; then
+					enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず、同一データの再試行上限に達しました。新しい試合データを待って通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+				else
+					enqueue_audio_text "ソ連ゲーム。中華AI改善は適用可能な戦略変更を出せず終了しました。ロックを残してバックオフし、通常運転を続けます。" "improve_failed_no_apply" "${IMPROVE_AUDIO_SUMMARY_SPEAKER:-}" || true
+				fi
 				# failed_no_apply タイムスタンプを記録 (連続再試行防止用)
 				date +%s > "$TMP_STATE_DIR/last_improve_failed_at"
 			fi

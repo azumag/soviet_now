@@ -192,6 +192,16 @@ the queue does not start it again. A repo candidate removed from the slot before
 start is treated as cancelled (`candidate_lost`) rather than being reinserted
 forever.
 
+Fairness with improvement retries is explicit rather than first-writer-wins.
+While `tmp/state/improve_retry_batch.json` is present, repository queue
+preparation defers the next slot conversion so a `failed_no_apply` retry can
+consume its already-paid batch after the current A/B finishes. Without that
+yield, continuously registered experiments can keep the retry behind the next
+manifest forever. The reverse starvation is bounded by
+`IMPROVE_NO_APPLY_RETRY_MAX` (default 2 attempts for one batch); a retired batch
+clears its lock/snapshot and waits for fresh game evidence instead of blocking
+repository experiments indefinitely.
+
 ## 6. References
 
 - `strategy/ab_gate.sh` — existing improvement-candidate gate (A/B of new

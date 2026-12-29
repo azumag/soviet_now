@@ -37,6 +37,31 @@ _ab_gate_candidate_pending() {
 	[ -f "$AB_CANDIDATE_DIR/meta.json" ] && [ -f "$AB_CANDIDATE_DIR/strategy.py" ]
 }
 
+# failed_no_apply の retry batch を保持している間は、reviewed repo queue に
+# 次の candidate slot を先取りさせない。A/B 完了直後の post-game boundary は
+# 改善 daemon の poll より先に repo manifest を slot へ載せられるため、ここで
+# 譲らないと retry batch は連続する事前登録実験の後ろへ回り続ける
+# (docich#8837)。逆方向の starvation を防ぐ上限は improve.sh 側の
+# IMPROVE_NO_APPLY_RETRY_MAX が担う。snapshot は通常の初回 job でも作られるため、
+# 存在だけで判定すると soviet_now#1279 の wildcard 優先抑制を戻してしまう。
+# 実際に failed_no_apply backoff へ入った batch だけが retry_failure_count を持つので、
+# その正の回数だけを retry pending とみなす。
+_ab_repo_queue_defers_to_improve_retry() {
+	local batch="${IMPROVE_RETRY_BATCH_FILE:-${TMP_STATE_DIR:-tmp/state}/improve_retry_batch.json}"
+	[ -s "$batch" ] || return 1
+	python3 - "$batch" <<'PY' 2>/dev/null
+import json
+import sys
+
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    count = int(data.get("retry_failure_count", 0) or 0)
+except (OSError, ValueError, TypeError):
+    raise SystemExit(1)
+raise SystemExit(0 if count > 0 else 1)
+PY
+}
+
 # soviet_now#641 (修正契約 1/4): 未確定の予想ラウンド、または作成/確定の結果が
 # 未確認の予約が残る間は A/B 開始を延期する。state の中身は読まない —
 # legacy/不正/確定送信待ちも全て「remote 確定が確認できるまで」未確定として扱い、
@@ -102,7 +127,9 @@ _ab_gate_emit_candidate() {
 	# wrapper (_ab_repo_queue_prepare) は改善ジョブ実行中に defer するが、ここでは
 	# 改善作業は既に完了しており、defer すると wildcard が常にレースに勝って
 	# 登録実験が starvation する (実測: v771/v783 が wildcard に占有負け)。
-	if [ -f tools/ab_repo_queue.py ]; then
+	# ただし failed_no_apply retry の snapshot だけは docich#8837 の逆方向
+	# starvation を防ぐため、通常 wildcard より先に slot 消費を許す。
+	if [ -f tools/ab_repo_queue.py ] && ! _ab_repo_queue_defers_to_improve_retry; then
 		python3 tools/ab_repo_queue.py prepare \
 			--repo-root . \
 			--experiments-dir experiments \
@@ -801,6 +828,11 @@ _ab_repo_queue_prepare() {
 	# 改善ジョブ実行中に slot を占有すると、その候補 emit と衝突する。
 	# 開始直列化と同じ状態判定で先に defer し、残る narrow race は slot 占有 guard が止める。
 	if command -v _improve_spawn_state_blocks_start >/dev/null 2>&1 && _improve_spawn_state_blocks_start; then
+		return 0
+	fi
+	# retry batch は backoff 経過後の改善起動を待っている。ここで repo queue を
+	# 先に載せると、連続する事前登録実験の後ろで同じ batch が starvation する。
+	if _ab_repo_queue_defers_to_improve_retry; then
 		return 0
 	fi
 	local out rc

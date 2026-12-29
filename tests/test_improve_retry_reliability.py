@@ -346,6 +346,90 @@ PY
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_no_apply_outer_retry_batch_retires_at_configured_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bash(
+                r'''
+set -e
+source "$1/strategy/improve.sh"
+! _improve_no_apply_retry_batch_retired 1
+_improve_no_apply_retry_batch_retired 2
+IMPROVE_NO_APPLY_RETRY_MAX=1
+_improve_no_apply_retry_batch_retired 1
+IMPROVE_NO_APPLY_RETRY_MAX=3
+! _improve_no_apply_retry_batch_retired 2
+_improve_no_apply_retry_batch_retired 3
+IMPROVE_NO_APPLY_RETRY_MAX=bad
+! _improve_no_apply_retry_batch_retired 1
+_improve_no_apply_retry_batch_retired 2
+! _improve_no_apply_retry_batch_retired bad
+''',
+                str(REPO_ROOT),
+                tmp,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_no_apply_harvest_retires_batch_at_outer_retry_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_bash(
+                r'''
+set -e
+source "$1/strategy/improve.sh"
+test_root="$2"
+log() { printf '%s\n' "$*" >>"$test_root/events"; }
+soren91_harvest_hung_improve() { :; }
+_sync_improve_state_with_live_process() { :; }
+_strategy_decide_hash_or_md5() { printf '%s\n' 'same-hash'; }
+_ab_gate_candidate_ready_since() { return 1; }
+_improve_keep_main_game_running() { return 0; }
+_write_improve_state() { :; }
+enqueue_audio_text() { printf '%s\n' "$1" >>"$test_root/audio"; }
+
+run_harvest_case() {
+    local case_dir="$1" prior_count="$2"
+    mkdir -p "$case_dir/state"
+    TMP_STATE_DIR="$case_dir/state"
+    IMPROVE_LOCK_FILE="$case_dir/improve.lock"
+    IMPROVE_RETRY_BATCH_FILE="$case_dir/state/improve_retry_batch.json"
+    IMPROVE_STATE_FILE="$case_dir/state/improve_state.json"
+    STRATEGY_FILE="$case_dir/strategy.py"
+    ELOOP_LIB_DIR="$case_dir"
+    AB_STATE_FILE="$case_dir/state/ab_state.json"
+    MIN_GAMES_BEFORE_IMPROVE=48
+    IMPROVE_PID=0
+    printf '%s\n' 'def decide(board, piece, next_piece, hold_piece, can_hold): return {"x": 0, "y": 0, "rotation": 0, "use_hold": False, "reason": "fixture"}' >"$STRATEGY_FILE"
+    if [ "$prior_count" = 0 ]; then
+        printf '%s\n' '{"count":48,"hash":"same-hash","scores":"1 2 3"}' | tee "$IMPROVE_LOCK_FILE" >"$IMPROVE_RETRY_BATCH_FILE"
+    else
+        printf '%s\n' '{"count":48,"hash":"same-hash","scores":"1 2 3","retry_failure_count":1}' | tee "$IMPROVE_LOCK_FILE" >"$IMPROVE_RETRY_BATCH_FILE"
+    fi
+    _read_improve_state() { printf '%s\n' '{"status":"running","pid":99999999,"strategy_hash_before":"same-hash","phase":"implement","progress":90,"detail":"fixture"}'; }
+    check_and_harvest_improvement
+}
+
+# 初回失敗 (count 1) は従来どおり retry lock/backoff を保持する。
+run_harvest_case "$test_root/first" 0
+[ -s "$test_root/first/improve.lock" ]
+[ -s "$test_root/first/state/improve_retry_batch.json" ]
+[ -s "$test_root/first/state/rate_limit_backoff" ]
+grep -q 'daemon再試行待ち (backoff count=1)' "$test_root/events"
+grep -q 'ロックを残してバックオフし' "$test_root/audio"
+! grep -q '再試行上限' "$test_root/audio"
+rm -f "$test_root/events" "$test_root/audio"
+
+# 既に1回失敗した batch の2回目 (count 2) は退役し、repo queue を永久に塞がない。
+run_harvest_case "$test_root/second" 1
+[ ! -e "$test_root/second/improve.lock" ]
+[ ! -e "$test_root/second/state/improve_retry_batch.json" ]
+[ ! -e "$test_root/second/state/rate_limit_backoff" ]
+grep -q 'retry上限到達 (count=2/2)' "$test_root/events"
+grep -q '再試行上限に達しました' "$test_root/audio"
+''',
+                str(REPO_ROOT),
+                tmp,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_analyze_phase_uses_shorter_timeout_than_implementation(self):
         eloop = (REPO_ROOT / "eloop_improve.sh").read_text(encoding="utf-8")
         self.assertIn(

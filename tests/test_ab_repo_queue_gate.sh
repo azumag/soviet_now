@@ -91,6 +91,22 @@ _ab_gate_before_game
 [ ! -d tmp/state/ab_candidate ] && [ ! -f tmp/state/ab_state.json ] && ok || ng "repo scan must defer while improvement is running"
 _improve_spawn_state_blocks_start() { return 1; }
 
+# docich#8837: failed_no_apply retry batch を保持している間は、repo queue が
+# post-game boundary や improvement emit の直前に candidate slot を先取りしない。
+# このときだけ改善候補が slot を得て、retry が連続する事前登録実験の後ろへ回るのを防ぐ。
+printf '%s\n' '{"count":48,"hash":"same-hash"}' > tmp/state/improve_retry_batch.json
+! _ab_repo_queue_defers_to_improve_retry && ok || ng "fresh improvement snapshot must not defer repo queue"
+printf '%s\n' '{"count":48,"hash":"same-hash","retry_failure_count":1}' > tmp/state/improve_retry_batch.json
+_ab_repo_queue_defers_to_improve_retry && ok || ng "failed retry snapshot must defer repo queue"
+_ab_gate_before_game
+[ ! -d tmp/state/ab_candidate ] && [ ! -f tmp/state/ab_state.json ] && ok || ng "repo scan must defer while improvement retry batch is pending"
+mkdir -p harvest
+cp candidates/strategy_test_candidate.py harvest/strategy.py.staging
+_ab_gate_emit_candidate harvest "$A" >/dev/null 2>&1 && ok || ng "improvement retry candidate must emit while repo queue is deferred"
+[ -d tmp/state/ab_candidate ] && ok || ng "improvement retry candidate must occupy slot"
+[ -z "$(_ab_meta_get repo_experiment_id)" ] && ok || ng "retry candidate must not be replaced by repo candidate"
+rm -rf harvest tmp/state/ab_candidate tmp/state/improve_retry_batch.json tmp/state/ab_repo_queue.json
+
 # soviet_now#1279: slot が空でも eligible な repo manifest がある間は、改善 emit が
 # repo queue prepare を先に走らせ、reviewed 候補へ slot を譲る (wildcard starvation 防止)。
 mkdir -p harvest
