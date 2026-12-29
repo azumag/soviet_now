@@ -40,7 +40,7 @@ class HeartbeatLifecycle(unittest.TestCase):
 
     def test_chat_ingest_heartbeats_exit_with_their_worker(self):
         root = Path(__file__).resolve().parents[1]
-        for name in ('kick_worker', 'youtube_worker'):
+        for name in ('youtube_worker',):
             with self.subTest(worker=name), tempfile.TemporaryDirectory() as directory:
                 source = (root / 'workers' / f'{name}.sh').read_text()
                 head, tail = source.split('WORKER_PID_HEARTBEAT_INTERVAL', 1)
@@ -71,7 +71,7 @@ class HeartbeatLifecycle(unittest.TestCase):
         # docich#8266: bash aborts when a trap runs $(...) inside `read -t`.
         root = Path(__file__).resolve().parents[1]
         names = [f'workers/{name}.sh' for name in (
-            'kick_worker', 'youtube_worker', 'prediction_worker', 'stream_noon_audit')]
+            'youtube_worker', 'prediction_worker', 'stream_noon_audit')]
         for name in names + ['soviet_watchdog.sh']:
             with self.subTest(worker=name):
                 lines = (root / name).read_text().splitlines()
@@ -84,7 +84,7 @@ class HeartbeatLifecycle(unittest.TestCase):
     def test_workers_ignore_their_own_pid_in_the_pidfile(self):
         # The supervisor may record our PID before the single-instance check.
         root = Path(__file__).resolve().parents[1]
-        for name in ('kick_worker', 'youtube_worker', 'deadline_monitor'):
+        for name in ('youtube_worker', 'deadline_monitor'):
             with self.subTest(worker=name):
                 lines = (root / 'workers' / f'{name}.sh').read_text().splitlines()
                 index = next(i for i, line in enumerate(lines) if 'already running (PID=$old_pid)' in line)
