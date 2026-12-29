@@ -1,0 +1,75 @@
+{
+    "experiment": "v786_STAGING_AMPLIFIED_vs_root",
+    "hypothesis": "CLUSTER_SETUP (v692) の発火条件は board_has_pair (=盤上に同type 4枚以上) を要求するため、pair が稀で最も貴重な高 type (t7+) では構造的にほぼ発火しない。funnel 計測で t15 到達は 4.7%・t16 は 0/1322 で、高 tier の pair 形成が建国の唯一の前提条件。さらに staging 率の実測は 14.3% (非併合 drop の 85.7% は同型に隣接しない) と低く、連鎖の成因は staging 主導 (消費ピース age 中央値 7・72.7% が age>3) と分かっている。高 type では suppression を外し (低 type の endgame 無駄 clustering 抑制は維持)、窓を 1.0→1.6・ボーナスを 165.3→330 へ強化すれば、高 tier の pair 形成が増えて連鎖併合と t15 生産率が上がるはず。soviet_now#1073 の計測系列に基づく。",
+    "design_note": "B腕は candidates/strategy_v786_staging_amplified.py — v785 候補のコピーに CLUSTER_SETUP を3点変更。(1) 発火窓 horiz_dist < 1.0 → 1.6。(2) suppression `not board_has_pair` を低 type (next_type <= 6) 限定に — 高 type では 4枚要求が満たせず発火しない構造を修正、低 type の endgame 無駄 clustering 抑制 (本来の目的) は保持。(3) ボーナス 165.3 → 330.0。deadline-crossing 候補の除外 suppression は不変で、高さ安全性の構造は維持。効果は v784/v785 複合 (依存チェーンで順次開始、各実験が単独分を分離計測)。root strategy.py・helper/analyzer は不変。",
+    "evidence": {
+        "shadow": {
+            "n": 3000,
+            "rate": 0.058,
+            "changed": 174,
+            "dx_median": 0.75,
+            "dx_max": 6.0,
+            "next_type_distribution": "t7 12% / t8 10% / t9 8% / t10 9% / t11 4% vs t1-6 は 2-4% — 高 type 狙いの設計通り、低 type の挙動はほぼ不変",
+            "corpus": "2026-12-28 export の実戦 128-129 試合 replay (tools/replay_shadow.py --limit 3000、root=v785 候補との差分)"
+        },
+        "mechanism_observation": "deadline-crossing 除外の suppression (reactor_margin/top_y_after_drop) は編集していないため構造上維持される。replay で 3000 手を例外なく実行。変更は近接シフトが主 (|dx| 中央値 0.75)",
+        "motivation_measurement": "soviet_now#1073: staging 率 14.3% baseline・連鎖消費ピースの 72.7% が age>3 (staging 主導)・multi_merge >=12 で mean score 2554 vs <3 で ~950 (2.7倍の用量反応)"
+    },
+    "no_effect_prediction": "効果量の事前予測は載せない。k は検出したい最小効果から決める。",
+    "arms": {
+        "A": {
+            "role": "control",
+            "decide_hash": "6843501dee4d"
+        },
+        "B": {
+            "role": "candidate",
+            "decide_hash": "af9f89f9aa5c",
+            "candidate_file": "candidates/strategy_v786_staging_amplified.py"
+        }
+    },
+    "pattern": "ABBA",
+    "automation": {
+        "schema_version": 1,
+        "auto_start": true,
+        "depends_on": [
+            "v785_ROUTE_CONGESTION_vs_root"
+        ]
+    },
+    "power": {
+        "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+        "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+        "chosen_k": 110,
+        "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計 (v783 と同一)。埋没防止が併合供給へ効くならこの級、無効・有害なら harm/futility 停止が早期に終わらせる。"
+    },
+    "preregistration": {
+        "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+        "secondary": "turns, score, T14/T15 到達率, pieces_at_40, final_piece_count, end_area, area_relief_per_turn, multi_merge_turns, max_type, first_turn_t13/t14/t15, 110+ ターン到達率, deadline_crossed 終了理由の割合",
+        "guardrail": [
+            "score の block diff 90% CI 下限 > -300",
+            "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+        ],
+        "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770/v771/v772/v783 と同じ理由 (帰無でも採用を止めうる実測、issue #132 P0-1)。",
+        "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+        "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+        "final": "k=110 (各 220 試合)",
+        "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。shadow 上では safety override、masked change、last10/max_y>=2、merge_grade NO 以外への変化、wall_rotation_risk、landing/risk_top_y を監視する。",
+        "rule": {
+            "primary": "merges_per_turn",
+            "primary_kind": "block_diff",
+            "adopt_ci_lower_gt": 0.0,
+            "harm_min_blocks": 10,
+            "harm_ucb_lt": 0.0,
+            "harm_z": 2.3263,
+            "futility_cp_lt": 0.1,
+            "futility_min_blocks": 20,
+            "guardrail_t15_ratio": 0.0,
+            "final_blocks": 110,
+            "final_games_per_arm": 220,
+            "score_ci90_lower_gt": -300.0,
+            "merge_choice_rate_max_relative_drop": 0.1
+        }
+    },
+    "sha256": {
+        "candidates/strategy_v786_staging_amplified.py": "7f562caa8316aefc5ebde00508043f498e1e1c17c5f7333ebdbf9a4c928473a2"
+    }
+}
