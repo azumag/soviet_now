@@ -9,7 +9,10 @@ on:
       - 'kick_chat.sh'
       - 'show_status.sh'
       - 'lib/kick_daemon_state.py'
+      - 'workers/kick_worker.sh'
       - 'tests/test_kick_chat_daemon.mjs'
+      - 'tests/test_kick_chat_delegation.sh'
+      - 'tests/test_kick_worker_delegation.py'
       - 'tests/test_kick_daemon_state.py'
       - 'tests/fixtures/docich/lib/kick_daemon_state.py'
       - '.github/workflows/kick-chat-ingest.yml'
@@ -22,7 +25,10 @@ on:
       - 'kick_chat.sh'
       - 'show_status.sh'
       - 'lib/kick_daemon_state.py'
+      - 'workers/kick_worker.sh'
       - 'tests/test_kick_chat_daemon.mjs'
+      - 'tests/test_kick_chat_delegation.sh'
+      - 'tests/test_kick_worker_delegation.py'
       - 'tests/test_kick_daemon_state.py'
       - 'tests/fixtures/docich/lib/kick_daemon_state.py'
       - '.github/workflows/kick-chat-ingest.yml'
@@ -43,8 +49,8 @@ jobs:
           node-version-file: '.node-version'
           cache: 'npm'
           cache-dependency-path: package-lock.json
-      - name: Install zsh for show_status.sh coverage
-        run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: bash -n kick_chat.sh workers/kick_worker.sh tests/test_kick_chat_delegation.sh
+      - run: bash tests/test_kick_chat_delegation.sh
       - run: node --check kick_chat_daemon.mjs
       - run: node tests/test_kick_chat_daemon.mjs
-      - run: python3 -m unittest -v tests.test_kick_daemon_state
+      - run: python3 -m unittest -v tests.test_kick_daemon_state tests.test_kick_worker_delegation
