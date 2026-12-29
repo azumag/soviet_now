@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-30T01:46:51",
- "observed_epoch": 1798562811,
+ "observed_at": "2026-12-30T01:51:26",
+ "observed_epoch": 1798563086,
  "active": true,
  "aborted": false,
- "candidate_pending": true,
+ "candidate_pending": false,
  "a_hash": "6843501dee4d",
  "b_hash": "332655e8c0f9",
  "pattern": "ABBA",
