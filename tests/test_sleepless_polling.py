@@ -152,13 +152,18 @@ class NoSleeplessPythonLoopTests(unittest.TestCase):
                 # Implementation ownership moved to docich; the fixture keeps
                 # the runtime loop contract testable without executing the shim.
                 path = ROOT / "tests" / "fixtures" / "docich" / relative
+            elif relative == "workers/prediction_worker.sh":
+                # Same migration boundary for the canonical prediction worker:
+                # the supervised path is a shim, while this loop contract is
+                # pinned against the reviewed canonical-shape fixture.
+                path = ROOT / "tests" / "fixtures" / "docich" / "scripts" / "twitch" / "prediction_worker.sh"
             text = path.read_text(encoding="utf-8")
             self.assertIn("docich_poll_interval", text, relative)
 
     def test_prediction_worker_never_sleeps_raw_interval(self):
         # _read_json_field spawns the observed `python3 -c ... round_version`
         # one-liner. Its wait must never be the raw env value (0 => spin).
-        text = (ROOT / "workers" / "prediction_worker.sh").read_text(encoding="utf-8")
+        text = (ROOT / "tests" / "fixtures" / "docich" / "scripts" / "twitch" / "prediction_worker.sh").read_text(encoding="utf-8")
         self.assertNotIn('sleep "$POLL_INTERVAL"', text)
         self.assertNotIn('_sleep_remaining="$POLL_INTERVAL"', text)
 

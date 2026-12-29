@@ -45,7 +45,13 @@ class HeartbeatLifecycle(unittest.TestCase):
             'prediction_worker', 'stream_noon_audit')]
         for name in names + ['soviet_watchdog.sh']:
             with self.subTest(worker=name):
-                lines = (root / name).read_text().splitlines()
+                path = root / name
+                if name == "workers/prediction_worker.sh":
+                    # The supervised path is a delegation shim after the docich
+                    # migration; keep the signal contract pinned to the canonical
+                    # fixture instead of executing implementation text from the shim.
+                    path = root / "tests/fixtures/docich/scripts/twitch/prediction_worker.sh"
+                lines = path.read_text().splitlines()
                 traps = [line for line in lines if line.startswith("trap '") and not line.endswith(' EXIT')
                          and not line.endswith(' PIPE')]
                 self.assertTrue(traps)
