@@ -319,7 +319,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
   blockedReason = 'unknown-current', blockedState = 'DROP', source = loopSource,
   blockedLossOverlay = false, connectionErrorAt = null, blockedNext = false, maxShots = null } = {}) {
   let now = 0, shots = 0, drops = 0, holds = 0, decisions = 0, recoveries = 0;
-  const dropTimes = [], holdTimes = [], dropOptions = [], writes = [], comments = [], diagnosticCalls = [], logs = [];
+  const dropTimes = [], holdTimes = [], dropOptions = [], writes = [], comments = [], diagnosticCalls = [], logs = [], historyRows = [];
   const context = {
     join, HISTORY_DIR: 'history', SCREENSHOT_DIR: 'screens', SCREENSHOT_EXTENSION: 'png',
     DROP_COOLDOWN_MS: 1200, DROP_OBSERVATION_DELAY_MS: 800, POLL_INTERVAL_MS: 200, HOLD_ESCAPE_X: 0,
@@ -339,7 +339,14 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
     snapshotCurrentStrategyForGame: () => ({ strategyHash: 'fixed', snapshotPath: 'fixed.mjs' }),
     archiveLatestHistory: () => null,
     existsSync: path => path === 'tmp/stop' && (drops >= maxDrops || shots > Math.max(maxShots ?? 12, maxDrops * 5)),
-    writeFileSync() {}, appendFileSync() {},
+    writeFileSync() {},
+    appendFileSync: (path, line) => {
+      // The recognition-HOLD regression below needs the exact persisted turn
+      // rows, not just the fact that an append happened.  main.mjs only uses
+      // appendFileSync for history JSONL in this extracted loop, so parsing
+      // here also catches accidental non-JSON writes in the simulator.
+      historyRows.push({ path, row: JSON.parse(line) });
+    },
     loadCommentModule: async () => null,
     midgameCommentStatus,
     captureGameScreenshot: async () => { shots++; now += captureMs; return typeof observation === 'function' ? observation(shots) : observation; },
@@ -364,7 +371,7 @@ async function simulateLoop({ captureMs = 300, hold = false, blocked = 0, maxDro
   };
   const loop = vm.runInNewContext(`(${source})`, context);
   await loop({}, cal, 1);
-  return { now, shots, drops, holds, recoveries, dropTimes, holdTimes, dropOptions, writes, comments, diagnosticCalls, logs };
+  return { now, shots, drops, holds, recoveries, dropTimes, holdTimes, dropOptions, writes, comments, diagnosticCalls, logs, historyRows };
 }
 test('persistent unknown-current DROP frames probe and recover from a connection error', async () => {
   // The dialog leaves the analyzer reporting DROP with reason=unknown-current,
@@ -433,6 +440,27 @@ test('a persistent recognition hold gets one bounded fallback drop instead of ho
   // diagnosed without the rejected frame.
   assert.ok(s.logs.some(line => line.includes('detection=missing-current')));
 });
+test('recognition escape HOLD stays out of turn history but remains visible in dropProfile', async () => {
+  // Production game65 hit unknown-current after a real first drop.  In that
+  // shape the escape must not append a phantom turn: HOLD only changes the
+  // current piece.  It still has to remain analysable as holdInput in the
+  // completed drop interval, because the daily evidence review uses those
+  // fixed numeric fields to separate recognition recovery from real drops.
+  const s = await simulateLoop({ blocked: 100, maxDrops: 2, pieces: [{}], maxShots: 40,
+    blockedState: shot => shot === 1 ? 'MOVE' : 'DROP',
+    blockedReason: shot => shot === 1 ? 'stable' : 'unknown-current',
+    observation: stalledFrame, calibration: validCalibration() });
+  assert.equal(s.drops, 2);
+  assert.equal(s.holds, 1);
+  assert.deepEqual(s.historyRows.map(({ row }) => row.turn), [0, 1]);
+  assert.equal(s.historyRows.filter(({ row }) => row.decision.reason === 'recognition-hold-fallback').length, 1);
+  assert.equal(s.historyRows.filter(({ row }) => row.decision.hold === true).length, 0);
+  const profiles = s.writes.flatMap(value => value.dropProfile?.records ?? []);
+  assert.ok(profiles.some(record => record.fromTurn === 0 && record.toTurn === 1
+    && record.holds === 1 && record.stageMs.holdInput > 0
+    && record.reasonCounts['unknown-current'] > 0));
+});
+
 test('a recognition escape after a hold was already used keeps the bounded fallback drop', async () => {
   // First MOVE uses the ordinary strategy HOLD. The unknown-current escape for
   // that same piece must not loop HOLD again; the fixed bounded drop remains
