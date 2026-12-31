@@ -1,17 +1,19 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-31T11:14:27",
- "observed_epoch": 1798683267,
+ "observed_at": "2026-12-31T11:20:25",
+ "observed_epoch": 1798683625,
  "active": true,
  "aborted": false,
  "candidate_pending": false,
  "a_hash": "6843501dee4d",
  "b_hash": "c1ae2aeb9301",
+ "repo_experiment_id": "v784_RADIUS_SCALED_BURIAL_vs_root",
+ "repo_manifest_path": "experiments/v784_ab_20261229_1200.json",
  "pattern": "ABBA",
  "primary": "merges_per_turn",
  "started_at": "2026-12-31T09:32:32",
- "games_recorded": 15,
- "ledger_rows": 15,
+ "games_recorded": 16,
+ "ledger_rows": 16,
  "confirmation_phase": "selection",
  "confirmation_required": true,
  "confirmation_rule_version": 3,
@@ -23,5 +25,47 @@
  "direction_confirmed": false,
  "retroactive": null,
  "root_hash": "6843501dee4d",
- "root_matches_a": true
+ "root_matches_a": true,
+ "last_finished": {
+  "winner": "A",
+  "reason": "REJECT_INCONCLUSIVE k=37 mean=-45 harm_ucb=224 futility_ucb=103 class=loss endpoint=",
+  "finished_at": "2026-12-31T01:22:52",
+  "games": 148,
+  "a_hash": "6843501dee4d",
+  "b_hash": "b92c7ce20be7",
+  "primary": "score",
+  "pattern": "ABBA",
+  "started_at": "2026-12-30T09:31:52",
+  "verified_improvement": false,
+  "direction_confirmed": false,
+  "repo_experiment_id": null
+ },
+ "repo_queue": {
+  "experiments": {
+   "v771_CRITICAL_MERGE_PARITY_vs_root": {
+    "status": "completed",
+    "reason": "started",
+    "source": null,
+    "updated_at": 1797920445
+   },
+   "v772_NN_LANE_WALL_vs_root": {
+    "status": "completed",
+    "reason": "started",
+    "source": null,
+    "updated_at": 1797948075
+   },
+   "v783_REACHABLE_SURFACE_DIVERSITY_vs_root": {
+    "status": "completed",
+    "reason": "started",
+    "source": null,
+    "updated_at": 1798649982
+   },
+   "v784_RADIUS_SCALED_BURIAL_vs_root": {
+    "status": "started",
+    "reason": "started",
+    "source": null,
+    "updated_at": 1798677154
+   }
+  }
+ }
 }
