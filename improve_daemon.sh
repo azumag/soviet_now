@@ -64,13 +64,39 @@ _acquire_daemon_singleton() {
 	local attempts=0 max_attempts="${IMPROVE_DAEMON_LOCK_ACQUIRE_ATTEMPTS:-50}"
 	case "$max_attempts" in '' | *[!0-9]*) max_attempts=50 ;; esac
 	[ "$max_attempts" -ge 1 ] || max_attempts=1
+	# mkdir is atomic, but publishing the owner PID is a second write.  A
+	# contender can therefore observe a just-created lock directory before the
+	# winner has written ``pid``; deleting that apparently ownerless directory
+	# immediately recreates exactly the duplicate startup the lock is meant to
+	# prevent.  Treat only an old ownerless directory as stale, and wait for a
+	# fresh one long enough for the winner's PID publication to become visible.
+	local stale_grace="${IMPROVE_DAEMON_LOCK_STALE_GRACE_SEC:-5}"
+	case "$stale_grace" in '' | *[!0-9]*) stale_grace=5 ;; esac
 	while ! mkdir "$DAEMON_LOCK_DIR" 2>/dev/null; do
 		old_pid=$(cat "$DAEMON_LOCK_PID_FILE" 2>/dev/null || true)
 		if _pid_alive_local "$old_pid"; then
 			_improve_daemon_log "既存 daemon PID=${old_pid} が稼働中 → 重複起動を終了"
 			exit 0
 		fi
-		rm -rf "$DAEMON_LOCK_DIR" 2>/dev/null || true
+		if [ -n "$old_pid" ]; then
+			# A written but dead PID is stale immediately; only the missing-owner
+			# case needs the freshness grace above.
+			rm -rf "$DAEMON_LOCK_DIR" 2>/dev/null || true
+		else
+			local lock_mtime=0 now=0 lock_age=999999
+			# GNU stat treats BSD's ``-f %m`` as a file-system probe and can
+			# print partial success output before failing, so try the GNU form
+			# first and keep the BSD form as the macOS fallback.
+			lock_mtime=$(stat -c %Y "$DAEMON_LOCK_DIR" 2>/dev/null || stat -f %m "$DAEMON_LOCK_DIR" 2>/dev/null || printf '0')
+			case "$lock_mtime" in '' | *[!0-9]*) lock_mtime=0 ;; esac
+			now=$(date +%s)
+			if [ "$lock_mtime" -gt 0 ]; then
+				lock_age=$((now - lock_mtime))
+			fi
+			if [ "$lock_age" -ge "$stale_grace" ]; then
+				rm -rf "$DAEMON_LOCK_DIR" 2>/dev/null || true
+			fi
+		fi
 		attempts=$((attempts + 1))
 		if [ "$attempts" -ge "$max_attempts" ]; then
 			_improve_daemon_log "ERROR: lock を取得できません (${DAEMON_LOCK_DIR}, attempts=${attempts}) → 起動を中止" >&2
