@@ -1016,6 +1016,37 @@ PY
 		_ab_gate_release_prediction_boundary
 		return 0
 	fi
+	# repo候補は slot に存在するだけでは開始権がない。queue prepare 済みでも、
+	# 予想待ちの間に依存状態や root が変わり得るし、手動/残留 slot は prepare を
+	# 通っていない可能性がある。wildcard が登録候補と同じ decide hash へ収束した
+	# 場合も repo rule/dependency を bypass するため、開始直前に検証する。
+	# 予想待ちの間は開始できないので、この検査は予想解決後だけに行い、
+	# 試合ごとの manifest/hash 再走査を避ける。
+	if [ -f tools/ab_repo_queue.py ] && [ -f extract_decide_hash.py ]; then
+		local validation validation_rc validation_reason validation_valid
+		validation=$(python3 tools/ab_repo_queue.py validate-pending \
+			--repo-root . \
+			--experiments-dir experiments \
+			--state-file "$(_ab_repo_queue_state_file)" \
+			--candidate-dir "$AB_CANDIDATE_DIR" \
+			--history-file "$AB_HISTORY_FILE" \
+			--strategy-file "${STRATEGY_FILE:-strategy.py}" 2>/dev/null)
+		validation_rc=$?
+		validation_reason=$(printf '%s' "$validation" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason", "validation_failed"))' 2>/dev/null)
+		[ -n "$validation_reason" ] || validation_reason=validation_failed
+		if printf '%s' "$validation" | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("valid") is True else 1)' 2>/dev/null; then
+			validation_valid=1
+		else
+			validation_valid=0
+		fi
+		if [ "$validation_rc" -ne 0 ] || [ "$validation_valid" != 1 ]; then
+			log "[AB-REPO-QUEUE] pending候補の再検証失敗 ($validation_reason) → 開始せず破棄"
+			mkdir -p "$AB_HISTORY_DIR"
+			mv "$AB_CANDIDATE_DIR" "$AB_HISTORY_DIR/ab_candidate_ineligible_$(date +%Y%m%d_%H%M%S)" 2>/dev/null || rm -rf "$AB_CANDIDATE_DIR"
+			_ab_gate_release_prediction_boundary
+			return 0
+		fi
+	fi
 	local pattern
 	pattern=$(_ab_meta_get repo_pattern)
 	if [ -z "$pattern" ]; then

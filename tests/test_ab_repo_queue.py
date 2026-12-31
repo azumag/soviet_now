@@ -113,6 +113,17 @@ class RepoQueueTest(unittest.TestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         return json.loads(buf.getvalue())
 
+    def run_validate_pending(self) -> dict:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = QUEUE.validate_pending(self.args())
+        self.assertEqual(rc, 0, buf.getvalue())
+        return json.loads(buf.getvalue())
+
+    def write_pending_slot(self, manifest_path: Path) -> None:
+        info = QUEUE.validate_manifest(self.root, manifest_path, HASHER.compute_hash)
+        QUEUE.write_candidate(info, self.root / "tmp/state/ab_candidate")
+
     def test_prepares_opt_in_manifest_with_exact_identity(self) -> None:
         self.write_manifest("z_manual.json", "manual_experiment", auto=False)
         self.write_manifest("a_auto.json", "test_experiment")
@@ -167,6 +178,70 @@ class RepoQueueTest(unittest.TestCase):
         self.assertFalse(result["prepared"])
         self.assertIn("duplicate_experiment_id", {row["reason"] for row in result["deferred"]})
         self.assertFalse((self.root / "tmp/state/ab_candidate").exists())
+
+    def test_valid_pending_slot_is_adopted_only_after_revalidation(self) -> None:
+        manifest = self.write_manifest("a_auto.json")
+        self.write_pending_slot(manifest)
+        result = self.run_validate_pending()
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["reason"], "ok")
+        state = json.loads((self.root / "tmp/state/ab_repo_queue.json").read_text(encoding="utf-8"))
+        entry = state["experiments"]["test_experiment"]
+        self.assertEqual(entry["status"], "emitted")
+        self.assertEqual(entry["source"], "pending_slot")
+
+    def test_pending_slot_cannot_bypass_missing_dependency(self) -> None:
+        manifest = self.write_manifest("a_auto.json", depends_on=["missing_dependency"])
+        self.write_pending_slot(manifest)
+        result = self.run_validate_pending()
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["reason"], "dependency_waiting")
+        state = QUEUE.load_state(self.root / "tmp/state/ab_repo_queue.json")
+        self.assertNotIn("test_experiment", state["experiments"])
+        prepare_result = self.run_prepare()
+        self.assertFalse(prepare_result["prepared"])
+        state = QUEUE.load_state(self.root / "tmp/state/ab_repo_queue.json")
+        self.assertNotIn("test_experiment", state["experiments"])
+
+    def test_pending_slot_stale_base_is_rejected(self) -> None:
+        manifest = self.write_manifest("a_auto.json")
+        self.write_pending_slot(manifest)
+        source = (self.root / "strategy.py").read_text(encoding="utf-8")
+        (self.root / "strategy.py").write_text(source.replace("best_x = 0.0905", "best_x = 0.0907"), encoding="utf-8")
+        result = self.run_validate_pending()
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["reason"], "stale_base")
+
+    def test_pending_slot_strategy_bytes_must_match_reviewed_candidate(self) -> None:
+        manifest = self.write_manifest("a_auto.json")
+        self.write_pending_slot(manifest)
+        slot = self.root / "tmp/state/ab_candidate/strategy.py"
+        slot.write_text(slot.read_text(encoding="utf-8") + "\n# unreviewed slot mutation\n", encoding="utf-8")
+        result = self.run_validate_pending()
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["reason"], "candidate_slot_sha256_mismatch")
+
+    def write_wildcard_slot(self, cand_hash: str) -> None:
+        candidate_dir = self.root / "tmp/state/ab_candidate"
+        candidate_dir.mkdir(parents=True)
+        (candidate_dir / "strategy.py").write_text((self.root / "strategy.py").read_text(encoding="utf-8"), encoding="utf-8")
+        QUEUE.atomic_write_json(
+            candidate_dir / "meta.json",
+            {"base_hash": self.base_hash, "cand_hash": cand_hash},
+        )
+
+    def test_plain_wildcard_slot_remains_valid(self) -> None:
+        self.write_wildcard_slot("f" * 12)
+        result = self.run_validate_pending()
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["reason"], "wildcard")
+
+    def test_wildcard_slot_cannot_use_registered_candidate_hash(self) -> None:
+        self.write_manifest("a_auto.json")
+        self.write_wildcard_slot(self.cand_hash)
+        result = self.run_validate_pending()
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["reason"], "registered_candidate_hash")
 
     def test_corrupt_queue_state_is_fail_closed(self) -> None:
         self.write_manifest("a_auto.json")
