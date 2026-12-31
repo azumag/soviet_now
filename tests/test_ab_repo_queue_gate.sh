@@ -158,5 +158,61 @@ _ab_gate_after_game
 printf '%s' "$LOGS" | grep -q "repo_prereg_REJECT" && ok || ng "repo prereg reject must finish A"
 [ ! -f tmp/state/ab_state.json ] && ok || ng "repo prereg reject must retire ab_state"
 
+# 手動/残留 slot に repo metadata があっても、dependency を bypass して開始しない。
+# 実事故経路では、別候補への slot 置換と emitted 状態の candidate_lost 化が組み合わさり、
+# 依存先行実験を飛ばして後続 manifest が開始され得る。
+python3 - <<'PY'
+import hashlib
+import importlib.util, json
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ab_repo_queue", "tools/ab_repo_queue.py")
+queue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(queue)
+hash_spec = importlib.util.spec_from_file_location("extract_decide_hash", "extract_decide_hash.py")
+hasher = importlib.util.module_from_spec(hash_spec)
+hash_spec.loader.exec_module(hasher)
+manifest_path = Path("experiments/test.json")
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+# 先行実験と同じ decide hash だと already_in_history が先に立つため、
+# dependency bypass そのものを試す独立候補を作る。
+source = Path("strategy.py").read_text(encoding="utf-8")
+bypass_rel = "candidates/strategy_bypass_candidate.py"
+Path(bypass_rel).write_text(source.replace("best_x = 0.0905", "best_x = 0.0908"), encoding="utf-8")
+bypass_hash = hasher.compute_hash(bypass_rel)
+bypass_sha = hashlib.sha256(Path(bypass_rel).read_bytes()).hexdigest()
+manifest["experiment"] = "repo_queue_bypass_test"
+manifest["automation"]["depends_on"] = ["missing_dependency"]
+manifest["arms"]["B"]["decide_hash"] = bypass_hash
+manifest["arms"]["B"]["candidate_file"] = bypass_rel
+manifest["sha256"] = {bypass_rel: bypass_sha}
+manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+Path("tmp/bypass_hash").write_text(bypass_hash, encoding="utf-8")
+info = queue.validate_manifest(Path("."), manifest_path, hasher.compute_hash)
+queue.write_candidate(info, Path("tmp/state/ab_candidate"))
+PY
+_ab_gate_before_game
+[ ! -f tmp/state/ab_state.json ] && ok || ng "dependency-bypass slot must not start"
+[ ! -d tmp/state/ab_candidate ] && ok || ng "dependency-bypass slot must be discarded"
+printf '%s' "$LOGS" | grep -Fq 'pending候補の再検証失敗 (dependency_waiting)' && ok || ng "dependency rejection reason must be logged"
+python3 - <<'PY' || ng "untracked invalid slot must not poison future queue eligibility"
+import json
+state=json.load(open("tmp/state/ab_repo_queue.json"))
+assert "repo_queue_bypass_test" not in state["experiments"], state
+PY
+
+# repo metadata を持たない wildcard でも、登録候補と同じ decide hash なら
+# 事前登録 rule/dependency を回避する経路になるため開始しない。
+BYPASS_HASH=$(cat tmp/bypass_hash)
+mkdir -p tmp/state/ab_candidate
+cp candidates/strategy_bypass_candidate.py tmp/state/ab_candidate/strategy.py
+python3 - "$BYPASS_HASH" "$A" <<'PY'
+import json, sys
+json.dump({"base_hash": sys.argv[2], "cand_hash": sys.argv[1]}, open("tmp/state/ab_candidate/meta.json", "w"))
+PY
+_ab_gate_before_game
+[ ! -f tmp/state/ab_state.json ] && ok || ng "registered-hash wildcard must not start"
+[ ! -d tmp/state/ab_candidate ] && ok || ng "registered-hash wildcard must be discarded"
+printf '%s' "$LOGS" | grep -Fq 'pending候補の再検証失敗 (registered_candidate_hash)' && ok || ng "registered hash rejection reason must be logged"
+
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

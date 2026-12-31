@@ -309,26 +309,166 @@ def candidate_meta(candidate_dir: Path) -> dict[str, Any] | None:
     return meta if isinstance(meta, dict) else None
 
 
-def adopt_pending_meta(state: dict[str, Any], candidate_dir: Path) -> bool:
-    meta = candidate_meta(candidate_dir)
-    if meta is None:
-        return False
+def pending_meta_matches_manifest(meta: dict[str, Any], info: dict[str, Any]) -> bool:
+    """Return whether candidate-slot metadata pins exactly this reviewed manifest."""
+    return (
+        meta.get("base_hash") == info["base_hash"]
+        and meta.get("cand_hash") == info["cand_hash"]
+        and meta.get("repo_manifest") == info["manifest_path"].name
+        and meta.get("repo_manifest_path") == info["manifest_relpath"]
+        and meta.get("repo_manifest_sha256") == info["manifest_sha256"]
+        and meta.get("repo_candidate_file") == info["candidate_rel"]
+        and meta.get("repo_candidate_sha256") == info["candidate_sha256"]
+        and meta.get("repo_pattern") == info["pattern"]
+        and meta.get("repo_primary") == info["primary"]
+    )
+
+
+def validate_pending_candidate(
+    meta: dict[str, Any],
+    candidate_dir: Path,
+    manifests: dict[str, dict[str, Any]],
+    state: dict[str, Any],
+    history_pairs: set[tuple[str, str]],
+    compute_hash,
+    strategy_file: Path,
+    repo_root: Path,
+    *,
+    lint: bool = True,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Validate a pre-existing repo candidate before trusting or starting it.
+
+    The candidate slot is shared with wildcard improvement output, so the mere
+    presence of repo-looking metadata is not proof that this queue emitted the
+    bundle.  A manual, stale, or partially recovered slot must satisfy the same
+    manifest, base, history, terminal-state, and dependency invariants as a
+    freshly prepared candidate; otherwise ``ab_gate`` must not start it.
+    """
     experiment = meta.get("repo_experiment_id")
     if not isinstance(experiment, str) or not EXPERIMENT_ID_RE.fullmatch(experiment):
-        return False
-    entry = state["experiments"].setdefault(experiment, {})
-    if entry.get("status"):
-        return False
-    entry.update(
-        {
-            "status": "emitted",
-            "manifest": meta.get("repo_manifest"),
-            "manifest_sha256": meta.get("repo_manifest_sha256"),
-            "candidate_sha256": meta.get("repo_candidate_sha256"),
-            "updated_at": int(time.time()),
-        }
+        # wildcard slot は通常どおり扱うが、その decide hash が auto-start
+        # manifest の候補と一致する場合は見かけ上の wildcard として依存順序や
+        # 事前登録 rule を bypass できないようにする。hash は decide 関数だけの
+        # 同一性なので、reviewed file と同 content でも wildcard bundle を
+        # repo 実験へ昇格はせず、開始そのものを fail-closed で止める。
+        if experiment in (None, ""):
+            cand_hash = meta.get("cand_hash")
+            if any(info["cand_hash"] == cand_hash for info in manifests.values()):
+                return "registered_candidate_hash", None
+            return "not_repo_candidate", None
+        return "invalid_experiment_id", None
+    info = manifests.get(experiment)
+    if info is None:
+        return "manifest_unavailable", None
+    if not pending_meta_matches_manifest(meta, info):
+        return "candidate_metadata_mismatch", None
+    slot_candidate = candidate_dir / "strategy.py"
+    try:
+        if (
+            candidate_dir.is_symlink()
+            or (candidate_dir / "meta.json").is_symlink()
+            or slot_candidate.is_symlink()
+            or not slot_candidate.is_file()
+        ):
+            return "candidate_slot_unavailable", None
+    except OSError:
+        return "candidate_slot_unavailable", None
+    # metadata だけでなく、実際に開始される slot 内 strategy.py が reviewed
+    # bytes と一致することを検証する。ab_gate は meta の cand_hash を信じて
+    # state を作るため、この検査が無いと slot 差し替えで未審査 content を
+    # repo 事前登録実験として実行できてしまう。
+    if sha256_file(slot_candidate) != info["candidate_sha256"]:
+        return "candidate_slot_sha256_mismatch", None
+    if compute_hash(slot_candidate) != info["cand_hash"]:
+        return "candidate_slot_decide_hash_mismatch", None
+    if (candidate_dir / "strategy_helpers").exists():
+        return "unexpected_helper_bundle", None
+    if compute_hash(strategy_file) != info["base_hash"]:
+        return "stale_base", None
+    if history_has_experiment(history_pairs, info):
+        return "already_in_history", None
+    entry = state["experiments"].get(experiment)
+    status = entry.get("status") if isinstance(entry, dict) else None
+    if status in {"started", "failed", "completed"}:
+        return "terminal_status", None
+    if status == "emitted" and (
+        entry.get("manifest_sha256") != info["manifest_sha256"]
+        or entry.get("candidate_sha256") != info["candidate_sha256"]
+    ):
+        return "state_conflict", None
+    missing = [
+        dep
+        for dep in info["depends_on"]
+        if not dependency_satisfied(dep, manifests, state, history_pairs)
+    ]
+    if missing:
+        return "dependency_waiting", None
+    if lint:
+        try:
+            lint_candidate(repo_root, strategy_file, info["candidate_path"])
+        except QueueError as exc:
+            return str(exc), None
+    return None, info
+
+
+def reconcile_pending_meta(
+    state: dict[str, Any],
+    candidate_dir: Path,
+    manifests: dict[str, dict[str, Any]],
+    history_pairs: set[tuple[str, str]],
+    compute_hash,
+    strategy_file: Path,
+    repo_root: Path,
+    *,
+    lint: bool = True,
+) -> tuple[bool, str | None, bool]:
+    """Reconcile a pre-existing slot with queue state without bypassing rules.
+
+    Returns ``(valid, reason, changed)``.  Valid untracked candidates are
+    adopted as ``emitted`` only after the same checks as a fresh prepare.  A
+    tracked emitted candidate that no longer satisfies those checks is terminal
+    immediately; leaving it eligible would let a corrupted or substituted slot
+    restart later.  Untracked invalid candidates are not poisoned in state,
+    because the queue can legitimately emit the reviewed manifest later.
+    """
+    meta = candidate_meta(candidate_dir)
+    if meta is None:
+        return False, "not_repo_candidate", False
+    error, info = validate_pending_candidate(
+        meta,
+        candidate_dir,
+        manifests,
+        state,
+        history_pairs,
+        compute_hash,
+        strategy_file,
+        repo_root,
+        lint=lint,
     )
-    return True
+    experiment = meta.get("repo_experiment_id")
+    if not isinstance(experiment, str):
+        return False, error or "invalid_experiment_id", False
+    entry = state["experiments"].get(experiment)
+    tracked_emitted = isinstance(entry, dict) and entry.get("status") == "emitted"
+    if error is not None:
+        if tracked_emitted:
+            entry["status"] = "failed"
+            entry["reason"] = error
+            entry["updated_at"] = int(time.time())
+            return False, error, True
+        return False, error, False
+    assert info is not None
+    if not isinstance(entry, dict) or not entry.get("status"):
+        state["experiments"][experiment] = {
+            "status": "emitted",
+            "manifest": info["manifest_path"].name,
+            "manifest_sha256": info["manifest_sha256"],
+            "candidate_sha256": info["candidate_sha256"],
+            "updated_at": int(time.time()),
+            "source": "pending_slot",
+        }
+        return True, None, True
+    return True, None, False
 
 
 def dependency_satisfied(
@@ -420,10 +560,23 @@ def prepare(args: argparse.Namespace) -> int:
     strategy_file = Path(args.strategy_file)
 
     state = load_state(state_file)
-    changed = adopt_pending_meta(state, candidate_dir)
     compute_hash = load_decide_hasher(repo_root)
     manifests, invalid = scan_manifests(repo_root, experiments_dir, compute_hash)
     history_pairs = read_history_hashes(history_file)
+    # Recovery of a pre-existing slot is deliberately after manifest/history
+    # loading: metadata alone is not authority to enter the queue.  lint is
+    # deferred to the start boundary here because prepare runs often while a
+    # candidate merely waits for prediction resolution.
+    _pending_valid, _pending_reason, changed = reconcile_pending_meta(
+        state,
+        candidate_dir,
+        manifests,
+        history_pairs,
+        compute_hash,
+        strategy_file,
+        repo_root,
+        lint=False,
+    )
 
     pending_repo_experiment = None
     pending_meta = candidate_meta(candidate_dir)
@@ -520,6 +673,45 @@ def prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def validate_pending(args: argparse.Namespace) -> int:
+    repo_root = Path(args.repo_root)
+    state_file = Path(args.state_file)
+    candidate_dir = Path(args.candidate_dir)
+    experiments_dir = Path(args.experiments_dir)
+    history_file = Path(args.history_file)
+    strategy_file = Path(args.strategy_file)
+
+    state = load_state(state_file)
+    compute_hash = load_decide_hasher(repo_root)
+    manifests, _invalid = scan_manifests(repo_root, experiments_dir, compute_hash)
+    history_pairs = read_history_hashes(history_file)
+    valid, reason, changed = reconcile_pending_meta(
+        state,
+        candidate_dir,
+        manifests,
+        history_pairs,
+        compute_hash,
+        strategy_file,
+        repo_root,
+        lint=True,
+    )
+    if changed:
+        save_state(state_file, state)
+    if reason == "not_repo_candidate":
+        # wildcard は repo queue の管理外だが、registered hash との衝突だけは
+        # validate_pending_candidate が上で拒否済みなので gate 側では有効扱いにする。
+        valid = True
+        reason = "wildcard"
+    print(
+        json.dumps(
+            {"valid": valid, "reason": reason or "ok"},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def mark_from_meta(args: argparse.Namespace) -> int:
     state_file = Path(args.state_file)
     meta = read_strict_json(Path(args.meta_file))
@@ -560,6 +752,15 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--history-file", default="tmp/history/ab_history.jsonl")
     prep.add_argument("--strategy-file", default="strategy.py")
     prep.set_defaults(func=prepare)
+
+    pending = sub.add_parser("validate-pending")
+    pending.add_argument("--repo-root", default=".")
+    pending.add_argument("--experiments-dir", default="experiments")
+    pending.add_argument("--state-file", default="tmp/state/ab_repo_queue.json")
+    pending.add_argument("--candidate-dir", default="tmp/state/ab_candidate")
+    pending.add_argument("--history-file", default="tmp/history/ab_history.jsonl")
+    pending.add_argument("--strategy-file", default="strategy.py")
+    pending.set_defaults(func=validate_pending)
 
     mark = sub.add_parser("mark-from-meta")
     mark.add_argument("--state-file", default="tmp/state/ab_repo_queue.json")
