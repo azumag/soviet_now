@@ -34,6 +34,9 @@ AB_STATUS_PUBLISH_STATE_FILE="${AB_STATUS_PUBLISH_STATE_FILE:-${TMP_STATE_DIR:-t
 AB_STATUS_BRANCH="${AB_STATUS_BRANCH:-runtime/ab-state}"
 AB_STATUS_REPO_FILE="ab_status.json"
 
+#   加えて tmp/state/ab_repo_queue.json の experiment status を読み取り専用で投影し、
+#   dependency 判定や candidate_lost などのキュー異常を repo 側から観測可能にする。
+
 # stdout は _ab_status_push の戻り値 (commit sha) として capture されるため、
 # ここの出力は必ず stderr へ送る。
 _ab_status_log() {
@@ -44,7 +47,7 @@ _ab_status_log() {
 _ab_status_build() {
 	local out_file="${1:-$AB_STATUS_FILE}"
 	mkdir -p "$(dirname "$out_file")" 2>/dev/null || return 1
-	python3 - "$out_file" "$AB_STATE_FILE" "$AB_ABORT_FILE" "$AB_CANDIDATE_DIR" "${STRATEGY_FILE:-strategy.py}" "${AB_HISTORY_FILE:-tmp/history/ab_history.jsonl}" <<'PY' || return 1
+	python3 - "$out_file" "$AB_STATE_FILE" "$AB_ABORT_FILE" "$AB_CANDIDATE_DIR" "${STRATEGY_FILE:-strategy.py}" "${AB_HISTORY_FILE:-tmp/history/ab_history.jsonl}" "${AB_REPO_QUEUE_STATE_FILE:-${TMP_STATE_DIR:-tmp/state}/ab_repo_queue.json}" <<'PY' || return 1
 import hashlib
 import json
 import os
@@ -54,6 +57,7 @@ import time
 
 out_file, state_file, abort_file, cand_dir, strategy_file = sys.argv[1:6]
 history_file = sys.argv[6] if len(sys.argv) > 6 else ""
+queue_file = sys.argv[7] if len(sys.argv) > 7 else ""
 
 def _hash(path):
     try:
@@ -143,6 +147,31 @@ except Exception:
     last_finished = None
 if last_finished is not None:
     status["last_finished"] = last_finished
+# repo 事前登録キューの状態を読み取り専用で投影する。v784 が v783 未完了の
+# まま emitted されたような dependency 判定の異常を repo 側から切り分けられる
+# ようにするための観測フィールドで、キュー状態には一切書き込まない。
+# state が無い/壊れている場合はフィールドごと省略する (best-effort)。
+queue_proj = None
+try:
+    qs = json.load(open(queue_file, encoding="utf-8"))
+    exps = qs.get("experiments")
+    if isinstance(exps, dict):
+        queue_proj = {
+            "experiments": {
+                k: {
+                    "status": (v or {}).get("status") or None,
+                    "reason": str((v or {}).get("reason") or "")[:200] or None,
+                    "source": (v or {}).get("source") or None,
+                    "updated_at": (v or {}).get("updated_at") or None,
+                }
+                for k, v in sorted(exps.items())
+                if isinstance(v, dict)
+            }
+        }
+except Exception:
+    queue_proj = None
+if queue_proj is not None:
+    status["repo_queue"] = queue_proj
 tmp = out_file + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(status, fh, ensure_ascii=False, indent=1)
