@@ -232,6 +232,85 @@ _acquire_daemon_singleton
         self.assertLess(elapsed, 10.0)
         self.assertLess(cpu, 1.0)
 
+    def _improve_daemon_lock_script(self, td, extra):
+        source = (ROOT / "improve_daemon.sh").read_text(encoding="utf-8")
+        start = source.index("_acquire_daemon_singleton() {")
+        end = source.index("\n}\n", start) + 3
+        function = source[start:end]
+        return f"""
+set -u
+_improve_daemon_log() {{ :; }}
+_pid_alive_local() {{ kill -0 "${{1:-}}" 2>/dev/null; }}
+IMPROVE_DAEMON_PID_FILE="{td}/daemon.pid"
+DAEMON_LOCK_DIR="{td}/improve_daemon.lockdir"
+DAEMON_LOCK_PID_FILE="$DAEMON_LOCK_DIR/pid"
+IMPROVE_DAEMON_LOCK_ACQUIRE_ATTEMPTS=30
+IMPROVE_DAEMON_LOCK_STALE_GRACE_SEC=2
+{function}
+{extra}
+"""
+
+    def test_improve_daemon_lock_waits_for_fresh_owner_publication(self):
+        # A concurrent starter can mkdir the singleton lock and then be
+        # preempted before writing pid.  The contender must not treat that
+        # fresh ownerless directory as stale and delete it underneath the
+        # winner; doing so lets both startup paths continue as daemons.
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "improve_daemon.lockdir"
+            lock.mkdir()
+            acquired = Path(td) / "acquired"
+            owner = subprocess.Popen(["/bin/sleep", "5"])
+            try:
+                script = self._improve_daemon_lock_script(
+                    td,
+                    f"""
+if _acquire_daemon_singleton; then
+  echo acquired >"{acquired}"
+fi
+""",
+                )
+                contender = subprocess.Popen(
+                    [BASH, "-c", script], cwd=td,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                time.sleep(0.35)
+                (lock / "pid").write_text(f"{owner.pid}\n", encoding="utf-8")
+                _out, err = contender.communicate(timeout=10)
+            finally:
+                owner.kill()
+                owner.wait(timeout=5)
+                if contender.poll() is None:
+                    contender.kill()
+                    contender.wait(timeout=5)
+
+            self.assertEqual(contender.returncode, 0, err)
+            self.assertFalse(acquired.exists(), "fresh ownerless lock was stolen before pid publication")
+
+    def test_improve_daemon_lock_reclaims_old_ownerless_lock(self):
+        # Crash between mkdir and pid publication must not wedge future starts.
+        # Once the ownerless lock is older than the publication grace it is
+        # stale evidence and may be reclaimed normally.
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "improve_daemon.lockdir"
+            lock.mkdir()
+            old = time.time() - 10
+            os.utime(lock, (old, old))
+            acquired = Path(td) / "acquired"
+            script = self._improve_daemon_lock_script(
+                td,
+                f"""
+if _acquire_daemon_singleton; then
+  echo acquired >"{acquired}"
+fi
+""",
+            )
+            result = subprocess.run(
+                [BASH, "-c", script], cwd=td, capture_output=True, text=True, timeout=10
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(acquired.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
