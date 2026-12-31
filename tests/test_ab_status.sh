@@ -117,6 +117,16 @@ assert "FUTILITY_STOP" in lf["reason"], lf
 assert lf["finished_at"]=="2026-12-31T01:22:55", lf
 assert lf["b_hash"]=="bbbb2222", lf
 PY
+# 5b2) recent_finishes に直近5件が新しい順で投影される。
+python3 - <<'PY' && ok || ng "recent_finishes projection"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+rf=d.get("recent_finishes")
+assert rf is not None and len(rf)>=1, d
+assert rf[0]["winner"]=="A", rf
+assert rf[0]["finished_at"]=="2026-12-31T01:22:55", rf
+PY
+
 # 5c) history が無い/壊れている場合は last_finished を出さず build も落ちない。
 rm -f tmp/history/ab_history.jsonl
 _ab_status_build tmp/state/ab_status.json >/dev/null
