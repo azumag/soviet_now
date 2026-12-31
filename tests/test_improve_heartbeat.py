@@ -22,6 +22,11 @@ class HeartbeatLifecycle(unittest.TestCase):
                     time.sleep(.02)
                 self.assertTrue(path.exists())
                 self.assertEqual(path.read_text().strip(), str(parent.pid))
+                children = subprocess.check_output(['pgrep', '-P', str(parent.pid)], text=True).split()
+                self.assertTrue(children, 'heartbeat helper did not start')
+                cmdline = Path(f'/proc/{children[0]}/cmdline').read_bytes().replace(b'\0', b' ').decode()
+                self.assertIn('improve-daemon-pid-heartbeat', cmdline)
+                self.assertNotIn('improve_daemon.sh', cmdline)
                 before = path.stat().st_mtime_ns
                 time.sleep(.15)
                 self.assertGreater(path.stat().st_mtime_ns, before)

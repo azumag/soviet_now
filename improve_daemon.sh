@@ -159,14 +159,17 @@ _improve_daemon_log "起動 (poll=${POLL_INTERVAL}s)"
 echo $$ > "$IMPROVE_DAEMON_PID_FILE"
 
 _start_pid_heartbeat() {
-	(
-		# $$ remains the daemon parent PID in this subshell. Stop after parent death
-		# so the supervisor cannot adopt an orphan that publishes a stale PID.
-		while kill -0 "$$" 2>/dev/null; do
-			echo $$ > "$IMPROVE_DAEMON_PID_FILE" 2>/dev/null || true
-			sleep "${WORKER_PID_HEARTBEAT_INTERVAL:-5}"
+	# A plain Bash subshell inherits ``/bin/bash ./improve_daemon.sh`` as its
+	# command line.  While orphaned for a few seconds after daemon shutdown it
+	# then looks like a second worker to pgrep-based supervision and duplicate
+	# detection.  Exec a distinct helper command instead, and pass the daemon
+	# PID explicitly because $$ inside that helper would be the helper itself.
+	/bin/bash -c '
+		while kill -0 "$1" 2>/dev/null; do
+			printf "%s\n" "$1" >"$2" 2>/dev/null || true
+			sleep "$3"
 		done
-	) &
+	' improve-daemon-pid-heartbeat "$$" "$IMPROVE_DAEMON_PID_FILE" "${WORKER_PID_HEARTBEAT_INTERVAL:-5}" &
 	_HEARTBEAT_PID=$!
 }
 

@@ -391,6 +391,154 @@ except Exception:
 	return 0
 }
 
+_pid_process_running() {
+	local pid="${1:-}" stat_text="" state=""
+	case "$pid" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	kill -0 "$pid" 2>/dev/null || return 1
+	# A zombie still accepts kill -0 even though its singleton lock and stdio are
+	# already gone. Treating it as live would make the supervisor wait forever;
+	# /proc is the exact Linux source, with ps as the portable fallback.
+	if [ -r "/proc/$pid/stat" ]; then
+		stat_text=$(cat "/proc/$pid/stat" 2>/dev/null || true)
+		state="${stat_text##*) }"
+		state="${state%% *}"
+	else
+		state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+	fi
+	case "$state" in
+	Z|Z*|X|X*) return 1 ;;
+	esac
+	return 0
+}
+
+_pid_start_token() {
+	local pid="${1:-}" stat_text="" rest=""
+	case "$pid" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	if [ -r "/proc/$pid/stat" ]; then
+		stat_text=$(cat "/proc/$pid/stat" 2>/dev/null || true)
+		rest="${stat_text##*) }"
+		# After the closing parenthesis, field 3 (state) is word 1.  Field 22
+		# (starttime) is therefore word 20.  It is a boot-relative immutable
+		# identity token, unlike a bare PID which can be reused during the grace
+		# period between TERM and the KILL escalation.
+		# shellcheck disable=SC2086
+		set -- $rest
+		printf '%s' "${20:-}"
+		return 0
+	fi
+	# Portable fallback for non-/proc systems: lstart is not machine-readable,
+	# but whitespace-normalizing it still gives a stable identity string for
+	# equality checks without parsing the locale-specific date.
+	rest=$(ps -o lstart= -p "$pid" 2>/dev/null | tr -s '[:space:]' '_')
+	[ -n "$rest" ] || return 1
+	printf '%s' "$rest"
+}
+
+_worker_tree_pids() {
+	local parent="${1:-}" child=""
+	for child in $(pgrep -P "$parent" 2>/dev/null); do
+		printf '%s\n' "$child"
+		_worker_tree_pids "$child"
+	done
+}
+
+_pid_entry_running() {
+	local entry="${1:-}" pid="" expected="" current=""
+	pid="${entry%%|*}"
+	expected=""
+	case "$entry" in
+	*\|*) expected="${entry#*|}" ;;
+	esac
+	case "$pid" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	# Production runs on Linux and every entry is captured with a starttime.
+	# Without that token a bare numeric PID is not safe enough to signal after
+	# a grace period because the original process may have exited and the PID
+	# may have been reused by an unrelated process.
+	[ -n "$expected" ] || return 1
+	_pid_process_running "$pid" || return 1
+	current=$(_pid_start_token "$pid" 2>/dev/null || true)
+	[ -n "$current" ] && [ "$current" = "$expected" ]
+}
+
+_worker_tree_any_running() {
+	local entry=""
+	for entry in "$@"; do
+		_pid_entry_running "$entry" && return 0
+	done
+	return 1
+}
+
+_kill_worker_tree_entries() {
+	local signal="${1:-}" entry="" pid=""
+	shift || true
+	for entry in "$@"; do
+		pid="${entry%%|*}"
+		if _pid_entry_running "$entry"; then
+			kill -"$signal" "$pid" 2>/dev/null || true
+		fi
+	done
+}
+
+_worker_tree_entries() {
+	local parent="${1:-}" child="" token=""
+	while IFS= read -r child; do
+		token=$(_pid_start_token "$child" 2>/dev/null || true)
+		# A child whose identity cannot be captured is deliberately omitted
+		# rather than signalled later as an unauthenticated bare PID.
+		[ -n "$token" ] && printf '%s|%s\n' "$child" "$token"
+	done < <(_worker_tree_pids "$parent" 2>/dev/null)
+}
+
+_terminate_worker_tree() {
+	local root="${1:-}" grace="${2:-}" root_token="" root_entry="" wait_ticks=0 waited=0 entry=""
+	local -a entries=() current_entries=()
+	case "$root" in
+	''|*[!0-9]*) return 1 ;;
+	esac
+	case "$grace" in
+	''|*[!0-9]*) grace=5 ;;
+	esac
+	root_token=$(_pid_start_token "$root" 2>/dev/null || true)
+	[ -n "$root_token" ] || return 1
+	root_entry="$root|$root_token"
+	# Capture the tree before signalling it.  improve_daemon runs the active
+	# improvement as a foreground child; killing only the shell can orphan that
+	# child while the replacement daemon starts a competing improvement.
+	while IFS= read -r entry; do
+		entries+=("$entry")
+	done < <(_worker_tree_entries "$root")
+	_kill_worker_tree_entries TERM "$root_entry" "${entries[@]}"
+	wait_ticks=$((grace * 5))
+	waited=0
+	while [ "$waited" -lt "$wait_ticks" ]; do
+		_worker_tree_any_running "$root_entry" "${entries[@]}" || return 0
+		sleep 0.2
+		waited=$((waited + 1))
+	done
+	# Bash defers a TERM trap while it waits for a foreground improvement job,
+	# so a genuinely wedged daemon can survive the graceful phase.  Refresh the
+	# child list before KILL in case cleanup spawned a final helper, then give
+	# the forced kill one second to become visible.
+	current_entries=()
+	while IFS= read -r entry; do
+		current_entries+=("$entry")
+	done < <(_worker_tree_entries "$root")
+	_kill_worker_tree_entries KILL "$root_entry" "${entries[@]}" "${current_entries[@]}"
+	waited=0
+	while [ "$waited" -lt 5 ]; do
+		_worker_tree_any_running "$root_entry" "${entries[@]}" "${current_entries[@]}" || return 0
+		sleep 0.2
+		waited=$((waited + 1))
+	done
+	! _worker_tree_any_running "$root_entry" "${entries[@]}" "${current_entries[@]}"
+}
+
 _improve_daemon_responsive() {
 	local pid="${1:-}" lock_file="${IMPROVE_LOCK_FILE:-tmp/improve.lock}" state_file="${IMPROVE_STATE_FILE:-tmp/state/improve_state.json}"
 	local log_file="${IMPROVE_DAEMON_LOG_FILE:-logs/improve_daemon.log}" threshold now lock_m log_m state_m lock_age log_age state_age status detail
@@ -424,7 +572,17 @@ except Exception:
 		_log "WARN: improve_daemon PID=${pid} は改善ロックを消費していない (${detail}) → 再起動"
 		mkdir -p tmp/state 2>/dev/null || true
 		printf '{"status":"stalled","updated_at":%s,"pid":%s,"detail":"%s"}\n' "$now" "$pid" "$detail" >"tmp/state/improve_daemon_stall.json" 2>/dev/null || true
-		kill -TERM "$pid" 2>/dev/null || true
+		# Do not spawn the replacement immediately after TERM.  The daemon's
+		# trap can remain blocked behind its foreground improvement child; an
+		# immediate respawn then loses the singleton race and both generations
+		# disappear, which is the duplicate→down crash loop observed on stream.
+		local terminate_grace="${IMPROVE_DAEMON_TERMINATE_GRACE_SEC:-5}"
+		case "$terminate_grace" in ''|*[!0-9]*) terminate_grace=5 ;; esac
+		if _terminate_worker_tree "$pid" "$terminate_grace"; then
+			_log "improve_daemon PID=${pid} の停止を確認 → 再起動可能"
+		else
+			_log "WARN: improve_daemon PID=${pid} がKILL後も残存 → 起動競合のおそれ"
+		fi
 		return 1
 	fi
 	return 0
