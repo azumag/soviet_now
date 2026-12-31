@@ -123,34 +123,53 @@ status = {
 # と効果量を repo 側から分析できるようにするための観測フィールドで、測定
 # パイプライン自体には一切書き込まない。history が無い/壊れている場合は
 # フィールドごと省略する (best-effort)。
+def _finish_record(rec):
+    reason = str(rec.get("reason") or "")[:240]
+    return {
+        "winner": rec.get("winner") or None,
+        "reason": reason or None,
+        "finished_at": rec.get("finished_at") or None,
+        "games": int(rec.get("games") or 0),
+        "a_hash": rec.get("a_hash") or None,
+        "b_hash": rec.get("b_hash") or None,
+        "primary": rec.get("primary") or None,
+        "pattern": rec.get("pattern") or None,
+        "started_at": rec.get("started_at") or None,
+        "verified_improvement": bool(rec.get("verified_improvement")),
+        "direction_confirmed": bool(rec.get("direction_confirmed")),
+        "repo_experiment_id": rec.get("repo_experiment_id") or None,
+    }
+
 last_finished = None
+recent_finishes = None
 try:
-    last_line = ""
+    tail = []
     with open(history_file, encoding="utf-8") as fh:
         for line in fh:
             if line.strip():
-                last_line = line
-    if last_line:
-        rec = json.loads(last_line)
-        reason = str(rec.get("reason") or "")[:240]
-        last_finished = {
-            "winner": rec.get("winner") or None,
-            "reason": reason or None,
-            "finished_at": rec.get("finished_at") or None,
-            "games": int(rec.get("games") or 0),
-            "a_hash": rec.get("a_hash") or None,
-            "b_hash": rec.get("b_hash") or None,
-            "primary": rec.get("primary") or None,
-            "pattern": rec.get("pattern") or None,
-            "started_at": rec.get("started_at") or None,
-            "verified_improvement": bool(rec.get("verified_improvement")),
-            "direction_confirmed": bool(rec.get("direction_confirmed")),
-            "repo_experiment_id": rec.get("repo_experiment_id") or None,
-        }
+                tail.append(line)
+                if len(tail) > 5:
+                    tail.pop(0)
+    if tail:
+        rec = json.loads(tail[-1])
+        last_finished = _finish_record(rec)
+        # 直近5件の verdict を新しい順で投影する。stop reason の分布
+        # (futility 中心か harm/loss 中心か) を repo 側で追跡するため。
+        recent = []
+        for line in reversed(tail):
+            try:
+                recent.append(_finish_record(json.loads(line)))
+            except Exception:
+                continue
+        if recent:
+            recent_finishes = recent
 except Exception:
     last_finished = None
+    recent_finishes = None
 if last_finished is not None:
     status["last_finished"] = last_finished
+if recent_finishes is not None:
+    status["recent_finishes"] = recent_finishes
 # repo 事前登録キューの状態を読み取り専用で投影する。v784 が v783 未完了の
 # まま emitted されたような dependency 判定の異常を repo 側から切り分けられる
 # ようにするための観測フィールドで、キュー状態には一切書き込まない。
