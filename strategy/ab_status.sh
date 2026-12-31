@@ -8,6 +8,9 @@
 # (SOREN_PERSIST_REPO) 経由で専用ブランチ runtime/ab-state の ab_status.json
 # へ push する。.github/workflows/ab-guard.yml がそのブランチを読んで
 # strategy.py / strategy_helpers を触る PR に警告を出す。
+# 直近の完了実験については tmp/history/ab_history.jsonl の最終行から
+# verdict (winner/reason/games/効果量) を last_finished として読み取り専用で
+# 投影し、stop reason や効果量分布の分析を repo 側から可能にする。
 #
 # 方針:
 #   - best-effort: clone/git/ネットワークが無い環境では何もせず 0 を返し、
@@ -41,7 +44,7 @@ _ab_status_log() {
 _ab_status_build() {
 	local out_file="${1:-$AB_STATUS_FILE}"
 	mkdir -p "$(dirname "$out_file")" 2>/dev/null || return 1
-	python3 - "$out_file" "$AB_STATE_FILE" "$AB_ABORT_FILE" "$AB_CANDIDATE_DIR" "${STRATEGY_FILE:-strategy.py}" <<'PY' || return 1
+	python3 - "$out_file" "$AB_STATE_FILE" "$AB_ABORT_FILE" "$AB_CANDIDATE_DIR" "${STRATEGY_FILE:-strategy.py}" "${AB_HISTORY_FILE:-tmp/history/ab_history.jsonl}" <<'PY' || return 1
 import hashlib
 import json
 import os
@@ -50,6 +53,7 @@ import sys
 import time
 
 out_file, state_file, abort_file, cand_dir, strategy_file = sys.argv[1:6]
+history_file = sys.argv[6] if len(sys.argv) > 6 else ""
 
 def _hash(path):
     try:
@@ -107,6 +111,38 @@ status = {
     "root_hash": root_hash,
     "root_matches_a": (root_hash == a_hash) if a_hash else None,
 }
+# 直近の完了実験の verdict を読み取り専用で投影する。stop reason (harm/futility)
+# と効果量を repo 側から分析できるようにするための観測フィールドで、測定
+# パイプライン自体には一切書き込まない。history が無い/壊れている場合は
+# フィールドごと省略する (best-effort)。
+last_finished = None
+try:
+    last_line = ""
+    with open(history_file, encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                last_line = line
+    if last_line:
+        rec = json.loads(last_line)
+        reason = str(rec.get("reason") or "")[:240]
+        last_finished = {
+            "winner": rec.get("winner") or None,
+            "reason": reason or None,
+            "finished_at": rec.get("finished_at") or None,
+            "games": int(rec.get("games") or 0),
+            "a_hash": rec.get("a_hash") or None,
+            "b_hash": rec.get("b_hash") or None,
+            "primary": rec.get("primary") or None,
+            "pattern": rec.get("pattern") or None,
+            "started_at": rec.get("started_at") or None,
+            "verified_improvement": bool(rec.get("verified_improvement")),
+            "direction_confirmed": bool(rec.get("direction_confirmed")),
+            "repo_experiment_id": rec.get("repo_experiment_id") or None,
+        }
+except Exception:
+    last_finished = None
+if last_finished is not None:
+    status["last_finished"] = last_finished
 tmp = out_file + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
     json.dump(status, fh, ensure_ascii=False, indent=1)

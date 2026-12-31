@@ -102,6 +102,38 @@ assert d["games_recorded"]==4, d
 assert d["root_matches_a"] is True, d
 PY
 
+# 5b) 完了実験の history があると last_finished が投影される。
+printf '%s\n' '{"a_hash":"aaaa1111","b_hash":"bbbb2222","pattern":"ABBA","primary":"score","started_at":"2026-12-30T09:31:52","winner":"A","reason":"repo_prereg_FUTILITY_STOP k=20 mean=0.0012 reason=futility","finished_at":"2026-12-31T01:22:55","games":147,"ts":"20261231_012255","verified_improvement":false,"direction_confirmed":false}' > tmp/history/ab_history.jsonl
+key5b=$(_ab_status_build tmp/state/ab_status.json)
+python3 - <<'PY' && ok || ng "last_finished projection"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+lf=d.get("last_finished")
+assert lf is not None, d
+assert lf["winner"]=="A", lf
+assert lf["games"]==147, lf
+assert lf["primary"]=="score", lf
+assert "FUTILITY_STOP" in lf["reason"], lf
+assert lf["finished_at"]=="2026-12-31T01:22:55", lf
+assert lf["b_hash"]=="bbbb2222", lf
+PY
+# 5c) history が無い/壊れている場合は last_finished を出さず build も落ちない。
+rm -f tmp/history/ab_history.jsonl
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "no history omits last_finished"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "last_finished" not in d, d
+PY
+printf 'not-json\n' > tmp/history/ab_history.jsonl
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "malformed history omits last_finished"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "last_finished" not in d, d
+PY
+rm -f tmp/history/ab_history.jsonl
+
 # 6) AB_STATUS_PUBLISH_ENABLED=0 で無効化できる。
 printf 'AB_STATUS_PUBLISH_ENABLED=0\n' > .env
 rm tmp/state/ab_state.json
