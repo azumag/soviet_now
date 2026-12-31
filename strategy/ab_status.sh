@@ -97,6 +97,10 @@ status = {
     and os.path.isfile(os.path.join(cand_dir, "strategy.py")),
     "a_hash": a_hash,
     "b_hash": st.get("b_hash") or None,
+    # repo 事前登録キュー経由の実験か wildcard かを判別する provenance。
+    # wildcard/手動開始では空文字になる (ab_gate.sh line ~408 で state に保存済み)。
+    "repo_experiment_id": st.get("repo_experiment_id") or None,
+    "repo_manifest_path": st.get("repo_manifest_path") or None,
     "pattern": st.get("pattern") or None,
     "primary": st.get("primary") or None,
     "started_at": st.get("started_at") or None,

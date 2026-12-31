@@ -134,6 +134,14 @@ assert "last_finished" not in d, d
 PY
 rm -f tmp/history/ab_history.jsonl
 
+# 5c2) active 実験の repo provenance が投影される。
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "active repo provenance projection"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "repo_experiment_id" in d, d
+PY
+
 # 5d) queue state があると repo_queue.experiments が投影される。
 mkdir -p tmp/state
 printf '%s\n' '{"experiments":{"v771_X_vs_root":{"status":"completed","updated_at":1700000000},"v783_Y_vs_root":{"status":"failed","reason":"candidate_lost","updated_at":1700000100},"v784_Z_vs_root":{"status":"emitted","updated_at":1700000200}}}' > tmp/state/ab_repo_queue.json
