@@ -1,17 +1,17 @@
 {
  "schema_version": 1,
- "observed_at": "2026-12-31T17:42:40",
- "observed_epoch": 1798706560,
- "active": false,
+ "observed_at": "2026-12-31T17:43:47",
+ "observed_epoch": 1798706627,
+ "active": true,
  "aborted": false,
- "candidate_pending": false,
- "a_hash": null,
- "b_hash": null,
- "repo_experiment_id": null,
- "repo_manifest_path": null,
- "pattern": null,
- "primary": null,
- "started_at": null,
+ "candidate_pending": true,
+ "a_hash": "6843501dee4d",
+ "b_hash": "8b912de4d18c",
+ "repo_experiment_id": "v785_ROUTE_CONGESTION_vs_root",
+ "repo_manifest_path": "experiments/v785_ab_20261229_1300.json",
+ "pattern": "ABBA",
+ "primary": "merges_per_turn",
+ "started_at": "2026-12-31T17:43:46",
  "games_recorded": 0,
  "ledger_rows": 0,
  "confirmation_phase": null,
@@ -25,7 +25,7 @@
  "direction_confirmed": false,
  "retroactive": null,
  "root_hash": "6843501dee4d",
- "root_matches_a": null,
+ "root_matches_a": true,
  "last_finished": {
   "winner": "A",
   "reason": "repo_prereg_FUTILITY_STOP k=20 mean=-0.00479 reason=k=20 >= 20 and conditional power 0.018 < 0.100",
@@ -133,10 +133,16 @@
     "updated_at": 1798649982
    },
    "v784_RADIUS_SCALED_BURIAL_vs_root": {
-    "status": "started",
+    "status": "completed",
     "reason": "started",
     "source": null,
-    "updated_at": 1798677154
+    "updated_at": 1798706610
+   },
+   "v785_ROUTE_CONGESTION_vs_root": {
+    "status": "emitted",
+    "reason": null,
+    "source": null,
+    "updated_at": 1798706611
    }
   }
  }
