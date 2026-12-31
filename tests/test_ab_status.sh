@@ -134,6 +134,45 @@ assert "last_finished" not in d, d
 PY
 rm -f tmp/history/ab_history.jsonl
 
+# 5c2) active 実験の repo provenance が投影される。
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "active repo provenance projection"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "repo_experiment_id" in d, d
+PY
+
+# 5d) queue state があると repo_queue.experiments が投影される。
+mkdir -p tmp/state
+printf '%s\n' '{"experiments":{"v771_X_vs_root":{"status":"completed","updated_at":1700000000},"v783_Y_vs_root":{"status":"failed","reason":"candidate_lost","updated_at":1700000100},"v784_Z_vs_root":{"status":"emitted","updated_at":1700000200}}}' > tmp/state/ab_repo_queue.json
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "repo_queue projection"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+q=d.get("repo_queue")
+assert q is not None, d
+exps=q["experiments"]
+assert exps["v771_X_vs_root"]["status"]=="completed", exps
+assert exps["v783_Y_vs_root"]["reason"]=="candidate_lost", exps
+assert exps["v784_Z_vs_root"]["status"]=="emitted", exps
+PY
+# 5e) queue state が無い/壊れている場合は repo_queue を出さず build も落ちない。
+rm -f tmp/state/ab_repo_queue.json
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "no queue state omits repo_queue"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "repo_queue" not in d, d
+PY
+printf 'not-json\n' > tmp/state/ab_repo_queue.json
+_ab_status_build tmp/state/ab_status.json >/dev/null
+python3 - <<'PY' && ok || ng "malformed queue state omits repo_queue"
+import json
+d=json.load(open("tmp/state/ab_status.json"))
+assert "repo_queue" not in d, d
+PY
+rm -f tmp/state/ab_repo_queue.json
+
 # 6) AB_STATUS_PUBLISH_ENABLED=0 で無効化できる。
 printf 'AB_STATUS_PUBLISH_ENABLED=0\n' > .env
 rm tmp/state/ab_state.json
