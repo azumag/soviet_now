@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
- "observed_at": "2027-01-01T03:01:06",
- "observed_epoch": 1798740066,
+ "observed_at": "2027-01-01T03:05:31",
+ "observed_epoch": 1798740331,
  "active": true,
  "aborted": false,
- "candidate_pending": true,
+ "candidate_pending": false,
  "a_hash": "6843501dee4d",
  "b_hash": "af9f89f9aa5c",
  "repo_experiment_id": "v786_STAGING_AMPLIFIED_vs_root",
@@ -145,10 +145,10 @@
     "updated_at": 1798739878
    },
    "v786_STAGING_AMPLIFIED_vs_root": {
-    "status": "emitted",
-    "reason": null,
+    "status": "started",
+    "reason": "started",
     "source": null,
-    "updated_at": 1798739879
+    "updated_at": 1798740066
    }
   }
  }
