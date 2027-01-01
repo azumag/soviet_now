@@ -1,0 +1,72 @@
+{
+ "experiment": "v787_LANDING_CALIBRATION_vs_root",
+ "hypothesis": "着地予測 (results[].landing_y, polygon モデル) は系統的に約0.5ユニット高すぎる — post-#1303 production 計測 n=936 で符号付き残差中央値 -0.4955 (実際の着地は予測より低い。圧縮・settle で first-contact 幾何モデルが系統的に過大評価)。held-out 検証 (fit/validation 各 n=524) で定数補正は中央値誤差を -0.49→+0.02、median_abs を 0.53→0.27 に改善し、type別テーブルは定数を上回らない (soviet_now#1299)。レーン間の相対順位は定数補正で不変だが、(1) 戦略内の多数の絶対閾値 (landing_y>=1.0 等) と (2) 実測位置である盤上ピースとの相対幾何 (staging・併合セットアップの距離判定) はバイアスを直接食らっている。併合の物理成功率は46%にとどまり、予測と実測の0.5ユニットのずれはピース半径と同じオーダーで、接触判定を大きく歪めうる。補正で staging/配置の精度が上がれば併合成功率が上がり merges_per_turn が改善するはず。v783-v786 (blind 候補、全てゼロ/停止) と異なり、効くことが事前にデータで示された初めての候補。",
+ "design_note": "B腕は candidates/strategy_v787_landing_calibration.py — root strategy.py のコピーに2箇所だけ追加: (1) LANDING_Y_CALIBRATION=0.4955 定数と _v787_calibrated_analysis() (results[].landing_y から定数を引いた複製を返す。元オブジェクトは不変で runner の記録は raw のまま)、(2) decide() 先頭で analysis を補正版へ差し替え。補正は landing_y のみに限定: top_y_after_drop/risk_top_y_after_drop 等の deadline 安全エンベロープは wedge 天井など補正不適用成分を含むため触らず、安全性は root と同一に保ったまま効率だけを測る。相対順位は不変なので、変化は絶対閾値の跨ぎと実測ピースとの相対幾何を通じてのみ起きる。root strategy.py・analyzer・helper は不変。",
+ "evidence": {
+  "shadow": {
+   "n": 3000,
+   "rate": 0.258,
+   "changed": 774,
+   "dx_median": 1.2,
+   "dx_max": 6.0,
+   "next_type_distribution": "t1 28% / t2 24% / t3 31% / t4 30% / t5 33% / t6 28% / t7 26% / t8 25% / t9 25% / t10 17% / t11 16% — 全typeで一様に発火し、低typeほど閾値跨ぎが多い",
+   "corpus": "2026-12-28 export の実戦 130 試合 replay (tools/replay_shadow.py --limit 3000、root との差分)"
+  },
+  "mechanism_observation": "decision 変化率 26% は絶対閾値の跨ぎが主な経路であることを示す (相対順位は定数補正で不変のため)。|dx| 中央値 1.2 は閾値跨ぎで別レーンへ移ることを示し、微修正ではなく配置構造の変更。",
+  "motivation_measurement": "soviet_now#1299: 着地残差の符号付き中央値 -0.4955 (polygon, n=936) / -0.51 (ellipse top, calib fit n=524)。held-out で定数補正の有効性を検証済み (median -0.49→+0.02, median_abs 0.53→0.27)。併合物理成功率46%・passup 4.3% (配置選好は正しい) — ボトルネックは物理予測精度であり、その系統誤差成分を除去するのが本候補。"
+ },
+ "no_effect_prediction": "効果量の事前予測は載せない。k は検出したい最小効果から決める。",
+ "arms": {
+  "A": {
+   "role": "control",
+   "decide_hash": "6843501dee4d"
+  },
+  "B": {
+   "role": "candidate",
+   "decide_hash": "846e6d243eed",
+   "candidate_file": "candidates/strategy_v787_landing_calibration.py"
+  }
+ },
+ "pattern": "ABBA",
+ "automation": {
+  "schema_version": 1,
+  "auto_start": true
+ },
+ "power": {
+  "source": "strategy/ab_metric_power.py experiments/ledgers/ab_*_games.jsonl (2,390 試合)",
+  "merges_per_turn": "mean 0.55 sd 0.10、+5% 検出に 211 試合/腕",
+  "chosen_k": 110,
+  "note": "k=110 ブロック = 220 試合/腕で merges_per_turn +5% (約 +0.027) を power 0.8 で検出できる設計 (v783-v786 と同一)。補正が併合供給へ効くならこの級、無効・有害なら harm/futility 停止が早期に終わらせる。"
+ },
+ "preregistration": {
+  "primary_report": "merges_per_turn (block diff) 90% CI lower > 0",
+  "secondary": "turns, score, T14/T15 到達率, pieces_at_40, final_piece_count, end_area, area_relief_per_turn, multi_merge_turns, max_type, first_turn_t13/t14/t15, 110+ ターン到達率, deadline_crossed 終了理由の割合",
+  "guardrail": [
+   "score の block diff 90% CI 下限 > -300",
+   "併合回帰の禁止: B腕の merge_grade 選択率が A腕を 10% 以上下回らないこと"
+  ],
+  "guardrail_note": "T15 の比率ガードは無効化する (guardrail_t15_ratio: 0) — v770-v786 と同じ理由。",
+  "harm_stop": "k>=10 で merges_per_turn UCB99 < 0 なら finish A",
+  "futility_stop": "k>=20 で条件付き検出力 < 10% なら finish A",
+  "final": "k=110 (各 220 試合)",
+  "note": "開始後は規則を変更しない。判定点 k=110 を超えて走らせない。補正の外挿妥当性は併合物理成功率 (baseline 46%) の post-deploy 追跡で検証する — 残差計測は即時併合dropを除外する構造的限界があるため。",
+  "rule": {
+   "primary": "merges_per_turn",
+   "primary_kind": "block_diff",
+   "adopt_ci_lower_gt": 0.0,
+   "harm_min_blocks": 10,
+   "harm_ucb_lt": 0.0,
+   "harm_z": 2.3263,
+   "futility_cp_lt": 0.1,
+   "futility_min_blocks": 20,
+   "guardrail_t15_ratio": 0.0,
+   "final_blocks": 110,
+   "final_games_per_arm": 220,
+   "score_ci90_lower_gt": -300.0,
+   "merge_choice_rate_max_relative_drop": 0.1
+  }
+ },
+ "sha256": {
+  "candidates/strategy_v787_landing_calibration.py": "8cb332bdec76b50d3c82d7dfaa8faf171796a8f49f0f9f86fd18c8c237a66daf"
+ }
+}
