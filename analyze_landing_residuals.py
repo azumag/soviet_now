@@ -188,6 +188,59 @@ def _dual_model_stats(samples: list[dict[str, Any]], stats) -> dict[str, Any]:
     }
 
 
+def _calibration_validation(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Held-out validation of a median-bias landing calibration (soviet_now#1299).
+
+    Splits samples in half in recorded order — fit on the older half,
+    evaluate on the newer half — and compares two correction models:
+
+    * ``constant`` — subtract the overall fit median from every prediction.
+    * ``type_table`` — subtract the per-type fit median (types with fewer
+      than ``MIN_TYPE_N`` fit samples fall back to the overall median).
+
+    The validation half is never used for fitting, so ``corrected`` medians
+    near zero with shrunken absolute residuals are the pre-registration
+    evidence that the bias is stable in time rather than fit noise.  A
+    ``type_table`` that does not beat ``constant`` on held-out mean absolute
+    residual means the per-type differences are noise, not structure.
+    """
+    MIN_SAMPLES = 20
+    MIN_TYPE_N = 5
+    if len(samples) < MIN_SAMPLES:
+        return {"n": len(samples), "sufficient": False}
+    half = len(samples) // 2
+    fit, val = samples[:half], samples[half:]
+    overall_bias = statistics.median(s["residual_center"] for s in fit)
+    type_bias: dict[int, float] = {}
+    for t in sorted({s["type"] for s in fit}):
+        vals = [s["residual_center"] for s in fit if s["type"] == t]
+        if len(vals) >= MIN_TYPE_N:
+            type_bias[t] = statistics.median(vals)
+
+    def evaluate(correction) -> dict[str, Any]:
+        raw = [s["residual_center"] for s in val]
+        corrected = [s["residual_center"] - correction(s) for s in val]
+
+        def summarize(values: list[float]) -> dict[str, Any]:
+            return {
+                "median": round(statistics.median(values), 4),
+                "mean_abs": round(statistics.fmean(abs(v) for v in values), 4),
+                "median_abs": round(statistics.median(abs(v) for v in values), 4),
+            }
+
+        return {"raw": summarize(raw), "corrected": summarize(corrected)}
+
+    return {
+        "sufficient": True,
+        "fit_n": len(fit),
+        "validation_n": len(val),
+        "overall_fit_bias": round(overall_bias, 4),
+        "type_fit_bias": {str(t): round(b, 4) for t, b in sorted(type_bias.items())},
+        "constant_model": evaluate(lambda s: overall_bias),
+        "type_table_model": evaluate(lambda s: type_bias.get(s["type"], overall_bias)),
+    }
+
+
 def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, Any]:
     samples: list[dict[str, Any]] = []
     skipped: dict[str, int] = {}
@@ -340,6 +393,7 @@ def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, A
         "by_crowding": by_crowding,
         "by_lane": by_lane,
         "dual_model": _dual_model_stats(samples, stats),
+        "calibration_validation": _calibration_validation(samples),
         "skipped": skipped,
         "pairs": len(samples) + sum(skipped.values()),
         "noise_notes": [
@@ -414,6 +468,15 @@ def main(argv: list[str] | None = None) -> int:
                 s = entry["center"]
                 if s.get("n"):
                     print(f"  {name}: n={s['n']} mean={s['mean']} median={s['median']} p90={s['p90']}")
+    cv = result["calibration_validation"]
+    if cv.get("sufficient"):
+        cm, tt = cv["constant_model"], cv["type_table_model"]
+        print(
+            f"calibration validation: fit_n={cv['fit_n']} val_n={cv['validation_n']} "
+            f"bias={cv['overall_fit_bias']} | constant median {cm['raw']['median']}→{cm['corrected']['median']} "
+            f"mean_abs {cm['raw']['mean_abs']}→{cm['corrected']['mean_abs']} | "
+            f"type_table mean_abs→{tt['corrected']['mean_abs']} (constant {cm['corrected']['mean_abs']})"
+        )
     if result["skipped"]:
         print("skipped:", ", ".join(f"{k}={v}" for k, v in sorted(result["skipped"].items())))
     return 0
