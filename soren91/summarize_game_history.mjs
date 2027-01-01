@@ -18,6 +18,20 @@ import { pathToFileURL } from 'node:url';
 
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const round = value => Math.round(value * 1000) / 1000;
+const HOLD_ACTION_KEYS = ['strategy', 'recognitionHoldSwaps', 'recognitionFallbackDrops', 'boardMovingEscapes'];
+
+function zeroHoldActions() {
+  return Object.fromEntries(HOLD_ACTION_KEYS.map(key => [key, 0]));
+}
+
+function normalizeHoldActions(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const normalized = zeroHoldActions();
+  for (const key of HOLD_ACTION_KEYS) {
+    if (integer(value[key])) normalized[key] = value[key];
+  }
+  return normalized;
+}
 
 function reasonCategory(decision) {
   const reason = String(decision?.reason ?? '');
@@ -166,6 +180,7 @@ export function summarizeGame(rows, summary = null) {
       if (held) detection.holds += 1;
     }
   }
+  const holdActions = normalizeHoldActions(summary?.holdActions);
   return {
     game: Number.isSafeInteger(summary?.gameNumber) ? summary.gameNumber : null,
     turns: rows.length,
@@ -176,6 +191,7 @@ export function summarizeGame(rows, summary = null) {
     terminalEscapes,
     risk2,
     holds,
+    holdActions,
     canHoldFalseRows,
     holdProxyRate: rows.length > 0 ? round(canHoldFalseRows / rows.length) : 0,
     lossOverlayFrames,
@@ -256,6 +272,13 @@ export function summarizeGames(games) {
     }
     return acc;
   }, { turns: 0, moves: 0, escapes: 0, recognitionEscapes: 0, boardMovingEscapes: 0, terminalEscapes: 0, risk2: 0, holds: 0, canHoldFalseRows: 0, lossOverlayFrames: 0 });
+  const holdActions = games.reduce((acc, game) => {
+    for (const key of HOLD_ACTION_KEYS) {
+      const value = game.holdActions?.[key];
+      acc[key] += integer(value) ? value : 0;
+    }
+    return acc;
+  }, zeroHoldActions());
   const detectionStats = games.reduce((acc, game) => mergeDetectionStats(acc, game.detectionStats), {});
   const typeEvidenceStats = games.reduce((acc, game) => mergeTypeEvidenceStats(acc, game.typeEvidenceStats), {});
   const typeEvidence = games.reduce((acc, game) => {
@@ -288,6 +311,7 @@ export function summarizeGames(games) {
       abandoned: emptyCoverage(),
     },
     totals,
+    holdActions,
     detections,
     detectionStats,
     typeEvidence,
@@ -406,6 +430,7 @@ function formatTable(result) {
     + `moves=${t.moves} escapes=${t.escapes} terminal=${t.terminalEscapes} `
     + `recognition_escapes=${t.recognitionEscapes} board_moving_escapes=${t.boardMovingEscapes} `
     + `escape_rate=${result.escapeRate} risk2=${t.risk2} holds=${t.holds} `
+    + `strategy_holds=${result.holdActions.strategy} hold_swaps=${result.holdActions.recognitionHoldSwaps} hold_fallback=${result.holdActions.recognitionFallbackDrops} `
     + `can_hold_false_rows=${t.canHoldFalseRows} hold_proxy_rate=${result.holdProxyRate} `
     + `median_interval_ms=${result.medianDropIntervalMs ?? 'n/a'} `
     + `turns_rank_corr=${result.turnsRankCorrelation ?? 'n/a'} `
