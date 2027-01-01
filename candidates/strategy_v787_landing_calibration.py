@@ -1321,6 +1321,10 @@ def _select_post_first_russia_pair_tether(
 
 def finalize_decision(game_state: dict, analysis: dict, decision: dict) -> dict:
     """Apply optional strategic postconditions after runtime safety enforcement."""
+    # v787: runner は raw analysis でこの hook を呼ぶ (decide() を経由しない)。
+    # tether/cover avoidance は補正済み landing_y と実測ピース位置の相対幾何に
+    # 依存するため、decide() と同じ補正をここでも適用して候補内で一貫させる。
+    analysis = _v787_calibrated_analysis(analysis)
     if not isinstance(game_state, dict):
         return decision
     if not isinstance(analysis, dict):
@@ -3730,6 +3734,8 @@ def merge_opportunity_alternatives(game_state, analysis, decision):
     """
     if not isinstance(game_state, dict) or not isinstance(analysis, dict) or not isinstance(decision, dict):
         return []
+    # v787: finalize_decision と同じ理由で runner 直呼び出し経路にも補正を適用する。
+    analysis = _v787_calibrated_analysis(analysis)
     try:
         results = analysis.get('results') or []
         if not results:

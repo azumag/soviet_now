@@ -1,7 +1,7 @@
 {
  "experiment": "v787_LANDING_CALIBRATION_vs_root",
  "hypothesis": "着地予測 (results[].landing_y, polygon モデル) は系統的に約0.5ユニット高すぎる — post-#1303 production 計測 n=936 で符号付き残差中央値 -0.4955 (実際の着地は予測より低い。圧縮・settle で first-contact 幾何モデルが系統的に過大評価)。held-out 検証 (fit/validation 各 n=524) で定数補正は中央値誤差を -0.49→+0.02、median_abs を 0.53→0.27 に改善し、type別テーブルは定数を上回らない (soviet_now#1299)。レーン間の相対順位は定数補正で不変だが、(1) 戦略内の多数の絶対閾値 (landing_y>=1.0 等) と (2) 実測位置である盤上ピースとの相対幾何 (staging・併合セットアップの距離判定) はバイアスを直接食らっている。併合の物理成功率は46%にとどまり、予測と実測の0.5ユニットのずれはピース半径と同じオーダーで、接触判定を大きく歪めうる。補正で staging/配置の精度が上がれば併合成功率が上がり merges_per_turn が改善するはず。v783-v786 (blind 候補、全てゼロ/停止) と異なり、効くことが事前にデータで示された初めての候補。",
- "design_note": "B腕は candidates/strategy_v787_landing_calibration.py — root strategy.py のコピーに2箇所だけ追加: (1) LANDING_Y_CALIBRATION=0.4955 定数と _v787_calibrated_analysis() (results[].landing_y から定数を引いた複製を返す。元オブジェクトは不変で runner の記録は raw のまま)、(2) decide() 先頭で analysis を補正版へ差し替え。補正は landing_y のみに限定: top_y_after_drop/risk_top_y_after_drop 等の deadline 安全エンベロープは wedge 天井など補正不適用成分を含むため触らず、安全性は root と同一に保ったまま効率だけを測る。相対順位は不変なので、変化は絶対閾値の跨ぎと実測ピースとの相対幾何を通じてのみ起きる。root strategy.py・analyzer・helper は不変。",
+ "design_note": "B腕は candidates/strategy_v787_landing_calibration.py — root strategy.py のコピーに追加 (decide() に加え、runner が raw analysis で直接呼ぶ finalize_decision / merge_opportunity_alternatives の両 hook 入口でも同じ補正を適用し候補内で一貫させる — #1306 初版は hook 経路が未補正で内部的に不整合だったため拡張): (1) LANDING_Y_CALIBRATION=0.4955 定数と _v787_calibrated_analysis() (results[].landing_y から定数を引いた複製を返す。元オブジェクトは不変で runner の記録は raw のまま)、(2) decide() 先頭で analysis を補正版へ差し替え。補正は landing_y のみに限定: top_y_after_drop/risk_top_y_after_drop 等の deadline 安全エンベロープは wedge 天井など補正不適用成分を含むため触らず、安全性は root と同一に保ったまま効率だけを測る。相対順位は不変なので、変化は絶対閾値の跨ぎと実測ピースとの相対幾何を通じてのみ起きる。root strategy.py・analyzer・helper は不変。",
  "evidence": {
   "shadow": {
    "n": 3000,
@@ -23,7 +23,7 @@
   },
   "B": {
    "role": "candidate",
-   "decide_hash": "846e6d243eed",
+   "decide_hash": "466ec9230e0c",
    "candidate_file": "candidates/strategy_v787_landing_calibration.py"
   }
  },
@@ -67,6 +67,6 @@
   }
  },
  "sha256": {
-  "candidates/strategy_v787_landing_calibration.py": "8cb332bdec76b50d3c82d7dfaa8faf171796a8f49f0f9f86fd18c8c237a66daf"
+  "candidates/strategy_v787_landing_calibration.py": "53309c5c83608f3cae01646de8322a40ee326dc94ac05ee5f1152b20d958437c"
  }
 }
