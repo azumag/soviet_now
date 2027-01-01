@@ -204,3 +204,30 @@ def test_sample_rows_default_disabled():
     after = _record(2, [_piece(10, 1, 0.5, 1.5, r=0.25)])
     result = alr.measure([decision, after])
     assert "sample_rows" not in result
+
+
+def test_dual_model_comparison_uses_recorded_predictions():
+    # soviet_now#1299: rows carrying both model predictions (post-#1303)
+    # produce a head-to-head summary; circle closer here.
+    decision = _record(1, [], decision_x=0.0, next_type=5, pred=2.0)
+    decision["decision_landing_y"] = 1.5
+    decision["decision_circle_landing_y"] = 1.7
+    added = _piece(2, 5, 0.0, 1.65)
+    after = _record(2, [added])
+    result = alr.measure([decision, after])
+    dual = result["dual_model"]
+    assert dual["n"] == 1
+    # actual center 1.65: ellipse residual +0.15, circle residual -0.05
+    assert dual["ellipse"]["mean"] == round(1.65 - 1.5, 4)
+    assert dual["circle"]["mean"] == round(1.65 - 1.7, 4)
+    assert dual["ellipse_median_abs"] == 0.15
+    assert dual["circle_median_abs"] == 0.05
+    assert dual["circle_closer_share"] == 1.0
+
+
+def test_dual_model_absent_in_legacy_rows():
+    decision = _record(1, [], decision_x=0.5, next_type=1, pred=2.0)
+    added = _piece(10, 1, 0.5, 1.5, r=0.25)
+    after = _record(2, [added])
+    result = alr.measure([decision, after])
+    assert result["dual_model"] == {"n": 0}

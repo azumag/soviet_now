@@ -157,6 +157,37 @@ def pair_drops(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _dual_model_stats(samples: list[dict[str, Any]], stats) -> dict[str, Any]:
+    """Head-to-head comparison of the two landing-prediction models.
+
+    Only rows carrying both predictions (post-#1303 instrumentation) enter.
+    ``circle_closer_share`` is the fraction of rows where the circle sweep's
+    absolute residual is smaller than the ellipse model's; consistently above
+    0.5 with a lower median absolute residual is the switching evidence
+    soviet_now#1299 asks for.
+    """
+    dual = [
+        s for s in samples
+        if s["residual_model_ellipse"] is not None
+        and s["residual_model_circle"] is not None
+    ]
+    if not dual:
+        return {"n": 0}
+    ellipse_abs = [abs(s["residual_model_ellipse"]) for s in dual]
+    circle_abs = [abs(s["residual_model_circle"]) for s in dual]
+    closer = sum(1 for s in dual if abs(s["residual_model_circle"]) < abs(s["residual_model_ellipse"]))
+    return {
+        "n": len(dual),
+        "ellipse": stats([s["residual_model_ellipse"] for s in dual]),
+        "circle": stats([s["residual_model_circle"] for s in dual]),
+        "ellipse_median_abs": round(statistics.median(ellipse_abs), 4),
+        "circle_median_abs": round(statistics.median(circle_abs), 4),
+        "ellipse_mean_abs": round(statistics.fmean(ellipse_abs), 4),
+        "circle_mean_abs": round(statistics.fmean(circle_abs), 4),
+        "circle_closer_share": round(closer / len(dual), 4),
+    }
+
+
 def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, Any]:
     samples: list[dict[str, Any]] = []
     skipped: dict[str, int] = {}
@@ -218,6 +249,22 @@ def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, A
             "residual_risk_collider": (
                 round(y + collider_r - _num(risk_predicted), 4)
                 if risk_predicted is not None
+                else None
+            ),
+            # soviet_now#1299: dual-model comparison.  decision_landing_y is
+            # the analyzer's elliptical-model landing-center prediction for
+            # the chosen lane, decision_circle_landing_y the uncompressed
+            # circle sweep's (both recorded since the #1303 instrumentation;
+            # absent in older rows).  Residuals here are actual minus
+            # predicted center, the same basis as residual_center.
+            "residual_model_ellipse": (
+                round(y - _num(decision.get("decision_landing_y")), 4)
+                if type(decision.get("decision_landing_y")) in (int, float)
+                else None
+            ),
+            "residual_model_circle": (
+                round(y - _num(decision.get("decision_circle_landing_y")), 4)
+                if type(decision.get("decision_circle_landing_y")) in (int, float)
                 else None
             ),
         })
@@ -292,6 +339,7 @@ def measure(records: list[dict[str, Any]], sample_limit: int = 0) -> dict[str, A
         "by_fast_drop": by_fast_drop,
         "by_crowding": by_crowding,
         "by_lane": by_lane,
+        "dual_model": _dual_model_stats(samples, stats),
         "skipped": skipped,
         "pairs": len(samples) + sum(skipped.values()),
         "noise_notes": [
