@@ -3,14 +3,19 @@
 soviet_now#1299: DIRECT 併合の利用可能率・見送り率・理由分布・弱化選択率・
 pocket divergence ターン割合を per-turn 履歴から集計する入出力契約を固定する。
 """
+import contextlib
+import io
+import json
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tools.measure_merge_passup import measure_rows  # noqa: E402
+from tools.measure_merge_passup import iter_games, main, measure_rows  # noqa: E402
 
 
 def _row(turn, grade="NO", direct_lanes=0, reason_main=None, divergence=None):
@@ -83,6 +88,44 @@ class TestMeasureMergePassup(unittest.TestCase):
         rows = [{"type": "match_end", "turn": 99}, _row(1, direct_lanes=1)]
         stats = measure_rows(rows)
         self.assertEqual(stats["turns"], 1)
+
+    def test_completed_only_filters_active_and_jev_streams_newest_first(self):
+        with tempfile.TemporaryDirectory() as raw:
+            corpus = Path(raw)
+            for name in (
+                "20270101_000001_score0001.jsonl",
+                "20270101_000002_score0002.jsonl",
+                "latest.jsonl",
+                "jev_latest.jsonl",
+            ):
+                with open(corpus / name, "w", encoding="utf-8") as fh:
+                    for turn in range(1, 11):
+                        fh.write(json.dumps(_row(turn, direct_lanes=1)) + "\n")
+            paths = [Path(fp).name for fp, _rows in iter_games(corpus, completed_only=True)]
+            self.assertEqual(paths, [
+                "20270101_000002_score0002.jsonl",
+                "20270101_000001_score0001.jsonl",
+            ])
+
+    def test_limit_uses_newest_completed_game(self):
+        with tempfile.TemporaryDirectory() as raw:
+            corpus = Path(raw)
+            games = (
+                ("20270101_000001_score0001.jsonl", "NO"),
+                ("20270101_000002_score0002.jsonl", "DIRECT"),
+            )
+            for name, grade in games:
+                with open(corpus / name, "w", encoding="utf-8") as fh:
+                    for turn in range(1, 11):
+                        fh.write(json.dumps(_row(turn, grade=grade, direct_lanes=1)) + "\n")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = main(["--corpus", str(corpus), "--completed-only", "--limit", "1", "--json"])
+            self.assertEqual(rc, 0)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["games"], 1)
+            self.assertEqual(result["passup"], 0)
+            self.assertEqual(result["direct_avail"], 10)
 
 
 if __name__ == "__main__":
