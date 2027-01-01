@@ -231,3 +231,70 @@ def test_dual_model_absent_in_legacy_rows():
     after = _record(2, [added])
     result = alr.measure([decision, after])
     assert result["dual_model"] == {"n": 0}
+
+
+def _sample(ptype, residual):
+    return {"type": ptype, "residual_center": residual}
+
+
+def test_calibration_validation_insufficient_samples():
+    result = alr._calibration_validation([_sample(1, -0.5)] * 10)
+    assert result["sufficient"] is False
+    assert result["n"] == 10
+
+
+def test_calibration_validation_constant_bias_corrects_held_out():
+    # Stable -0.5 bias across both halves: the constant model must zero the
+    # held-out median and shrink the absolute residual to noise level.
+    samples = [_sample(1, -0.5), _sample(2, -0.55), _sample(1, -0.45)] * 8
+    result = alr._calibration_validation(samples)
+    assert result["sufficient"] is True
+    assert result["overall_fit_bias"] == -0.5
+    corrected = result["constant_model"]["corrected"]
+    assert abs(corrected["median"]) < 0.05
+    assert corrected["mean_abs"] < result["constant_model"]["raw"]["mean_abs"]
+
+
+def test_calibration_validation_type_table_beats_constant_with_real_structure():
+    # Types carry distinct biases: type 1 at -0.2, type 2 at -0.8.
+    # Fitted per-type corrections must correct each type better than the
+    # pooled constant on held-out data.
+    samples = []
+    for _ in range(12):
+        samples.append(_sample(1, -0.2))
+        samples.append(_sample(2, -0.8))
+    result = alr._calibration_validation(samples)
+    assert result["type_fit_bias"] == {"1": -0.2, "2": -0.8}
+    tt = result["type_table_model"]["corrected"]
+    const = result["constant_model"]["corrected"]
+    assert abs(tt["median"]) < 0.01
+    assert tt["mean_abs"] < const["mean_abs"]
+
+
+def test_calibration_validation_thin_type_falls_back_to_overall():
+    # Type 9 appears only once in the fit half: below MIN_TYPE_N, so it must
+    # fall back to the overall bias instead of fitting noise.
+    fit_block = [_sample(1, -0.5)] * 11 + [_sample(9, -1.5)]
+    val_block = [_sample(1, -0.5)] * 11 + [_sample(9, -1.5)]
+    result = alr._calibration_validation(fit_block + val_block)
+    assert "9" not in result["type_fit_bias"]
+    assert result["type_fit_bias"] == {"1": -0.5}
+
+
+def test_calibration_validation_wired_into_measure():
+    # 24 drops with constant -0.4 center error: measure() must include the
+    # calibration validation block and correct toward zero.
+    records = [_record(1, [], decision_x=0.0, next_type=1, pred=1.0)]
+    board: list[dict] = []
+    prefab_top = alr.UNITY_PREFAB_DEADLINE_RADII[1]["top"]
+    for turn in range(2, 26):
+        # actual center such that center residual (actual + prefab_top - pred) = -0.4
+        center_y = 1.0 - 0.4 - prefab_top
+        newp = _piece(turn, 1, 0.0, center_y)
+        board = board + [newp]
+        records.append(_record(turn, list(board), decision_x=0.0, next_type=1, pred=1.0))
+    result = alr.measure(records)
+    cv = result["calibration_validation"]
+    assert cv["sufficient"] is True
+    assert cv["validation_n"] >= 10
+    assert abs(cv["constant_model"]["corrected"]["median"]) < 0.01
