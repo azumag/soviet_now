@@ -955,12 +955,27 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
 
     decision_tags = reason_tag_lib.tags_for_decision(decision)
     chosen_pocket_divergence = None
+    chosen_landing_y = None
+    chosen_circle_landing_y = None
     if chosen_result:
         raw_pocket_divergence = chosen_result.get("pocket_divergence")
         if type(raw_pocket_divergence) in (int, float):
             raw_pocket_divergence = float(raw_pocket_divergence)
             if math.isfinite(raw_pocket_divergence):
                 chosen_pocket_divergence = round(raw_pocket_divergence, 3)
+        # soviet_now#1299 計測 (2027-01-01): 初回 passup 計測で見送り率は 4.3% と
+        # 小さく (H1 否定)、pocket divergence>0.3 が全ターンの 47.6% を占めた。
+        # ellipse モデルと circle sweep のどちらが実着地に近いかを landing residual
+        # で判定するため、両モデルの着地予測を選択レーンについて記録する。
+        # circle 側は analyzer が divergence = circle_ly - ly_poly だけを出すので
+        # landing_y + divergence から復元する (再計算はしない)。
+        raw_landing_y = chosen_result.get("landing_y")
+        if type(raw_landing_y) in (int, float) and math.isfinite(float(raw_landing_y)):
+            chosen_landing_y = round(float(raw_landing_y), 3)
+            if chosen_pocket_divergence is not None:
+                chosen_circle_landing_y = round(
+                    float(raw_landing_y) + chosen_pocket_divergence, 3
+                )
 
     # docich#7420 系オーナー実観測 (2026-12-27): 「Next に盤面と同じピースが見えて
     # いるのに今のピースで塞いでしまい併合できなくなる」頻度を本番履歴から計測する
@@ -1112,6 +1127,8 @@ def record_turn(history_f, turn, game_state, decision, analysis, russia_created=
         "decision_risk_top_y_after_drop": round(float(chosen_result.get("risk_top_y_after_drop", 0.0) or 0.0), 2) if chosen_result else None,
         "decision_motion_margin": round(float(chosen_result.get("motion_uncertainty_margin", 0.0) or 0.0), 3) if chosen_result else None,
         "decision_pocket_divergence": chosen_pocket_divergence,
+        "decision_landing_y": chosen_landing_y,
+        "decision_circle_landing_y": chosen_circle_landing_y,
         "decision_covers_nextnext_open_target": covers_nnt_target,
         "decision_covers_nextnext_open_target_id": covers_nnt_target_id,
         "decision_merge_contact_overlap": chosen_merge_contact_overlap,
