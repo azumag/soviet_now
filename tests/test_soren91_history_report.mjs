@@ -116,6 +116,76 @@ test('a missing or malformed summary never invents a rank', () => {
   assert.equal(summarizeGame([]).finalTop, -5);
 });
 
+test('summary holdActions are exposed per game and aggregated', () => withHistory(({ history, summaries }) => {
+  const moveRow = row(0, { state: 'MOVE', pieces: [] },
+    { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } });
+  writeFileSync(join(history, 'game_0001.jsonl'), moveRow);
+  writeFileSync(join(history, 'game_0002.jsonl'), moveRow);
+  writeFileSync(join(summaries, 'game_0001.json'), JSON.stringify({
+    gameNumber: 1,
+    rank: 10,
+    turns: 1,
+    holdActions: { strategy: 2, recognitionHoldSwaps: 1, recognitionFallbackDrops: 3, boardMovingEscapes: 4 },
+  }));
+  writeFileSync(join(summaries, 'game_0002.json'), JSON.stringify({
+    gameNumber: 2,
+    rank: 20,
+    turns: 1,
+    holdActions: { strategy: 1, recognitionHoldSwaps: 2, recognitionFallbackDrops: 1, boardMovingEscapes: 1 },
+  }));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.deepEqual(result.perGame[0].holdActions, {
+    strategy: 2, recognitionHoldSwaps: 1, recognitionFallbackDrops: 3, boardMovingEscapes: 4,
+  });
+  assert.deepEqual(result.perGame[1].holdActions, {
+    strategy: 1, recognitionHoldSwaps: 2, recognitionFallbackDrops: 1, boardMovingEscapes: 1,
+  });
+  assert.deepEqual(result.holdActions, {
+    strategy: 3, recognitionHoldSwaps: 3, recognitionFallbackDrops: 4, boardMovingEscapes: 5,
+  });
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('strategy_holds=3 hold_swaps=3 hold_fallback=4'), output);
+
+  const json = JSON.parse(execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries, '--json'], { encoding: 'utf8' }));
+  assert.deepEqual(json.holdActions, result.holdActions);
+  assert.deepEqual(json.perGame[0].holdActions, result.perGame[0].holdActions);
+}));
+
+test('old summaries without holdActions stay null per game and zero in aggregate', () => withHistory(({ history, summaries }) => {
+  writeFileSync(join(history, 'game_0001.jsonl'), row(0, { state: 'MOVE', pieces: [] },
+    { x: 0, reason: 'structured-stack; risk=0', diagnostics: { risk: 0 } }));
+  writeFileSync(join(summaries, 'game_0001.json'), JSON.stringify({ gameNumber: 1, rank: 7, turns: 1 }));
+
+  const result = summarizeDirectory(history, { summariesDirectory: summaries });
+  assert.equal(result.perGame[0].holdActions, null);
+  assert.deepEqual(result.holdActions, {
+    strategy: 0, recognitionHoldSwaps: 0, recognitionFallbackDrops: 0, boardMovingEscapes: 0,
+  });
+
+  const output = execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries], { encoding: 'utf8' });
+  assert.ok(output.includes('strategy_holds=0 hold_swaps=0 hold_fallback=0'), output);
+
+  const json = JSON.parse(execFileSync(process.execPath, [summarizerPath, '--dir', history, '--summaries', summaries, '--json'], { encoding: 'utf8' }));
+  assert.equal(json.perGame[0].holdActions, null);
+  assert.deepEqual(json.holdActions, result.holdActions);
+}));
+
+test('partial or malformed holdActions never invent counts', () => {
+  assert.deepEqual(summarizeGame([], {
+    gameNumber: 1,
+    holdActions: { strategy: 2, recognitionHoldSwaps: 'bad', recognitionFallbackDrops: -1, boardMovingEscapes: 1.5 },
+  }).holdActions, {
+    strategy: 2, recognitionHoldSwaps: 0, recognitionFallbackDrops: 0, boardMovingEscapes: 0,
+  });
+  assert.equal(summarizeGame([], { gameNumber: 2 }).holdActions, null);
+  assert.equal(summarizeGame([], { gameNumber: 3, holdActions: 'bad' }).holdActions, null);
+  assert.deepEqual(summarizeGame([], { gameNumber: 4, holdActions: {} }).holdActions, {
+    strategy: 0, recognitionHoldSwaps: 0, recognitionFallbackDrops: 0, boardMovingEscapes: 0,
+  });
+});
+
 test('directory aggregation joins summaries by game number and ignores truncated tails', () => withHistory(({ history, summaries }) => {
   writeFileSync(join(history, 'game_0001.jsonl'), [
     row(0, { state: 'MOVE', currentDetection: 'detected-current', pieces: [] },

@@ -1616,6 +1616,15 @@ async function gameLoop(page, calibration, gameNumber) {
   // Bounded escape for a persistent recognition hold (docich#414).
   const holdEscape = createHoldEscapePolicy(process.env);
   const boardMovingEscape = createBoardMovingEscapePolicy(process.env);
+  const loopCounters = {
+    strategyHolds: 0,
+    recognitionHoldSwaps: 0,
+    recognitionFallbackDrops: 0,
+    boardMovingEscapes: 0,
+  };
+  const resetLoopCounters = () => {
+    for (const key of Object.keys(loopCounters)) loopCounters[key] = 0;
+  };
   let lossOverlaySkipLogged = false;
   // Bounded recovery probe for a connection-error dialog that the analyzer
   // still reads as a low-confidence DROP (see observation_guard).
@@ -1677,6 +1686,7 @@ async function gameLoop(page, calibration, gameNumber) {
     startBeatSent = false;
     pinchBeatSent = false;
     connectionErrorProbe.reset();
+    resetLoopCounters();
     await sleep(1000);
   };
 
@@ -1863,7 +1873,8 @@ async function gameLoop(page, calibration, gameNumber) {
           if (lastKnownRank) boardState.rank = lastKnownRank;
           // 履歴と結果を保存 (非同期 — ゲームループをブロックしない)
           const finishedSnapshot = currentStrategySnapshot;
-          pendingGameOver = handleGameOver(page, gameNumber, turn, boardState, historyFile, finishedSnapshot)
+          const finishedLoopCounters = { ...loopCounters };
+          pendingGameOver = handleGameOver(page, gameNumber, turn, boardState, historyFile, finishedSnapshot, finishedLoopCounters)
             .catch(e => console.error('[game] Post-game error:', e.message))
             .finally(() => { pendingGameOver = null; });
           // 次ラウンド用にリセット
@@ -1873,6 +1884,7 @@ async function gameLoop(page, calibration, gameNumber) {
           historyFile = nextHistoryFile;
           currentStrategySnapshot = snapshotCurrentStrategyForGame(gameNumber);
           holdEscape.reset(); // Bounded per round: a new round starts fresh.
+          resetLoopCounters();
           console.log(`[game] Next round strategy fixed: game=#${gameNumber}, hash=${currentStrategySnapshot.strategyHash}`);
           turn = 0;
           holdUsedThisTurn = false;
@@ -2058,6 +2070,7 @@ async function gameLoop(page, calibration, gameNumber) {
           console.log(`[game] Board-moving escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> strategy drop x=${escapeX}`);
           await latency.measure('input', () => executeDrop(page, escapeX, calibration, observation,
             { allowUnstableDropBoundary: true }));
+          loopCounters.boardMovingEscapes += 1;
           boardMovingEscape.noteDrop();
           holdEscape.noteDrop();
           holdUsedThisTurn = false;
@@ -2084,6 +2097,7 @@ async function gameLoop(page, calibration, gameNumber) {
             // streak must be observed before the bounded fallback below.
             console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> hold swap`);
             await latency.measure('input', () => executeHold(page, calibration, observation, HOLD_ESCAPE_X));
+            loopCounters.recognitionHoldSwaps += 1;
             holdUsedThisTurn = true;
             latency.holdSent();
             loopOutcome = 'hold-sent';
@@ -2098,6 +2112,7 @@ async function gameLoop(page, calibration, gameNumber) {
           console.log(`[game] Recognition hold escape: reason=${holdReason} detection=${boardState.currentDetection ?? '?'} garbage=${boardState.garbage?.ratio ?? '?'} -> fallback drop x=${HOLD_ESCAPE_X}`);
           await latency.measure('input', () => executeDrop(page, HOLD_ESCAPE_X, calibration, observation,
             { allowUnstableDropBoundary: true }));
+          loopCounters.recognitionFallbackDrops += 1;
           holdUsedThisTurn = false;
           lastDropTime = performance.now();
           latency.dropSent();
@@ -2150,6 +2165,7 @@ async function gameLoop(page, calibration, gameNumber) {
       // HOLD操作: 右クリックでswap/save → ドロップせず再解析
       if (decision.hold && !holdUsedThisTurn) {
         await latency.measure('input', () => executeHold(page, calibration, observation, decision.x));
+        loopCounters.strategyHolds += 1;
         holdUsedThisTurn = true;
         latency.holdSent();
         loopOutcome = 'hold-sent';
@@ -2336,7 +2352,7 @@ async function executeDrop(page, gameX, calibration, frame = null, options = {})
  * ラウンド終了処理: 履歴保存 + AI改善ループ
  * ラウンド制なのでリトライ不要（自動で次ラウンドが始まる）
  */
-async function handleGameOver(page, gameNumber, turns, finalState, historyFile, strategySnapshot) {
+async function handleGameOver(page, gameNumber, turns, finalState, historyFile, strategySnapshot, loopCounters = {}) {
   // ゲーム別スクリーンショットをアーカイブ (最大3枚)。
   // PR #370 の criticalTurns を実画像に反映し、履歴が欠損/不正な場合だけ
   // 従来の序盤/中盤/終盤サンプルへ安全にフォールバックする。
@@ -2397,12 +2413,19 @@ async function handleGameOver(page, gameNumber, turns, finalState, historyFile, 
   } = await waitForRankingCommentContext(gameNumber, finalState.rank);
 
   // ゲームサマリー保存
+  const counterValue = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
   const summary = {
     gameNumber,
     turns,
     rank: detectedRank,
     piecesAtEnd: finalState.pieces.length,
     strategyHash: strategyHash || null,
+    holdActions: {
+      strategy: counterValue(loopCounters.strategyHolds),
+      recognitionHoldSwaps: counterValue(loopCounters.recognitionHoldSwaps),
+      recognitionFallbackDrops: counterValue(loopCounters.recognitionFallbackDrops),
+      boardMovingEscapes: counterValue(loopCounters.boardMovingEscapes),
+    },
     timestamp: new Date().toISOString(),
   };
   if (
