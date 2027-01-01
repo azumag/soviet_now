@@ -16,18 +16,27 @@ H1 (見送り支配) / H2 (物理失敗支配) / H3 (機会欠損支配) のど�
   - 長さ帯別 (序盤/中盤/終盤) の同値 — サイクル入り口での挙動確認用
 
 使い方:
-    python3 tools/measure_merge_passup.py --corpus <dir> [--limit 0] [--json]
+    python3 tools/measure_merge_passup.py --corpus <dir> [--limit 0] [--completed-only] [--json]
 """
 import argparse
 import collections
 import glob
 import json
 import os
+import re
 import sys
 
+ARCHIVE_NAME_RE = re.compile(r"[0-9]{8}_[0-9]{6}_score[0-9]+\.jsonl\Z")
 
-def iter_games(corpus):
-    for fp in sorted(glob.glob(os.path.join(corpus, "*.jsonl"))):
+
+def iter_games(corpus, completed_only=False):
+    # Aggregation is commutative, but --limit must mean the newest games.
+    # Timestamped archives sort chronologically by name; latest.jsonl and
+    # jev_latest.jsonl are explicitly excluded in completed-only mode because
+    # they are active or non-production-policy streams, not archived matches.
+    for fp in sorted(glob.glob(os.path.join(corpus, "*.jsonl")), reverse=True):
+        if completed_only and not ARCHIVE_NAME_RE.fullmatch(os.path.basename(fp)):
+            continue
         rows = []
         with open(fp) as fh:
             for line in fh:
@@ -165,6 +174,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--corpus", required=True)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--completed-only", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -180,7 +190,7 @@ def main(argv=None):
         ),
     }
     games = 0
-    for fp, rows in iter_games(args.corpus):
+    for fp, rows in iter_games(args.corpus, completed_only=args.completed_only):
         if args.limit and games >= args.limit:
             break
         stats = measure_rows(rows)
