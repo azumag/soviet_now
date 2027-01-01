@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
- "observed_at": "2027-01-01T11:38:52",
- "observed_epoch": 1798771132,
+ "observed_at": "2027-01-01T11:45:23",
+ "observed_epoch": 1798771523,
  "active": false,
  "aborted": false,
- "candidate_pending": false,
+ "candidate_pending": true,
  "a_hash": null,
  "b_hash": null,
  "repo_experiment_id": null,
