@@ -145,6 +145,13 @@ outC=$(run_check "$C" $CUR)
 assert_contains "REGRESSION:mode=objective_regression" "$outC" "caseC(true stage regression T13 4/40 vs 16/25): purge"
 assert_contains "lost_ukraine_gate+stagestat=type13/cur4of40/anc16of25/p0.0000" "$outC" "caseC reason=lost_ukraine_gate with evidence"
 
+# --- case C0: 棋譜が消えた試合 (max_type=0) は未到達ではなく不明 ---
+# 2027-01-01 の本番: T11 到達が 76/100 と数えられて発火したが、残る 24件は棋譜が無いだけだった
+C0="$TMP/caseC0"; mk_fixture "$C0" $CUR $ANC anc_scores=8000,54,4400 anc_mt=13x54 cur_scores=8000,100,4400 cur_mt=0x24,13x76 pad_top=8
+outC0=$(run_check "$C0" $CUR)
+assert_not_contains "REGRESSION:" "$outC0" "caseC0(24 of 100 archives missing, known games all T13): no purge"
+assert_not_contains "/100 vs" "$outC0" "caseC0 STAGEGATE excludes unknown games from the denominator"
+
 # --- case D: rare Soviet absence alone does not trigger rollback ---
 D="$TMP/caseD"; mk_fixture "$D" $CUR $ANC anc_scores=8000,100,4400 anc_mt=14x6,13x10,12x7,11x2 anc_russia=2 anc_soviet=1 cur_scores=9400,13,4400 cur_mt=14x1,13x11,12x1 cur_russia=0 pad_top=8
 outD=$(run_check "$D" $CUR)

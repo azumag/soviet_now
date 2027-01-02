@@ -15160,6 +15160,72 @@ _refresh_best_strategy_anchor "" "control" 2>&1
 
 
 
+    def _run_ab_finish_anchor_sequence(self, winner):
+        """_ab_finish の anchor 更新列 (勝者を promote → refresh "") を実関数で流し、
+        (promote 直後の anchor, refresh 後の anchor) を返す。"""
+        with tempfile.TemporaryDirectory() as td_raw:
+            td = Path(td_raw)
+            rs_file = td / "rolling_scores.json"
+            anchor_file = td / "best_strategy_anchor.json"
+            promoted_file = td / "promoted.json"
+            archive_dir = td / "by_hash"
+            archive_dir.mkdir()
+            rejected_file = td / "rejected.txt"
+            rejected_file.write_text("")
+            def entry(score):
+                return {"scores": [score] * 24, "games_total": 24, "_recent_archives": []}
+            rs_file.write_text(json.dumps({
+                "control": entry(1000), "challenger": entry(1050), "other": entry(1100),
+            }))
+            for name in ("control", "challenger", "other"):
+                (archive_dir / f"{name}.py").write_text("# --- BEGIN DEADLINE GUARD (test fixture) ---\n")
+            anchor_file.write_text(json.dumps({
+                "hash": "control", "comp": 1000.0, "p50": 1000.0, "p25": 1000.0,
+                "lcb": 1000.0, "n": 24, "rollback_episode_terminal": True,
+            }))
+            env = os.environ.copy()
+            env.update({
+                "DIVERSITY_PREMIUM_ENABLED": "0", "TABU_ENABLED": "0",
+                "OBJECTIVE_ANCHOR_PRIORITY_ENABLED": "0",
+                "BEHAVIOR_SIGNATURES_FILE": str(td / "behavior_signatures.json"),
+                "TABU_SIGNATURES_FILE": str(td / "tabu.jsonl"),
+                "LAST_ANCHOR_CHANGE_FILE": str(td / "last_anchor_change.md"),
+            })
+            script = f"""
+source core/config.sh 2>/dev/null
+ROLLING_SCORES_FILE='{rs_file}'
+CURRENT_STRATEGY_RUN_FILE='{td / "current_strategy_run.json"}'
+BEST_STRATEGY_ANCHOR_FILE='{anchor_file}'
+STRATEGY_HASH_ARCHIVE_DIR='{archive_dir}'
+REJECTED_HASHES_FILE='{rejected_file}'
+MIN_GAMES_FOR_BEST_ROLLBACK=12
+source strategy/regression.sh 2>/dev/null
+_promote_current_strategy_to_anchor '{winner}' || exit 41
+cp '{anchor_file}' '{promoted_file}'
+_refresh_best_strategy_anchor "" 2>&1
+"""
+            result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            return json.loads(promoted_file.read_text()), json.loads(anchor_file.read_text())
+
+    def test_terminal_anchor_survives_ab_finish_when_control_wins(self):
+        """A/B で現行が勝っても terminal 印は残り、過去の高得点戦略へ差し替わらない。"""
+        promoted, refreshed = self._run_ab_finish_anchor_sequence("control")
+        self.assertEqual(promoted["hash"], "control")
+        self.assertEqual(promoted["metrics_version"], 2)  # promote が実際に書き直した証拠
+        self.assertIs(promoted["rollback_episode_terminal"], True)
+        self.assertEqual(refreshed["hash"], "control")
+        self.assertIs(refreshed["rollback_episode_terminal"], True)
+
+    def test_terminal_mark_is_dropped_when_a_different_strategy_is_promoted(self):
+        """別の戦略が勝ったら印は引き継がず、anchor は従来どおり再計算できる。"""
+        promoted, refreshed = self._run_ab_finish_anchor_sequence("challenger")
+        self.assertEqual(promoted["hash"], "challenger")
+        self.assertNotIn("rollback_episode_terminal", promoted)
+        self.assertEqual(refreshed["hash"], "other")
+        self.assertNotIn("rollback_episode_terminal", refreshed)
+
     def test_live_hash_for_terminal_protection_does_not_exclude_soviet_current(self):
         """terminal保護用の live hash は ranking 除外に使わない。
         探索ブランチの現行戦略が直近ソ連建国なら anchor 候補として選ばれる。"""
