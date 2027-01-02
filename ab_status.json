@@ -1,31 +1,31 @@
 {
  "schema_version": 1,
- "observed_at": "2027-01-02T11:46:21",
- "observed_epoch": 1798857981,
- "active": false,
+ "observed_at": "2027-01-02T11:46:40",
+ "observed_epoch": 1798858000,
+ "active": true,
  "aborted": false,
  "candidate_pending": false,
- "a_hash": null,
- "b_hash": null,
- "repo_experiment_id": null,
- "repo_manifest_path": null,
- "pattern": null,
- "primary": null,
- "started_at": null,
+ "a_hash": "6843501dee4d",
+ "b_hash": "466ec9230e0c",
+ "repo_experiment_id": "v787_LANDING_CALIBRATION_vs_root",
+ "repo_manifest_path": "experiments/v787_ab_20270102_0100.json",
+ "pattern": "ABBA",
+ "primary": "merges_per_turn",
+ "started_at": "2027-01-02T11:46:38",
  "games_recorded": 0,
  "ledger_rows": 0,
- "confirmation_phase": null,
- "confirmation_required": false,
- "confirmation_rule_version": null,
+ "confirmation_phase": "selection",
+ "confirmation_required": true,
+ "confirmation_rule_version": 3,
  "confirmation_started_at": null,
- "confirmation_max_blocks": null,
- "confirmation_days": null,
- "confirmation_stall_days": null,
+ "confirmation_max_blocks": 25,
+ "confirmation_days": 6.0,
+ "confirmation_stall_days": 3,
  "verified_improvement": false,
  "direction_confirmed": false,
  "retroactive": null,
  "root_hash": "6843501dee4d",
- "root_matches_a": null,
+ "root_matches_a": true,
  "last_finished": {
   "winner": "A",
   "reason": "repo_prereg_FUTILITY_STOP k=20 mean=-0.002447 reason=k=20 >= 20 and conditional power 0.043 < 0.100",
@@ -145,10 +145,16 @@
     "updated_at": 1798739878
    },
    "v786_STAGING_AMPLIFIED_vs_root": {
+    "status": "completed",
+    "reason": "started",
+    "source": null,
+    "updated_at": 1798857983
+   },
+   "v787_LANDING_CALIBRATION_vs_root": {
     "status": "started",
     "reason": "started",
     "source": null,
-    "updated_at": 1798740066
+    "updated_at": 1798858000
    }
   }
  }
