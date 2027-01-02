@@ -1632,6 +1632,11 @@ payload = {
     "metrics_version": 2,
     "updated_at": int(time.time()),
 }
+# A/B で現行 (A) が勝つたびにここを通る。同じ control の指標更新で terminal 印を落とすと、
+# 直後の _refresh_best_strategy_anchor "" が過去の戦略へ差し替え、誤った REGRESSION から
+# 不要な rollback episode が始まる。別の戦略へ昇格するときは引き継がない。
+if existing.get("rollback_episode_terminal") and str(existing.get("hash", "") or "") == current_hash:
+    payload["rollback_episode_terminal"] = True
 with open(out_file, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False)
 
@@ -4108,12 +4113,15 @@ def objective_progress(data, scores):
             pass
     if n > 0:
         max_types = max_types[-n:]
+    # 0 は棋譜が消えて max_type を読めなかった印で、「未到達」ではない。窓を切ってから除外し、
+    # 到達率の分子・分母どちらにも入れない (update_rolling_scores の known_max_types と同じ扱い)。
+    max_types = [t for t in max_types if t > 0]
     if not max_types:
         archives = data.get("_recent_archives", []) or []
         if n > 0:
             archives = archives[-n:]
         progress = [nation_progress(path) for path in archives]
-        max_types = [item[0] for item in progress]
+        max_types = [item[0] for item in progress if item[0] > 0]
         russia_count = sum(1 for _, russia, _ in progress if russia)
         soviet_count = sum(1 for _, _, soviet in progress if soviet)
     else:
